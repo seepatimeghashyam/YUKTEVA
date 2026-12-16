@@ -1,5 +1,5 @@
 """
-JARVIS - local CODING agent built for a small model (7B) and a small context window (~6K).
+NALA - local engineering agent built for a small model (7B) and a small context window (~6K).
 
 The idea: the model only does short, focused steps. Everything else is plain code on the CPU:
   * repo map + per-file outlines built with ast/regex (no model tokens spent on understanding structure)
@@ -20,7 +20,7 @@ Commands:
   /project <path>   open a project (creates the folder if missing, builds memory in .jarvis/)
   /index            let the model write a one-line digest per file (shown in the map, cached)
   /map  /plan  /notes  /lessons  /tokens  /tools  /undo  /diff  /test  /types  /git [init|log|status]
-  /init  /instructions  write / show the project rules (JARVIS.md, AGENTS.md, CLAUDE.md)
+  /init  /instructions  write / show the project rules (NALA.md, AGENTS.md, CLAUDE.md)
   /model <name>  /ctx <n>  /gpu [on|off|auto]  /bench  /confirm on|off  /speak on|off  /memory  /clear  /cd <path>
   /bestofn <n>      sample n replies per turn and keep the best (1 = off)
   !<cmd>            run a shell command directly (no model)
@@ -65,7 +65,7 @@ if str(_shared) not in sys.path:
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
 # ---------------------------------------------------------------- config
-NAME = "JARVIS"
+NAME = "NALA"
 MODEL = "ornith-1.5-9b-text"
 NUM_CTX = 25600             # 25K context; measured 100% GPU at 31.2 tok/s with all 34 layers.
                             # 37.1 tok/s with 294 MB free (q8_0 KV + forced 29 layers).
@@ -73,8 +73,8 @@ NUM_CTX = 25600             # 25K context; measured 100% GPU at 31.2 tok/s with 
 # Ollama's auto-fit counts the ~560 MB CUDA context as used and stops adding
 # layers even when hundreds of MB are free. Forcing the model's real layer count
 # (transformer blocks + output) keeps 16K-32K fully on the GPU. -1 = detect,
-# 0 = let Ollama decide, N = force N layers. Override with JARVIS_NUM_GPU.
-_env_gpu = os.environ.get("JARVIS_NUM_GPU", "").strip()
+# 0 = let Ollama decide, N = force N layers. Override with NALA_NUM_GPU.
+_env_gpu = os.environ.get("NALA_NUM_GPU", "").strip()
 NUM_GPU = int(_env_gpu) if _env_gpu not in ("", "-1") else None
 OUT_RESERVE = 900           # tokens kept free for the model's answer
 REASONING_RESERVE = 1400    # extra headroom when the model reasons before answering
@@ -92,9 +92,9 @@ CTX_STEP = 4096             # VRAM fallback granularity: 32K -> 28K -> 24K -> 20
 CTX_FLOOR = 12288           # never drop below this, even when the GPU is busy
 AUTO_LESSONS = True         # record mistakes that were later fixed in .jarvis/lessons.md
 MAX_FILE_BYTES = 1_000_000
-# Project conventions, read from the repo root. JARVIS.md wins, then AGENTS.md
+# Project conventions, read from the repo root. NALA.md wins, then AGENTS.md
 # (Codex/Goose convention), then CLAUDE.md, so existing projects just work.
-INSTRUCTION_FILES = ("JARVIS.md", "AGENTS.md", "CLAUDE.md")
+INSTRUCTION_FILES = ("NALA.md", "AGENTS.md", "CLAUDE.md")
 INSTRUCTION_MAX = 4000      # chars; conventions are prompt, not code, so keep them tight
 
 IGNORE_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv", "env", "dist", "build", ".jarvis",
@@ -2299,7 +2299,7 @@ def auto_commit():
             detail = " (test/verification files were modified in this task)"
         return ("skipped auto-commit: no passing verification evidence "
                 f"(status: {v_status}){detail}. Approval alone does not establish correctness.")
-    msg = "jarvis: " + re.sub(r"\s+", " ", (state.get("task") or "checkpoint")).strip()[:72]
+    msg = "nala: " + re.sub(r"\s+", " ", (state.get("task") or "checkpoint")).strip()[:72]
     code, out = git(["add", "-A", "--", *paths])
     if code != 0:
         log(f"GIT add failed: {out[:400]}")
@@ -2794,9 +2794,9 @@ _BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 # The model can be talked into fetching any URL, including local services
 # (Ollama's API, router admin pages). Only public addresses are allowed unless
-# JARVIS_ALLOW_LOCAL_WEB=1 is set on purpose.
+# NALA_ALLOW_LOCAL_WEB=1 is set on purpose.
 def _local_web_allowed():
-    return os.environ.get("JARVIS_ALLOW_LOCAL_WEB", "").strip().lower() in (
+    return os.environ.get("NALA_ALLOW_LOCAL_WEB", "").strip().lower() in (
         "1", "true", "yes", "on")
 
 
@@ -2861,8 +2861,8 @@ def _fetch_direct(url):
 
 
 def _fetch_reader(url):
-    """Fallback for pages that block bots (403/Cloudflare). Set JARVIS_NO_READER=1 to disable."""
-    if os.environ.get("JARVIS_NO_READER"):
+    """Fallback for pages that block bots (403/Cloudflare). Set NALA_NO_READER=1 to disable."""
+    if os.environ.get("NALA_NO_READER"):
         return ""
     req = Request("https://r.jina.ai/" + url, headers={"User-Agent": _BROWSER_UA, "Accept": "text/plain"})
     with _open_url(req, timeout=30) as resp:
@@ -3259,7 +3259,7 @@ def call_tool(name, args):
         return f"ERROR: read-only mode: {name} is disabled this run."
     args = alias_args(norm_args(args))
     pending = guard.pending(state)
-    decision = guard.check("jarvis", name, args, state["root"],
+    decision = guard.check("nala", name, args, state["root"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
                            audit_dir=jdir())
@@ -3612,7 +3612,7 @@ _INSTRUCTION_CACHE = {"key": None, "text": ""}
 
 
 def instruction_path(root=None):
-    """First of JARVIS.md / AGENTS.md / CLAUDE.md that exists in the project root."""
+    """First of NALA.md / AGENTS.md / CLAUDE.md that exists in the project root."""
     root = Path(root or state["root"])
     return next((root / name for name in INSTRUCTION_FILES if (root / name).is_file()), None)
 
@@ -3956,7 +3956,7 @@ def init_project():
         print("  Tip: run /git init to enable checkpoint memory (auto-commit after verified edits).")
 
 
-_INIT_TEMPLATE = """# {name} - project instructions for JARVIS
+_INIT_TEMPLATE = """# {name} - project instructions for NALA
 
 <!-- Read at the start of every session. Keep it short: commands, layout, rules. -->
 
@@ -3980,7 +3980,7 @@ _INIT_TEMPLATE = """# {name} - project instructions for JARVIS
 
 
 def write_project_instructions():
-    """Create a starter JARVIS.md from what can be detected, like Claude's /init."""
+    """Create a starter NALA.md from what can be detected, like Claude's /init."""
     root = state["root"]
     existing = instruction_path(root)
     if existing:
@@ -4394,7 +4394,7 @@ def handle_slash(cmd):
     if c == "/init":
         write_project_instructions()
     elif c == "/instructions":
-        print(project_instructions() or "(no JARVIS.md / AGENTS.md / CLAUDE.md found)")
+        print(project_instructions() or "(no NALA.md / AGENTS.md / CLAUDE.md found)")
     elif c == "/project":
         set_root(arg or ".", init=True)
     elif c == "/cd":
@@ -5257,7 +5257,7 @@ def main():
 def cli(argv=None):
     """Command line entry: interactive by default, one-shot with -p/--print."""
     global MAX_TOOL_ROUNDS
-    ap = argparse.ArgumentParser(prog="JARVIS", description="Local coding agent (Ollama).")
+    ap = argparse.ArgumentParser(prog="NALA", description="Local engineering agent (Ollama).")
     ap.add_argument("task", nargs="*", help="task to run without the interactive prompt")
     ap.add_argument("-p", "--print", dest="prompt", help="run one task, print the answer, exit")
     ap.add_argument("--json", action="store_true", help="machine-readable result on stdout")

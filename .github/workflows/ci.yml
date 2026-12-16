@@ -29,9 +29,9 @@ jobs:
           python -m ruff check --output-format=github .
       - name: Compile
         run: |
-          python -m py_compile JARVIS/JARVIS.py FRIDAY/FRIDAY.py FRIDAY/friday_ui.py FRIDAY/tts_speak.py FRIDAY/stt.py FRIDAY/docs.py shared/guard.py
-          python -m compileall -q FRIDAY/evals
+          python -m py_compile NALA/NALA.py PARTH/PARTH.py PARTH/parth_ui.py PARTH/tts_speak.py PARTH/stt.py PARTH/docs.py shared/guard.py
+          python -m compileall -q PARTH/evals
       - name: Test
         run: python -m pytest -q tests
         env:
-          FRIDAY_NO_TTS: "1"
+          PARTH_NO_TTS: "1"

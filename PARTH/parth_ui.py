@@ -1,13 +1,13 @@
 """
-FRIDAY UI - a local web face for the FRIDAY agent (the mind of this laptop).
+PARTH UI - a local web face for the PARTH agent (the mind of this laptop).
 
-Run:  python friday/friday_ui.py   (from the repo root)
+Run:  python parth/parth_ui.py   (from the repo root)
 Then open  http://127.0.0.1:8765  (it opens automatically).
 
 What it is:
   * a text-first chat window with an offline voice: no canvas, no animation
   * push-to-talk mic (local Whisper transcription) + spoken replies (offline neural voices)
-  * full FRIDAY agent loop behind it: files, PowerShell, web, memory, her real body sensors
+  * full PARTH agent loop behind it: files, PowerShell, web, memory, her real body sensors
   * binds to 127.0.0.1 only; nothing leaves the machine except a web search she chooses to run
 """
 import base64
@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import tts_speak
 
-import FRIDAY as F
+import PARTH as P
 
 try:
     import stt  # optional local speech-to-text (faster-whisper)
@@ -46,7 +46,7 @@ MAX_BODY_BYTES = 20 * 1024 * 1024  # a 12 MB image becomes ~16 MB of base64
 # SEC-1: a page on another site must not be able to drive the full agent.
 # A random token per launch is injected into the served HTML; every /api call
 # must present it, and POSTs must be same-origin JSON.
-TOKEN = os.environ.get("FRIDAY_TOKEN") or secrets.token_urlsafe(24)
+TOKEN = os.environ.get("PARTH_TOKEN") or secrets.token_urlsafe(24)
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 
@@ -106,19 +106,19 @@ def request_ok(method, path, headers):
         if origin and origin not in ALLOWED_ORIGINS:
             return False, "bad Origin"
     if urlparse(path).path.startswith("/api/"):
-        token = headers.get("X-FRIDAY-Token") or ""
+        token = headers.get("X-PARTH-Token") or ""
         if not same_token(token, TOKEN):
             return False, "missing or bad token"
     return True, ""
 
 _lock = threading.Lock()
-F.state["ui"] = True
+P.state["ui"] = True
 STATE = {"chat_id": None, "messages": [], "summary": "",
          "last_seen": time.time(), "model_loaded": False, "unload_at": None,
          "turn": 0, "cancel_turn": None}
 # Keep the model resident while the page is in use, then release the GPU.
-ACTIVE_KEEP_ALIVE = os.environ.get("FRIDAY_KEEP_ALIVE", "10m")
-IDLE_UNLOAD = float(os.environ.get("FRIDAY_IDLE_UNLOAD", "300"))
+ACTIVE_KEEP_ALIVE = os.environ.get("PARTH_KEEP_ALIVE", "10m")
+IDLE_UNLOAD = float(os.environ.get("PARTH_IDLE_UNLOAD", "300"))
 
 
 def should_unload(now, last, loaded):
@@ -147,18 +147,18 @@ def reap(now):
         if not STATE.get("model_loaded"):
             STATE["unload_at"] = None
             return False
-        F.unload_model()
+        P.unload_model()
         STATE["model_loaded"] = False
         STATE["unload_at"] = None
     return True
 
 # ---------------------------------------------------------------- TTS backend
 class TTS:
-    """Speak FRIDAY's replies with whichever offline voice engine is installed."""
+    """Speak PARTH's replies with whichever offline voice engine is installed."""
 
     def __init__(self):
-        self.voice = os.environ.get("FRIDAY_VOICE", "")
-        self.speed = float(os.environ.get("FRIDAY_TTS_SPEED", "1.0"))
+        self.voice = os.environ.get("PARTH_VOICE", "")
+        self.speed = float(os.environ.get("PARTH_TTS_SPEED", "1.0"))
         self._voices = []
         self._neural = None
         self._neural_lock = threading.Lock()
@@ -174,7 +174,7 @@ class TTS:
     def _probe(self):
         """Decide the engine in-process: sherpa/pyttsx3 get imported here anyway."""
         try:
-            requested = os.environ.get("FRIDAY_TTS_ENGINE", "")
+            requested = os.environ.get("PARTH_TTS_ENGINE", "")
             engine = tts_speak.pick_engine(
                 requested, tts_speak._sherpa_ok(), tts_speak._model_ready(), tts_speak._sapi_ok())
             return engine, tts_speak._engine_label(engine)
@@ -273,7 +273,7 @@ class TTS:
         return None
 
 
-if os.environ.get("FRIDAY_NO_TTS"):
+if os.environ.get("PARTH_NO_TTS"):
     class _NoTTS:
         voice = ""
         def available(self):
@@ -304,8 +304,8 @@ def prewarm_voice():
             print(f"[stt] prewarm failed ({e})")
 
 
-if (not os.environ.get("FRIDAY_NO_TTS")
-        and not os.environ.get("FRIDAY_NO_PREWARM")
+if (not os.environ.get("PARTH_NO_TTS")
+        and not os.environ.get("PARTH_NO_PREWARM")
         and (TTS_ENGINE.available() or stt is not None)):
     threading.Thread(target=prewarm_voice, daemon=True).start()
 
@@ -340,19 +340,19 @@ def _extend_answer(text, msgs, summary, emit, on_status, is_cancelled, rounds=2,
             "Your previous answer was cut off at the reply limit. Continue from exactly "
             "where it stopped. Do not repeat anything you already wrote, do not restart, "
             "and do not add a preamble.")}]
-        sys_text = F.system_prompt()
-        ctx = F.context_message(cont, F.state.get("study"), summary, ledger)
-        call = F.fit_for_call(cont, sys_text, ctx["content"])
+        sys_text = P.system_prompt()
+        ctx = P.context_message(cont, P.state.get("study"), summary, ledger)
+        call = P.fit_for_call(cont, sys_text, ctx["content"])
         if emit:
             emit("\n\n")
         piece, generated = [], 0
-        for chunk in F.chat_stream(
+        for chunk in P.chat_stream(
                 think=False,
-                model=F.state["model"],
+                model=P.state["model"],
                 messages=[{"role": "system", "content": sys_text}] + call + [ctx],
                 keep_alive=ACTIVE_KEEP_ALIVE,
-                options={"num_ctx": F.state["ctx"], "temperature": F.TEMPERATURE,
-                         "num_predict": F.MAX_REPLY_TOKENS}):
+                options={"num_ctx": P.state["ctx"], "temperature": P.TEMPERATURE,
+                         "num_predict": P.MAX_REPLY_TOKENS}):
             if is_cancelled and is_cancelled():
                 break
             if chunk.message.content:
@@ -366,7 +366,7 @@ def _extend_answer(text, msgs, summary, emit, on_status, is_cancelled, rounds=2,
             break
         text = text.rstrip() + "\n\n" + part
         msgs[-1]["content"] = text
-        if generated < F.MAX_REPLY_TOKENS:
+        if generated < P.MAX_REPLY_TOKENS:
             break
         if on_status:
             on_status("reply was long - still writing...")
@@ -375,7 +375,7 @@ def _extend_answer(text, msgs, summary, emit, on_status, is_cancelled, rounds=2,
 
 def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="",
              is_cancelled=None):
-    """One full agent turn, reusing FRIDAY's tools + prompt. Returns (reply, trace).
+    """One full agent turn, reusing PARTH's tools + prompt. Returns (reply, trace).
 
     on_delta, when given, receives text as the model produces it (used by the
     streaming UI endpoint). on_status announces slow work such as a web lookup.
@@ -384,34 +384,34 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
     """
     # Work on a copy so a failed turn never leaves a half-written conversation behind.
     # Compact first: the browser UI otherwise grows until the context overflows (F-2).
-    F.new_turn()
-    ledger = F.EvidenceLedger()
-    tools_on = bool(F.state.get("tools", True))
+    P.new_turn()
+    ledger = P.EvidenceLedger()
+    tools_on = bool(P.state.get("tools", True))
     image = (image or "").strip()
     image_dropped = ""
-    if image and not F.can_see_images():
+    if image and not P.can_see_images():
         # Sending a picture to a text-only model fails the whole turn; say it instead.
         image_dropped = (f"[IMAGE] {image_label or image} was attached, but this model cannot "
                          f"read images. Say so plainly, and ask for a description or its text.")
         image = ""
-    if not image and tools_on and F.can_see_images():
-        image, image_label, err = F.auto_image_for(
+    if not image and tools_on and P.can_see_images():
+        image, image_label, err = P.auto_image_for(
             user_text, lambda: on_status and on_status("looking at your screen..."))
         if err:
             if on_status:
                 on_status(err)
             image = ""
-    if tools_on and on_status and F.AUTO_WEB and F.needs_web(user_text):
+    if tools_on and on_status and P.AUTO_WEB and P.needs_web(user_text):
         on_status("searching the web...")
-    web_ctx = F.auto_web_context(user_text) if tools_on else ""
-    file_ctx = F.auto_file_context(user_text, on_status, ledger) if tools_on else ""
-    msgs, summary = F.compact_with(list(STATE["messages"]), STATE.get("summary", ""))
-    prior_answer = F.last_assistant_text(msgs)
+    web_ctx = P.auto_web_context(user_text) if tools_on else ""
+    file_ctx = P.auto_file_context(user_text, on_status, ledger) if tools_on else ""
+    msgs, summary = P.compact_with(list(STATE["messages"]), STATE.get("summary", ""))
+    prior_answer = P.last_assistant_text(msgs)
     entry = {"role": "user", "content": user_text}
     if image:
         entry["image"] = image
         entry["image_name"] = image_label or image
-        F.guard.mark(F.state, image_label or image, "image", image)
+        P.guard.mark(P.state, image_label or image, "image", image)
     msgs.append(entry)
     trace, final_text, seen = [], "", {}
     final_truncated = False
@@ -419,7 +419,7 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
     answered = False             # a round ended with a plain, settled answer
     turn_chars = 0
     streamed = [False]
-    policy = F.TurnPolicy(user_text, prior_answer, file_ctx, web_ctx,
+    policy = P.TurnPolicy(user_text, prior_answer, file_ctx, web_ctx,
                           tools_on=tools_on, ledger=ledger).start()
     if image_dropped:
         policy.nudges.insert(0, image_dropped)
@@ -430,11 +430,11 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
             streamed[0] = True
             on_delta(chunk)
 
-    for round_no in range(F.MAX_TOOL_ROUNDS):
+    for round_no in range(P.MAX_TOOL_ROUNDS):
         if round_no and streamed[0]:
             on_delta("\n\n")
-        sys_text = F.system_prompt()
-        ctx = F.context_message(msgs, F.state.get("study"), summary, ledger)
+        sys_text = P.system_prompt()
+        ctx = P.context_message(msgs, P.state.get("study"), summary, ledger)
         if not tools_on:
             ctx = {"role": "system", "content": ctx["content"] +
                    "\n\n[TOOLS OFF] Laptop tools are switched off for this chat. Answer from "
@@ -443,23 +443,23 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
                    "off - never pretend you ran it."}
         if nudges:
             ctx = {"role": "system", "content": ctx["content"] + "\n\n" + "\n".join(nudges)}
-        call_source = (F.without_last_assistant(msgs) if policy.drop_repeat else msgs)
+        call_source = (P.without_last_assistant(msgs) if policy.drop_repeat else msgs)
         policy.drop_repeat = False
-        call_msgs = F.fit_for_call(call_source, sys_text, ctx["content"])
+        call_msgs = P.fit_for_call(call_source, sys_text, ctx["content"])
         full_call = ([{"role": "system", "content": sys_text}] + call_msgs + [ctx])
         truncated = False
         for attempt in range(2):
             parts, native = [], []
-            printer = F.LivePrinter(emit=push) if on_delta else None
+            printer = P.LivePrinter(emit=push) if on_delta else None
             generated = 0
-            for chunk in F.chat_stream(
+            for chunk in P.chat_stream(
                 think=False if attempt else None,
-                model=F.state["model"],
+                model=P.state["model"],
                 messages=full_call,
-                tools=F.TOOLS if tools_on else None,
+                tools=P.TOOLS if tools_on else None,
                 keep_alive=ACTIVE_KEEP_ALIVE,
-                options={"num_ctx": F.state["ctx"], "temperature": F.TEMPERATURE,
-                         "num_predict": F.MAX_REPLY_TOKENS},
+                options={"num_ctx": P.state["ctx"], "temperature": P.TEMPERATURE,
+                         "num_predict": P.MAX_REPLY_TOKENS},
             ):
                 if is_cancelled and is_cancelled():
                     # The person pressed Stop: keep no part of this turn.
@@ -472,27 +472,27 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
                         printer.feed(m.content)
                 native.extend(m.tool_calls or [])
                 if getattr(chunk, "prompt_eval_count", None):
-                    F.state["prompt_tokens"] = chunk.prompt_eval_count
-                    F.state["usage_estimated"] = False
+                    P.state["prompt_tokens"] = chunk.prompt_eval_count
+                    P.state["usage_estimated"] = False
                 if getattr(chunk, "eval_count", None):
-                    F.state["eval_tokens"] = chunk.eval_count
+                    P.state["eval_tokens"] = chunk.eval_count
                     generated = chunk.eval_count
             if printer:
                 printer.finish()
-            truncated = generated >= F.MAX_REPLY_TOKENS
+            truncated = generated >= P.MAX_REPLY_TOKENS
             # A thinking model can spend the whole budget reasoning and answer nothing.
             if "".join(parts).strip() or native or attempt:
                 break
-            if not (F.state["think"] and F.state["think_ok"]):
+            if not (P.state["think"] and P.state["think_ok"]):
                 break
             if on_status:
                 on_status("thinking filled the reply - answering directly...")
         text = "".join(parts).strip()
         # Some models leak the tool result back into the visible text.
         text = re.sub(r"<tool_response>.*?(?:</tool_response>|$)", "", text, flags=re.DOTALL).strip()
-        calls = [(tc.function.name, F.norm_args(tc.function.arguments)) for tc in native]
+        calls = [(tc.function.name, P.norm_args(tc.function.arguments)) for tc in native]
         if not calls:
-            calls, text = F.extract_tool_calls(text)
+            calls, text = P.extract_tool_calls(text)
         if not tools_on:
             calls = []          # never run a tool the person switched off
         if not calls:
@@ -513,11 +513,11 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
             sig = (name, json.dumps(args, sort_keys=True, default=str))
             seen[sig] = seen.get(sig, 0) + 1
             if seen[sig] >= 2:
-                result = F.DUPLICATE_CALL
+                result = P.DUPLICATE_CALL
             else:
-                result = F.label_result(name, args, F.call_tool(name, args))
-                result, turn_chars = F.trim_tool_output(result, turn_chars)
-                F.note_tool_evidence(name, args, result, ledger)
+                result = P.label_result(name, args, P.call_tool(name, args))
+                result, turn_chars = P.trim_tool_output(result, turn_chars)
+                P.note_tool_evidence(name, args, result, ledger)
                 policy.tool_ran(name, args)
             first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
             trace.append({"tool": name, "result": trace_line(first)})
@@ -546,7 +546,7 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
         msgs[-1]["content"] = final_text
     STATE["messages"] = msgs
     STATE["summary"] = summary
-    F.state["summary"] = summary
+    P.state["summary"] = summary
     persist_chat()
     if final_text:
         return final_text, trace
@@ -557,36 +557,36 @@ def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="
 
 def open_chat(cid=None):
     """Load a saved chat into the live state, or start a fresh one."""
-    chat = F.load_chat(cid) if cid else None
+    chat = P.load_chat(cid) if cid else None
     if not chat:
-        chat = F.new_chat()
-    F.forget_web_topic()
-    F.forget_file_topic()
-    F.forget_chat_topic()
-    F.seed_web_topic(chat.get("messages"))
-    F.seed_file_dir(chat.get("messages"))
+        chat = P.new_chat()
+    P.forget_web_topic()
+    P.forget_file_topic()
+    P.forget_chat_topic()
+    P.seed_web_topic(chat.get("messages"))
+    P.seed_file_dir(chat.get("messages"))
     STATE["chat_id"] = chat["id"]
     STATE["messages"] = list(chat.get("messages") or [])
     STATE["summary"] = chat.get("summary") or ""
-    F.state["summary"] = STATE["summary"]
+    P.state["summary"] = STATE["summary"]
     # Provenance travels with the chat: a reopened conversation still knows
     # which untrusted sources are in its context window.
-    F.state["untrusted"] = [dict(r) for r in (chat.get("untrusted") or [])
+    P.state["untrusted"] = [dict(r) for r in (chat.get("untrusted") or [])
                             if isinstance(r, dict)]
-    F.state["turn"] = int(chat.get("turn") or 0)
-    F.state["tainted"] = bool(F.guard.pending(F.state))
+    P.state["turn"] = int(chat.get("turn") or 0)
+    P.state["tainted"] = bool(P.guard.pending(P.state))
     # The header reports context use immediately; Ollama corrects it on the next turn.
-    F.state["prompt_tokens"] = F.est(F.system_prompt()) + sum(
-        F.msg_tokens(m) for m in STATE["messages"])
-    F.state["eval_tokens"] = 0
-    F.state["usage_estimated"] = True
+    P.state["prompt_tokens"] = P.est(P.system_prompt()) + sum(
+        P.msg_tokens(m) for m in STATE["messages"])
+    P.state["eval_tokens"] = 0
+    P.state["usage_estimated"] = True
     return chat
 
 
 def open_fresh_chat():
     """Start clean on open without accumulating empty chats on every restart."""
-    for row in F.list_saved_chats():
-        chat = F.load_chat(row["id"])
+    for row in P.list_saved_chats():
+        chat = P.load_chat(row["id"])
         if chat is not None and not chat.get("messages"):
             return open_chat(chat["id"])
     return open_chat(None)
@@ -595,11 +595,11 @@ def open_fresh_chat():
 def current_chat():
     if not STATE.get("chat_id"):
         return open_chat()
-    chat = F.load_chat(STATE["chat_id"]) or {"id": STATE["chat_id"], "title": "New chat"}
+    chat = P.load_chat(STATE["chat_id"]) or {"id": STATE["chat_id"], "title": "New chat"}
     chat["messages"] = STATE["messages"]
     chat["summary"] = STATE["summary"]
-    chat["untrusted"] = [dict(r) for r in F.state.get("untrusted") or []]
-    chat["turn"] = int(F.state.get("turn") or 0)
+    chat["untrusted"] = [dict(r) for r in P.state.get("untrusted") or []]
+    chat["turn"] = int(P.state.get("turn") or 0)
     return chat
 
 
@@ -607,17 +607,17 @@ def persist_chat():
     cid = STATE.get("chat_id")
     if not cid:
         return None
-    chat = F.load_chat(cid)
+    chat = P.load_chat(cid)
     if chat is None:
         # The conversation was deleted while this turn ran: do not recreate it.
         return None
     chat["messages"] = STATE["messages"]
     chat["summary"] = STATE["summary"]
-    chat["untrusted"] = [dict(r) for r in F.state.get("untrusted") or []]
-    chat["turn"] = int(F.state.get("turn") or 0)
+    chat["untrusted"] = [dict(r) for r in P.state.get("untrusted") or []]
+    chat["turn"] = int(P.state.get("turn") or 0)
     if chat.get("title") in (None, "", "New chat"):
-        chat["title"] = F.auto_title(chat["messages"])
-    return F.save_chat(chat)
+        chat["title"] = P.auto_title(chat["messages"])
+    return P.save_chat(chat)
 
 
 def reset():
@@ -689,42 +689,42 @@ def resolve_confirmation(cid, allow):
 
 def _can_think():
     """True unless the model positively reports it has no thinking mode."""
-    caps = F.model_capabilities()
+    caps = P.model_capabilities()
     return (not caps) or ("thinking" in caps)
 
 
 def context_usage():
     """How full the context window is, in the shape both the UI and the page want."""
-    used = int(F.state.get("prompt_tokens") or 0)
-    ctx = int(F.effective_ctx() or 0)
+    used = int(P.state.get("prompt_tokens") or 0)
+    ctx = int(P.effective_ctx() or 0)
     percent = round(min(100.0, used * 100.0 / ctx), 1) if ctx else 0.0
     return {"prompt_tokens": used, "ctx": ctx, "percent": percent,
-            "eval_tokens": int(F.state.get("eval_tokens") or 0),
-            "estimated": bool(F.state.get("usage_estimated"))}
+            "eval_tokens": int(P.state.get("eval_tokens") or 0),
+            "estimated": bool(P.state.get("usage_estimated"))}
 
 
 def state_payload():
     chat = current_chat()
     return json.dumps({
-        "name": F.NAME, "model": F.state["model"], "ctx": F.state["ctx"],
-        "body": F.body_status(), "tts": TTS_ENGINE.available(),
+        "name": P.NAME, "model": P.state["model"], "ctx": P.state["ctx"],
+        "body": P.body_status(), "tts": TTS_ENGINE.available(),
         "voices": TTS_ENGINE.voices(), "current_voice": TTS_ENGINE.voice,
         "stt": stt.info() if stt else {"available": False},
         "model_loaded": bool(STATE.get("model_loaded")),
-        "tools": bool(F.state.get("tools", True)),
-        "think": bool(F.state.get("think", False)),
+        "tools": bool(P.state.get("tools", True)),
+        "think": bool(P.state.get("think", False)),
         "can_think": _can_think(),
-        "can_see": F.can_see_images(),
+        "can_see": P.can_see_images(),
         "chat": {"id": chat["id"], "title": chat.get("title") or "New chat"},
-        "study": F.state.get("study"),
-        "docs": F.docs_stats_dict(),
+        "study": P.state.get("study"),
+        "docs": P.docs_stats_dict(),
         "usage": context_usage(),
     })
 
 
 def _html_with_token(path):
     html = path.read_text(encoding="utf-8")
-    snippet = f"<script>window.FRIDAY_TOKEN={json.dumps(TOKEN)};</script>"
+    snippet = f"<script>window.PARTH_TOKEN={json.dumps(TOKEN)};</script>"
     if "</head>" in html:
         return html.replace("</head>", snippet + "\n</head>", 1)
     return snippet + html
@@ -800,10 +800,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, state_payload())
         elif route == "/api/models":
             self._send(200, json.dumps({
-                "models": F.list_models(), "current": F.state["model"]}))
+                "models": P.list_models(), "current": P.state["model"]}))
         elif route == "/api/chats":
             self._send(200, json.dumps({
-                "chats": F.list_saved_chats(),
+                "chats": P.list_saved_chats(),
                 "current": STATE.get("chat_id"),
             }))
         elif route == "/api/chat/current":
@@ -815,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
             if not upload_token_ok(urlparse(self.path).query):
                 self._send(403, "missing or bad token", "text/plain; charset=utf-8")
                 return
-            blob = F.image_bytes(name)
+            blob = P.image_bytes(name)
             if not blob:
                 self._send(404, "not found", "text/plain; charset=utf-8")
             else:
@@ -825,11 +825,11 @@ class Handler(BaseHTTPRequestHandler):
                         ".bmp": "image/bmp"}.get(ext, "application/octet-stream")
                 self._send(200, blob, mime)
         elif route == "/api/study/list":
-            study = F.state.get("study")
+            study = P.state.get("study")
             self._send(200, json.dumps({
-                "subjects": F.study_list(),
+                "subjects": P.study_list(),
                 "active": study,
-                "status": F.study_status(study),
+                "status": P.study_status(study),
             }))
         elif route == "/api/speak":
             # GET ?text=...  -> returns WAV audio
@@ -870,7 +870,7 @@ class Handler(BaseHTTPRequestHandler):
             text = (data.get("text") or "").strip()
             image = (data.get("image") or "").strip()
             image_label = (data.get("image_name") or "").strip()
-            if image and not F.image_bytes(image):
+            if image and not P.image_bytes(image):
                 image = ""
             if not text and image:
                 text = "What is in this image? Be specific and only describe what is visible."
@@ -880,13 +880,13 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if not text:
                         self.event({"type": "done", "reply": "", "trace": [],
-                                    "body": F.body_status()})
+                                    "body": P.body_status()})
                         return
                     with _lock:
                         STATE["turn"] = STATE.get("turn", 0) + 1
                         this_turn = STATE["turn"]
-                        previous_confirm = F.state.get("confirm_ui")
-                        F.state["confirm_ui"] = (
+                        previous_confirm = P.state.get("confirm_ui")
+                        P.state["confirm_ui"] = (
                             lambda prompt: request_confirmation(prompt, self))
                         try:
                             reply, trace = run_turn(
@@ -894,10 +894,10 @@ class Handler(BaseHTTPRequestHandler):
                                 image=image, image_label=image_label,
                                 is_cancelled=lambda: STATE.get("cancel_turn") == this_turn)
                         finally:
-                            F.state["confirm_ui"] = previous_confirm
+                            P.state["confirm_ui"] = previous_confirm
                         chat = current_chat()
                     self.event({
-                        "type": "done", "reply": reply, "trace": trace, "body": F.body_status(),
+                        "type": "done", "reply": reply, "trace": trace, "body": P.body_status(),
                         "usage": context_usage(),
                         "chat": {"id": chat["id"], "title": chat.get("title") or "New chat"},
                     })
@@ -910,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 return
             if not text:
-                self._send(200, json.dumps({"reply": "", "trace": [], "body": F.body_status(),
+                self._send(200, json.dumps({"reply": "", "trace": [], "body": P.body_status(),
                                             "usage": context_usage()}))
                 return
             with _lock:
@@ -920,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
                     reply, trace = f"My brain slipped: {e}", []
                 chat = current_chat()
             self._send(200, json.dumps({
-                "reply": reply, "trace": trace, "body": F.body_status(),
+                "reply": reply, "trace": trace, "body": P.body_status(),
                 "usage": context_usage(),
                 "chat": {"id": chat["id"], "title": chat.get("title") or "New chat"},
             }))
@@ -951,36 +951,36 @@ class Handler(BaseHTTPRequestHandler):
             if not blob:
                 self._send(400, json.dumps({"ok": False, "error": "empty image"}))
                 return
-            if len(blob) > F.MAX_IMAGE_BYTES:
+            if len(blob) > P.MAX_IMAGE_BYTES:
                 self._send(413, json.dumps({
                     "ok": False,
-                    "error": f"image is larger than {F.MAX_IMAGE_BYTES // 2**20} MB"}))
+                    "error": f"image is larger than {P.MAX_IMAGE_BYTES // 2**20} MB"}))
                 return
-            if Path(name).suffix.lower() not in F.IMAGE_EXTS:
+            if Path(name).suffix.lower() not in P.IMAGE_EXTS:
                 name = (Path(name).stem or "upload") + ".png"
             try:
-                fname = F.save_attachment(blob, name)
+                fname = P.save_attachment(blob, name)
             except ValueError as e:
                 self._send(400, json.dumps({"ok": False, "error": str(e)}))
                 return
             self._send(200, json.dumps({"ok": True, "name": fname, "label": Path(name).name,
                                         "url": f"/uploads/{fname}?t={TOKEN}"}))
         elif route == "/api/screen":
-            name, label, err = F.attach_screen()
+            name, label, err = P.attach_screen()
             self._send(200 if name else 500, json.dumps({
                 "ok": bool(name), "name": name, "label": label,
                 "url": f"/uploads/{name}?t={TOKEN}" if name else "",
                 "error": err}))
         elif route == "/api/model":
             name = (data.get("model") or "").strip()
-            installed = {m["name"] for m in F.list_models()}
+            installed = {m["name"] for m in P.list_models()}
             if name not in installed:
                 self._send(400, "that model is not installed", "text/plain; charset=utf-8")
                 return
             with _lock:
-                F.state["model"] = name
+                P.state["model"] = name
                 # A new model gets a clean thinking probe.
-                F.state["think_ok"] = True
+                P.state["think_ok"] = True
             self._send(200, json.dumps({"ok": True, "model": name}))
         elif route == "/api/stop":
             # The turn is still inside _lock, so mark the running turn instead
@@ -994,16 +994,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": ok}))
         elif route == "/api/settings":
             if "tools" in data:
-                F.state["tools"] = bool(data.get("tools"))
+                P.state["tools"] = bool(data.get("tools"))
             if "think" in data:
                 on = bool(data.get("think"))
-                F.state["think"] = on
+                P.state["think"] = on
                 if on:
                     # Turning it on is a fresh probe: the last model may have refused it.
-                    F.state["think_ok"] = True
+                    P.state["think_ok"] = True
             self._send(200, json.dumps({"ok": True,
-                                        "tools": bool(F.state.get("tools", True)),
-                                        "think": bool(F.state.get("think", False))}))
+                                        "tools": bool(P.state.get("tools", True)),
+                                        "think": bool(P.state.get("think", False))}))
         elif route == "/api/reset":
             with _lock:
                 chat = reset()
@@ -1029,7 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
             # Serialize with a running turn, then move off the deleted chat so
             # persist_chat() cannot recreate the file it just removed.
             with _lock:
-                ok = F.delete_chat(cid)
+                ok = P.delete_chat(cid)
                 if cid == STATE.get("chat_id"):
                     open_chat(None)
             self._send(200, json.dumps({"ok": ok}))
@@ -1038,69 +1038,69 @@ class Handler(BaseHTTPRequestHandler):
             if not chat_id_ok(cid):
                 self._send(400, "bad chat id", "text/plain; charset=utf-8")
                 return
-            chat = F.rename_chat(cid, data.get("title") or "")
+            chat = P.rename_chat(cid, data.get("title") or "")
             self._send(200, json.dumps({"chat": chat}))
         elif route == "/api/study/start":
             path = (data.get("path") or "").strip()
             exam = (data.get("exam") or "").strip()
-            subject, msg = F.study_start(path, exam or None)
+            subject, msg = P.study_start(path, exam or None)
             if subject:
                 with _lock:
-                    F.state["study"] = {"slug": subject["slug"], "current": 0, "mode": "learn"}
-                    F.state["study_subject"] = subject["slug"]
+                    P.state["study"] = {"slug": subject["slug"], "current": 0, "mode": "learn"}
+                    P.state["study_subject"] = subject["slug"]
             self._send(200, json.dumps({
                 "ok": bool(subject), "message": msg,
-                "status": F.study_status(F.state.get("study")),
+                "status": P.study_status(P.state.get("study")),
             }))
         elif route == "/api/study/exam":
             with _lock:
-                msg = F.set_study_exam((F.state.get("study") or {}).get("slug"),
+                msg = P.set_study_exam((P.state.get("study") or {}).get("slug"),
                                        data.get("exam") or "")
             self._send(200, json.dumps({"message": msg,
-                                        "status": F.study_status(F.state.get("study"))}))
+                                        "status": P.study_status(P.state.get("study"))}))
         elif route == "/api/study/open":
             slug = (data.get("slug") or "").strip()
-            subject = F.study_load(slug)
+            subject = P.study_load(slug)
             if not subject:
-                matches = [r for r in F.study_list()
+                matches = [r for r in P.study_list()
                            if r["slug"].startswith(slug) or slug.lower() in r["title"].lower()]
-                subject = F.study_load(matches[0]["slug"]) if matches else None
+                subject = P.study_load(matches[0]["slug"]) if matches else None
             if subject:
                 with _lock:
-                    F.state["study"] = {"slug": subject["slug"], "current": 0, "mode": "learn"}
-                    F.state["study_subject"] = subject["slug"]
+                    P.state["study"] = {"slug": subject["slug"], "current": 0, "mode": "learn"}
+                    P.state["study_subject"] = subject["slug"]
             self._send(200, json.dumps({
                 "ok": bool(subject),
                 "message": f"Opened {subject['title']}" if subject else f"No subject '{slug}'.",
-                "status": F.study_status(F.state.get("study")),
+                "status": P.study_status(P.state.get("study")),
             }))
         elif route == "/api/study/next":
             with _lock:
-                msg = F.study_next(F.state.get("study"))
+                msg = P.study_next(P.state.get("study"))
             self._send(200, json.dumps({"message": msg,
-                                        "status": F.study_status(F.state.get("study"))}))
+                                        "status": P.study_status(P.state.get("study"))}))
         elif route == "/api/study/review":
             with _lock:
-                msg = F.study_review(F.state.get("study"))
+                msg = P.study_review(P.state.get("study"))
             self._send(200, json.dumps({"message": msg,
-                                        "status": F.study_status(F.state.get("study"))}))
+                                        "status": P.study_status(P.state.get("study"))}))
         elif route == "/api/study/checklist":
-            study = F.state.get("study") or {}
-            subject = F.study_load(study.get("slug")) if study.get("slug") else None
+            study = P.state.get("study") or {}
+            subject = P.study_load(study.get("slug")) if study.get("slug") else None
             self._send(200, json.dumps({
-                "message": F.study_checklist(subject) if subject else "No active subject.",
-                "status": F.study_status(F.state.get("study"))}))
+                "message": P.study_checklist(subject) if subject else "No active subject.",
+                "status": P.study_status(P.state.get("study"))}))
         elif route == "/api/study/grade":
             with _lock:
-                msg = F.study_grade_current(F.state.get("study"),
+                msg = P.study_grade_current(P.state.get("study"),
                                             data.get("result") or "partial",
                                             data.get("note") or "")
             self._send(200, json.dumps({"message": msg,
-                                        "status": F.study_status(F.state.get("study"))}))
+                                        "status": P.study_status(P.state.get("study"))}))
         elif route == "/api/study/off":
             with _lock:
-                F.state["study"] = None
-                F.state["study_subject"] = None
+                P.state["study"] = None
+                P.state["study_subject"] = None
             self._send(200, json.dumps({"ok": True, "status": "Study mode off."}))
         elif route == "/api/unload":
             try:
@@ -1112,7 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
                     STATE["unload_at"] = time.time() + grace
                     pending = True
                 else:
-                    F.unload_model()
+                    P.unload_model()
                     STATE["model_loaded"] = False
                     STATE["unload_at"] = None
                     pending = False
@@ -1134,18 +1134,18 @@ def watch_idle(stop):
 def startup_report():
     """One line per problem found before serving, and never a traceback."""
     try:
-        names = [m.get("name", "") for m in F.list_models()]
+        names = [m.get("name", "") for m in P.list_models()]
     except Exception:
         names = []
-    model = str(F.state.get("model") or "")
+    model = str(P.state.get("model") or "")
     if not names:
         print("[ollama] not reachable - start Ollama, then reload this page")
     elif model and not any(n == model or n.split(":")[0] == model.split(":")[0]
                            for n in names):
         print(f"[ollama] model {model} is not installed: ollama pull {model}")
     try:
-        if F.DOCS_DB.exists():
-            conn = F._docs_connect()
+        if P.DOCS_DB.exists():
+            conn = P._docs_connect()
             try:
                 state = conn.execute("PRAGMA quick_check").fetchone()[0]
             finally:
@@ -1165,9 +1165,9 @@ def bind_ui():
 
 
 def main():
-    F.read_memory()
+    P.read_memory()
     try:
-        removed = F.prune_uploads()
+        removed = P.prune_uploads()
         if removed:
             print(f"[uploads] pruned {removed} old attachment(s)")
     except Exception as e:
@@ -1175,19 +1175,19 @@ def main():
     open_fresh_chat()
     url = f"http://{HOST}:{PORT}/"
     startup_report()
-    print(f"{F.NAME} UI: {url}")
-    print(f"Model {F.state['model']} | ctx {F.state['ctx']} | 'Ctrl+C' to stop")
+    print(f"{P.NAME} UI: {url}")
+    print(f"Model {P.state['model']} | ctx {P.state['ctx']} | 'Ctrl+C' to stop")
     if TTS_ENGINE.available():
         print(f"[tts] voice: {TTS_ENGINE.voice}")
     else:
         print("[tts] no engine - replies will be text only")
-    if not os.environ.get("FRIDAY_NO_BROWSER"):
+    if not os.environ.get("PARTH_NO_BROWSER"):
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     stop = threading.Event()
     threading.Thread(target=watch_idle, args=(stop,), daemon=True).start()
     server = bind_ui()
     if server is None:
-        print(f"{F.NAME} is already running at {url} (port {PORT} is in use).")
+        print(f"{P.NAME} is already running at {url} (port {PORT} is in use).")
         print("Close that window, or stop the other copy, then start this one again.")
         return
     try:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-FRIDAY TTS helper - runs as a separate process so a stuck voice engine can
+PARTH TTS helper - runs as a separate process so a stuck voice engine can
 never block the HTTP server (and so Sapi5 COM stays on one thread).
 
 Usage:
@@ -11,12 +11,12 @@ Usage:
 Write WAV audio to stdout. `--probe` prints one JSON line instead.
 
 Engine choice:
-    1. `--engine neural` or FRIDAY_TTS_ENGINE=neural, when sherpa-onnx is
-       installed and FRIDAY_TTS_MODEL points at a VITS/Piper .onnx file.
-    2. `--engine sapi` or FRIDAY_TTS_ENGINE=sapi, using pyttsx3.
+    1. `--engine neural` or PARTH_TTS_ENGINE=neural, when sherpa-onnx is
+       installed and PARTH_TTS_MODEL points at a VITS/Piper .onnx file.
+    2. `--engine sapi` or PARTH_TTS_ENGINE=sapi, using pyttsx3.
     3. Automatic: neural if configured, otherwise sapi.
-Optional model settings: FRIDAY_TTS_TOKENS, FRIDAY_TTS_DATA_DIR,
-FRIDAY_TTS_LEXICON, FRIDAY_TTS_SPEED.
+Optional model settings: PARTH_TTS_TOKENS, PARTH_TTS_DATA_DIR,
+PARTH_TTS_LEXICON, PARTH_TTS_SPEED.
 """
 import json
 import os
@@ -58,15 +58,15 @@ def _find_piper(root=None):
 
 def _model_config():
     """Return the voice config: env vars win, then models/tts auto-discovery."""
-    raw = os.environ.get("FRIDAY_TTS_MODEL", "").strip()
+    raw = os.environ.get("PARTH_TTS_MODEL", "").strip()
     if raw:
         p = Path(raw)
         if not p.is_file():
             return None
         return {"model": p,
-                "tokens": os.environ.get("FRIDAY_TTS_TOKENS", ""),
-                "data_dir": os.environ.get("FRIDAY_TTS_DATA_DIR", ""),
-                "lexicon": (os.environ.get("FRIDAY_TTS_LEXICON", "")
+                "tokens": os.environ.get("PARTH_TTS_TOKENS", ""),
+                "data_dir": os.environ.get("PARTH_TTS_DATA_DIR", ""),
+                "lexicon": (os.environ.get("PARTH_TTS_LEXICON", "")
                             or _find_lexicon(p.parent, VOICE_DIR))}
     return _find_piper()
 
@@ -154,7 +154,7 @@ def _tts_threads():
         cpus = os.cpu_count() or 2
     except Exception:
         cpus = 2
-    return max(1, min(4, int(os.environ.get("FRIDAY_TTS_THREADS", 0) or cpus)))
+    return max(1, min(4, int(os.environ.get("PARTH_TTS_THREADS", 0) or cpus)))
 
 
 def build_neural():
@@ -163,7 +163,7 @@ def build_neural():
 
     voice = _model_config()
     if not voice:
-        raise RuntimeError("no neural voice model found (set FRIDAY_TTS_MODEL "
+        raise RuntimeError("no neural voice model found (set PARTH_TTS_MODEL "
                            "or put a Piper voice in models/tts)")
     cfg = sherpa_onnx.OfflineTtsConfig(
         model=sherpa_onnx.OfflineTtsModelConfig(
@@ -223,7 +223,7 @@ def _sapi_wav(text, voice_id, rate):
 
 def main():
     args = list(sys.argv[1:])
-    requested = os.environ.get("FRIDAY_TTS_ENGINE", "")
+    requested = os.environ.get("PARTH_TTS_ENGINE", "")
     if "--engine" in args:
         i = args.index("--engine")
         requested = args[i + 1] if i + 1 < len(args) else ""
@@ -239,11 +239,11 @@ def main():
     if not text.strip():
         sys.exit(2)
 
-    speed = float(os.environ.get("FRIDAY_TTS_SPEED", "1.0") or 1.0)
+    speed = float(os.environ.get("PARTH_TTS_SPEED", "1.0") or 1.0)
     engine = pick_engine(requested, _sherpa_ok(), _model_ready(), _sapi_ok())
     if engine == "none":
         print("no TTS engine available (pip install pyttsx3, or set "
-              "FRIDAY_TTS_MODEL with sherpa-onnx)", file=sys.stderr)
+              "PARTH_TTS_MODEL with sherpa-onnx)", file=sys.stderr)
         sys.exit(3)
 
     try:

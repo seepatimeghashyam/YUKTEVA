@@ -1,6 +1,6 @@
 """Token-aware context fitting before each model call."""
 
-import friday_ui as ui
+import parth_ui as ui
 
 
 def _chunk(content=""):
@@ -24,32 +24,32 @@ def _turn(i, size=400):
     ]
 
 
-def test_fit_history_drops_oldest_turns_to_fit_budget(friday):
+def test_fit_history_drops_oldest_turns_to_fit_budget(parth):
     messages = []
     for i in range(20):
         messages.extend(_turn(i))
     original_len = len(messages)
     budget = 600
 
-    fitted = friday.fit_history(messages, budget)
+    fitted = parth.fit_history(messages, budget)
 
-    assert sum(friday.msg_tokens(m) for m in fitted) <= budget
+    assert sum(parth.msg_tokens(m) for m in fitted) <= budget
     assert len(fitted) < original_len
 
 
-def test_fit_history_preserves_the_newest_turn(friday):
+def test_fit_history_preserves_the_newest_turn(parth):
     messages = []
     for i in range(20):
         messages.extend(_turn(i))
 
-    friday.fit_history(messages, budget=600)
+    parth.fit_history(messages, budget=600)
 
     assert messages[-2]["role"] == "user"
     assert "question 19" in messages[-2]["content"]
     assert "answer 19" in messages[-1]["content"]
 
 
-def test_fit_history_elides_the_oldest_unprotected_tool_output(friday):
+def test_fit_history_elides_the_oldest_unprotected_tool_output(parth):
     # The oldest tool result belongs to an earlier turn: it is the one that may
     # be elided. The current turn's results (after the last user message) are
     # never touched - see the test below.
@@ -65,14 +65,14 @@ def test_fit_history_elides_the_oldest_unprotected_tool_output(friday):
         {"role": "tool", "tool_name": "read_file", "content": "newest " * 10},
     ]
 
-    friday.fit_history(messages, budget=700)
+    parth.fit_history(messages, budget=700)
 
     assert messages[2]["content"].startswith("[elided")
     assert messages[5]["content"].startswith("newer")
     assert messages[6]["content"].startswith("newest")
 
 
-def test_fit_history_never_elides_the_current_turns_tool_results(friday):
+def test_fit_history_never_elides_the_current_turns_tool_results(parth):
     # All three results are post-last-user: they are what the model just asked
     # for. Eliding the oldest of them makes it re-call the same tool, so none
     # may be replaced with an [elided ...] note, however tight the budget.
@@ -85,34 +85,34 @@ def test_fit_history_never_elides_the_current_turns_tool_results(friday):
         {"role": "tool", "tool_name": "read_file", "content": "z" * 2000},
     ]
 
-    friday.fit_history(messages, budget=700)
+    parth.fit_history(messages, budget=700)
 
     assert [m["content"] for m in messages[2:]] == [
         "x" * 2000, "y" * 2000, "z" * 2000]
 
 
-def test_estimate_call_budget_subtracts_overhead(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "ctx", 8192)
-    monkeypatch.setitem(friday.state, "prompt_tokens", 0)
+def test_estimate_call_budget_subtracts_overhead(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "ctx", 8192)
+    monkeypatch.setitem(parth.state, "prompt_tokens", 0)
 
-    small = friday.estimate_call_budget("system", "context")
-    large = friday.estimate_call_budget("system" * 1000, "context")
+    small = parth.estimate_call_budget("system", "context")
+    large = parth.estimate_call_budget("system" * 1000, "context")
 
     assert large < small
 
 
-def test_estimate_call_budget_shrinks_after_an_oversized_prompt(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "ctx", 8192)
-    monkeypatch.setitem(friday.state, "prompt_tokens", 0)
-    base = friday.estimate_call_budget("system", "context")
+def test_estimate_call_budget_shrinks_after_an_oversized_prompt(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "ctx", 8192)
+    monkeypatch.setitem(parth.state, "prompt_tokens", 0)
+    base = parth.estimate_call_budget("system", "context")
 
-    monkeypatch.setitem(friday.state, "prompt_tokens", 9000)
-    shrunk = friday.estimate_call_budget("system", "context")
+    monkeypatch.setitem(parth.state, "prompt_tokens", 9000)
+    shrunk = parth.estimate_call_budget("system", "context")
 
     assert shrunk < base
 
 
-def test_stream_reply_fits_history_before_calling_the_model(friday, monkeypatch):
+def test_stream_reply_fits_history_before_calling_the_model(parth, monkeypatch):
     seen = {}
 
     def spy(messages, system_text, ctx_text):
@@ -124,19 +124,19 @@ def test_stream_reply_fits_history_before_calling_the_model(friday, monkeypatch)
         def chat(self, **_kw):
             return iter([_chunk("")])
 
-    monkeypatch.setattr(friday, "fit_for_call", spy)
-    monkeypatch.setattr(friday, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(friday, "context_message",
+    monkeypatch.setattr(parth, "fit_for_call", spy)
+    monkeypatch.setattr(parth, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(parth, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(friday, "client", FakeClient())
+    monkeypatch.setattr(parth, "client", FakeClient())
 
-    friday.stream_reply([{"role": "user", "content": "hello"}])
+    parth.stream_reply([{"role": "user", "content": "hello"}])
 
     assert seen["fit"] is True
     assert seen["context"] == "volatile"
 
 
-def test_stream_reply_bounds_the_answer_length(friday, monkeypatch):
+def test_stream_reply_bounds_the_answer_length(parth, monkeypatch):
     """A small model at long context will loop; every call must cap its answer."""
     seen = {}
 
@@ -145,18 +145,18 @@ def test_stream_reply_bounds_the_answer_length(friday, monkeypatch):
             seen.update(kw)
             return iter([_chunk("hi")])
 
-    monkeypatch.setattr(friday, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(friday, "context_message",
+    monkeypatch.setattr(parth, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(parth, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(friday, "fit_for_call", lambda m, *_a, **_k: m)
-    monkeypatch.setattr(friday, "client", FakeClient())
+    monkeypatch.setattr(parth, "fit_for_call", lambda m, *_a, **_k: m)
+    monkeypatch.setattr(parth, "client", FakeClient())
 
-    friday.stream_reply([{"role": "user", "content": "hello"}])
+    parth.stream_reply([{"role": "user", "content": "hello"}])
 
-    assert seen["options"]["num_predict"] == friday.MAX_REPLY_TOKENS
+    assert seen["options"]["num_predict"] == parth.MAX_REPLY_TOKENS
 
 
-def test_chat_once_bounds_the_answer_length(friday, monkeypatch):
+def test_chat_once_bounds_the_answer_length(parth, monkeypatch):
     seen = {}
 
     class FakeClient:
@@ -164,18 +164,18 @@ def test_chat_once_bounds_the_answer_length(friday, monkeypatch):
             seen.update(kw)
             return _chunk("hi")
 
-    monkeypatch.setattr(friday, "client", FakeClient())
+    monkeypatch.setattr(parth, "client", FakeClient())
 
-    friday.chat_once(model="m", messages=[{"role": "user", "content": "hi"}])
+    parth.chat_once(model="m", messages=[{"role": "user", "content": "hi"}])
 
-    assert seen["options"]["num_predict"] == friday.MAX_REPLY_TOKENS
-
-
-def test_a_reply_cap_is_smaller_than_the_context(friday):
-    assert 0 < friday.MAX_REPLY_TOKENS < friday.state["ctx"]
+    assert seen["options"]["num_predict"] == parth.MAX_REPLY_TOKENS
 
 
-def test_fitting_for_a_call_does_not_alter_the_saved_chat(friday, monkeypatch):
+def test_a_reply_cap_is_smaller_than_the_context(parth):
+    assert 0 < parth.MAX_REPLY_TOKENS < parth.state["ctx"]
+
+
+def test_fitting_for_a_call_does_not_alter_the_saved_chat(parth, monkeypatch):
     """Trimming belongs to the model window, not to the conversation on disk."""
     big = "line of a file\n" * 400
     messages = [
@@ -188,35 +188,35 @@ def test_fitting_for_a_call_does_not_alter_the_saved_chat(friday, monkeypatch):
         {"role": "tool", "tool_name": "read_file", "content": big},
         {"role": "tool", "tool_name": "read_file", "content": big},
     ]
-    monkeypatch.setitem(friday.state, "ctx", 2000)
+    monkeypatch.setitem(parth.state, "ctx", 2000)
 
-    fitted = friday.fit_for_call(messages, "system", "context")
+    fitted = parth.fit_for_call(messages, "system", "context")
 
     assert messages[1]["content"] == big
     assert fitted[1]["content"] != big
 
 
-def test_stream_reply_does_not_shrink_the_callers_history(friday, monkeypatch):
+def test_stream_reply_does_not_shrink_the_callers_history(parth, monkeypatch):
     big = "kept text " * 500
     messages = [{"role": "user", "content": "read it"},
                 {"role": "tool", "tool_name": "read_file", "content": big}]
-    monkeypatch.setitem(friday.state, "ctx", 2000)
+    monkeypatch.setitem(parth.state, "ctx", 2000)
 
     class FakeClient:
         def chat(self, **_kw):
             return iter([_chunk("ok")])
 
-    monkeypatch.setattr(friday, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(friday, "context_message",
+    monkeypatch.setattr(parth, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(parth, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(friday, "client", FakeClient())
+    monkeypatch.setattr(parth, "client", FakeClient())
 
-    friday.stream_reply(messages)
+    parth.stream_reply(messages)
 
     assert messages[1]["content"] == big
 
 
-def test_ui_run_turn_fits_history_before_streaming(friday, monkeypatch):
+def test_ui_run_turn_fits_history_before_streaming(parth, monkeypatch):
     calls = []
 
     def spy(messages, system_text, ctx_text):
@@ -230,14 +230,14 @@ def test_ui_run_turn_fits_history_before_streaming(friday, monkeypatch):
     monkeypatch.setitem(ui.STATE, "messages", [])
     monkeypatch.setitem(ui.STATE, "summary", "")
     monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setattr(ui.F, "auto_image_for", lambda *_a, **_k: ("", "", ""))
-    monkeypatch.setattr(ui.F, "auto_web_context", lambda *_a, **_k: "")
-    monkeypatch.setattr(ui.F, "needs_web", lambda *_a, **_k: False)
-    monkeypatch.setattr(ui.F, "fit_for_call", spy)
-    monkeypatch.setattr(ui.F, "context_message",
+    monkeypatch.setattr(ui.P, "auto_image_for", lambda *_a, **_k: ("", "", ""))
+    monkeypatch.setattr(ui.P, "auto_web_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(ui.P, "needs_web", lambda *_a, **_k: False)
+    monkeypatch.setattr(ui.P, "fit_for_call", spy)
+    monkeypatch.setattr(ui.P, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(ui.F, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(ui.F, "chat_stream", lambda **_kw: iter([_chunk("hi")]))
+    monkeypatch.setattr(ui.P, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(ui.P, "chat_stream", lambda **_kw: iter([_chunk("hi")]))
 
     ui.run_turn("hello")
 
@@ -245,33 +245,33 @@ def test_ui_run_turn_fits_history_before_streaming(friday, monkeypatch):
 
 
 # ------------------------------------------------- what Ollama really gave us
-def test_effective_ctx_never_exceeds_the_loaded_window(friday, monkeypatch):
+def test_effective_ctx_never_exceeds_the_loaded_window(parth, monkeypatch):
     """Ollama silently shrinks num_ctx; budgeting against the request loses text."""
-    monkeypatch.setitem(friday.state, "ctx", 49152)
-    monkeypatch.setattr(friday, "loaded_context", lambda: 32768)
+    monkeypatch.setitem(parth.state, "ctx", 49152)
+    monkeypatch.setattr(parth, "loaded_context", lambda: 32768)
 
-    assert friday.effective_ctx() == 32768
-
-
-def test_effective_ctx_trusts_the_request_when_nothing_is_loaded(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "ctx", 16384)
-    monkeypatch.setattr(friday, "loaded_context", lambda: 0)
-
-    assert friday.effective_ctx() == 16384
+    assert parth.effective_ctx() == 32768
 
 
-def test_estimate_call_budget_plans_against_the_loaded_window(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "ctx", 49152)
-    monkeypatch.setitem(friday.state, "prompt_tokens", 0)
-    monkeypatch.setattr(friday, "loaded_context", lambda: 16384)
+def test_effective_ctx_trusts_the_request_when_nothing_is_loaded(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "ctx", 16384)
+    monkeypatch.setattr(parth, "loaded_context", lambda: 0)
 
-    budget = friday.estimate_call_budget("system", "context")
+    assert parth.effective_ctx() == 16384
+
+
+def test_estimate_call_budget_plans_against_the_loaded_window(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "ctx", 49152)
+    monkeypatch.setitem(parth.state, "prompt_tokens", 0)
+    monkeypatch.setattr(parth, "loaded_context", lambda: 16384)
+
+    budget = parth.estimate_call_budget("system", "context")
 
     assert budget < 16384
 
 
 # ------------------------------------------------- elision keeps a digest
-def test_elided_tool_output_keeps_head_and_tail_and_says_it_was_real(friday):
+def test_elided_tool_output_keeps_head_and_tail_and_says_it_was_real(parth):
     """A bare '[elided N chars]' reads as 'that never happened' and invites a re-read."""
     text = "FIRST LINE of the table\n" + "filler " * 400 + "\nLAST LINE total 42"
     messages = [
@@ -286,7 +286,7 @@ def test_elided_tool_output_keeps_head_and_tail_and_says_it_was_real(friday):
         {"role": "tool", "tool_name": "read_file", "content": "newest"},
     ]
 
-    friday.fit_history(messages, budget=900)
+    parth.fit_history(messages, budget=900)
 
     note = messages[1]["content"]
     assert note.startswith("[elided")
@@ -296,15 +296,15 @@ def test_elided_tool_output_keeps_head_and_tail_and_says_it_was_real(friday):
 
 
 # ------------------------------------------------- thinking must not eat the answer
-def test_think_can_be_forced_off_for_one_call(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "think", True)
-    monkeypatch.setitem(friday.state, "think_ok", True)
+def test_think_can_be_forced_off_for_one_call(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "think", True)
+    monkeypatch.setitem(parth.state, "think_ok", True)
 
-    assert friday.think_kw() == {"think": True}
-    assert friday.think_kw(False) == {"think": False}
+    assert parth.think_kw() == {"think": True}
+    assert parth.think_kw(False) == {"think": False}
 
 
-def test_stream_reply_retries_without_thinking_when_it_answers_nothing(friday, monkeypatch):
+def test_stream_reply_retries_without_thinking_when_it_answers_nothing(parth, monkeypatch):
     """A thinking model can spend the whole budget reasoning, then emit no answer."""
     calls = []
 
@@ -313,15 +313,15 @@ def test_stream_reply_retries_without_thinking_when_it_answers_nothing(friday, m
             calls.append(kw.get("think"))
             return iter([_chunk("" if len(calls) == 1 else "answer")])
 
-    monkeypatch.setitem(friday.state, "think", True)
-    monkeypatch.setitem(friday.state, "think_ok", True)
-    monkeypatch.setattr(friday, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(friday, "context_message",
+    monkeypatch.setitem(parth.state, "think", True)
+    monkeypatch.setitem(parth.state, "think_ok", True)
+    monkeypatch.setattr(parth, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(parth, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(friday, "fit_for_call", lambda m, *_a, **_k: m)
-    monkeypatch.setattr(friday, "client", FakeClient())
+    monkeypatch.setattr(parth, "fit_for_call", lambda m, *_a, **_k: m)
+    monkeypatch.setattr(parth, "client", FakeClient())
 
-    text, native = friday.stream_reply([{"role": "user", "content": "hello"}])
+    text, native = parth.stream_reply([{"role": "user", "content": "hello"}])
 
     assert calls == [True, False]
     assert text == "answer"
@@ -334,16 +334,16 @@ def _wire_turn(monkeypatch, stream):
     monkeypatch.setitem(ui.STATE, "messages", [])
     monkeypatch.setitem(ui.STATE, "summary", "")
     monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setattr(ui.F, "auto_image_for", lambda *_a, **_k: ("", "", ""))
-    monkeypatch.setattr(ui.F, "auto_web_context", lambda *_a, **_k: "")
-    monkeypatch.setattr(ui.F, "needs_web", lambda *_a, **_k: False)
-    monkeypatch.setattr(ui.F, "context_message",
+    monkeypatch.setattr(ui.P, "auto_image_for", lambda *_a, **_k: ("", "", ""))
+    monkeypatch.setattr(ui.P, "auto_web_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(ui.P, "needs_web", lambda *_a, **_k: False)
+    monkeypatch.setattr(ui.P, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(ui.F, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(ui.F, "chat_stream", stream)
+    monkeypatch.setattr(ui.P, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(ui.P, "chat_stream", stream)
 
 
-def test_chat_stream_forwards_think_off_for_one_call(friday, monkeypatch):
+def test_chat_stream_forwards_think_off_for_one_call(parth, monkeypatch):
     seen = {}
 
     class FakeClient:
@@ -351,16 +351,16 @@ def test_chat_stream_forwards_think_off_for_one_call(friday, monkeypatch):
             seen.update(kw)
             return iter([_chunk("ok")])
 
-    monkeypatch.setattr(friday, "client", FakeClient())
-    monkeypatch.setitem(friday.state, "think", True)
-    monkeypatch.setitem(friday.state, "think_ok", True)
+    monkeypatch.setattr(parth, "client", FakeClient())
+    monkeypatch.setitem(parth.state, "think", True)
+    monkeypatch.setitem(parth.state, "think_ok", True)
 
-    list(friday.chat_stream(model="m", messages=[], think=False))
+    list(parth.chat_stream(model="m", messages=[], think=False))
 
     assert seen["think"] is False
 
 
-def test_ui_run_turn_retries_without_thinking_when_it_answers_nothing(friday, monkeypatch):
+def test_ui_run_turn_retries_without_thinking_when_it_answers_nothing(parth, monkeypatch):
     thinks = []
 
     def fake_stream(**kw):
@@ -368,8 +368,8 @@ def test_ui_run_turn_retries_without_thinking_when_it_answers_nothing(friday, mo
         return iter([_chunk("" if len(thinks) == 1 else "answer")])
 
     _wire_turn(monkeypatch, fake_stream)
-    monkeypatch.setitem(friday.state, "think", True)
-    monkeypatch.setitem(friday.state, "think_ok", True)
+    monkeypatch.setitem(parth.state, "think", True)
+    monkeypatch.setitem(parth.state, "think_ok", True)
 
     text, _trace = ui.run_turn("hello")
 
@@ -384,13 +384,13 @@ def _tok_chunk(text, count):
     return chunk
 
 
-def test_ui_continues_an_answer_that_hits_the_reply_limit(friday, monkeypatch):
+def test_ui_continues_an_answer_that_hits_the_reply_limit(parth, monkeypatch):
     calls = []
 
     def fake_stream(**kw):
         calls.append(kw)
         if len(calls) == 1:
-            return iter([_tok_chunk("First half of the answer", friday.MAX_REPLY_TOKENS)])
+            return iter([_tok_chunk("First half of the answer", parth.MAX_REPLY_TOKENS)])
         return iter([_tok_chunk("and the rest.", 3)])
 
     _wire_turn(monkeypatch, fake_stream)
@@ -404,12 +404,12 @@ def test_ui_continues_an_answer_that_hits_the_reply_limit(friday, monkeypatch):
     assert ui.STATE["messages"][-1]["content"] == text
 
 
-def test_a_finished_answer_is_not_continued_even_at_the_cap(friday, monkeypatch):
+def test_a_finished_answer_is_not_continued_even_at_the_cap(parth, monkeypatch):
     calls = []
 
     def fake_stream(**kw):
         calls.append(kw)
-        return iter([_tok_chunk("All done.", friday.MAX_REPLY_TOKENS)])
+        return iter([_tok_chunk("All done.", parth.MAX_REPLY_TOKENS)])
 
     _wire_turn(monkeypatch, fake_stream)
 
@@ -419,13 +419,13 @@ def test_a_finished_answer_is_not_continued_even_at_the_cap(friday, monkeypatch)
     assert len(calls) == 1
 
 
-def test_a_reply_that_stops_mid_sentence_is_recognised(friday):
+def test_a_reply_that_stops_mid_sentence_is_recognised(parth):
     assert ui._looks_cut_off("the table shows") is True
     assert ui._looks_cut_off("that is the whole answer.") is False
     assert ui._looks_cut_off("") is False
 
 
-def test_a_settled_partial_answer_is_not_continued_at_the_cap(friday, monkeypatch):
+def test_a_settled_partial_answer_is_not_continued_at_the_cap(parth, monkeypatch):
     # The partial note ends "...and N more" - no sentence punctuation - so the
     # cut-off detector fired on policy text and _extend_answer asked the model
     # to continue a reply the settle rules had just replaced.
@@ -433,7 +433,7 @@ def test_a_settled_partial_answer_is_not_continued_at_the_cap(friday, monkeypatc
 
     def fake_stream(**kw):
         calls.append(kw)
-        return iter([_tok_chunk("The notes cover", friday.MAX_REPLY_TOKENS)])
+        return iter([_tok_chunk("The notes cover", parth.MAX_REPLY_TOKENS)])
 
     _wire_turn(monkeypatch, fake_stream)
 
@@ -445,7 +445,7 @@ def test_a_settled_partial_answer_is_not_continued_at_the_cap(friday, monkeypatc
             ledger.note(paths[1], "snippet", "app", 600)
         return "[FILES NOW - partial]"
 
-    monkeypatch.setattr(friday, "auto_file_context", fake_files)
+    monkeypatch.setattr(parth, "auto_file_context", fake_files)
 
     text, _trace = ui.run_turn("summarise every file in this folder")
 

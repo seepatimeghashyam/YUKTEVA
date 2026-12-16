@@ -297,31 +297,31 @@ def test_format_context_includes_source_and_page():
     assert "relevant bit" in out
 
 
-def test_friday_docs_lookup_reports_an_empty_index(friday):
-    assert "No documents are indexed" in friday.docs_lookup("limits")
+def test_parth_docs_lookup_reports_an_empty_index(parth):
+    assert "No documents are indexed" in parth.docs_lookup("limits")
 
 
-def test_friday_docs_lookup_cites_after_indexing(friday, tmp_path):
+def test_parth_docs_lookup_cites_after_indexing(parth, tmp_path):
     notes = tmp_path / "limits.txt"
     notes.write_text("A limit describes the value a function approaches.",
                      encoding="utf-8")
 
-    assert "Indexed 1 file" in friday.docs_indexing(str(notes))
-    out = friday.docs_lookup("value a function approaches")
+    assert "Indexed 1 file" in parth.docs_indexing(str(notes))
+    out = parth.docs_lookup("value a function approaches")
 
     assert "limits.txt" in out
     assert "value a function approaches" in out
 
 
-def test_search_docs_tool_wraps_untrusted_and_taints(friday, tmp_path):
+def test_search_docs_tool_wraps_untrusted_and_taints(parth, tmp_path):
     notes = tmp_path / "notes.txt"
     notes.write_text("secret project codename is bluebird", encoding="utf-8")
-    friday.docs_indexing(str(notes))
-    friday.state["tainted"] = False
+    parth.docs_indexing(str(notes))
+    parth.state["tainted"] = False
 
-    out = friday.call_tool("search_docs", {"query": "bluebird"})
+    out = parth.call_tool("search_docs", {"query": "bluebird"})
 
-    assert out.startswith(friday._UNTRUSTED_DOC_OPEN)
-    assert out.rstrip().endswith(friday._UNTRUSTED_DOC_CLOSE)
-    assert friday.state["tainted"] is True
+    assert out.startswith(parth._UNTRUSTED_DOC_OPEN)
+    assert out.rstrip().endswith(parth._UNTRUSTED_DOC_CLOSE)
+    assert parth.state["tainted"] is True
     assert "bluebird" in out

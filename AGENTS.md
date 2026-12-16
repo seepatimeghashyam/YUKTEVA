@@ -1,20 +1,20 @@
 # AETHER — project instructions
 
-Two local agents on Ollama: `JARVIS/` (coding) and `FRIDAY/` (companion).
+Two local agents on Ollama: `NALA/` (engineering) and `PARTH/` (conversation).
 Both are deliberately single-file; shared tests and CI live at the root.
 
 ## Commands
 
 - Test: `python -m pytest -q tests`
 - Lint: `python -m ruff check .`
-- Score: `python JARVIS/scorecard/run_agent_evals.py`
-- JARVIS: `python JARVIS/JARVIS.py`
-- FRIDAY UI: `python FRIDAY/friday_ui.py`
+- Score: `python NALA/scorecard/run_agent_evals.py`
+- NALA: `python NALA/NALA.py`
+- PARTH UI: `python PARTH/parth_ui.py`
 
 ## Layout
 
-- `JARVIS/JARVIS.py` — coding agent + tools. `FRIDAY/FRIDAY.py` — companion core.
-- `FRIDAY/friday_ui.py` + `*.html` — stdlib server and UI.
+- `NALA/NALA.py` — engineering agent + tools. `PARTH/PARTH.py` — conversational core.
+- `PARTH/parth_ui.py` + `*.html` — stdlib server and UI.
 - `tests/` — covers both agents. `.github/workflows/ci.yml` runs Windows + Linux.
 
 ## Conventions
@@ -31,6 +31,6 @@ Both are deliberately single-file; shared tests and CI live at the root.
 
 ## Never
 
-- Commit runtime state: `.jarvis/`, `.jarvis_backups/`, `*.log`, `config.json`.
-- Commit model weights or downloads under `FRIDAY/models/`.
+- Commit runtime state: `.parth/`, `.parth_backups/`, `*.log`, `config.json`.
+- Commit model weights or downloads under `PARTH/models/`.
 - Rewrite a whole file when a targeted edit or AST symbol edit will do.

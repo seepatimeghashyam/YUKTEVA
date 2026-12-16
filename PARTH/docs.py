@@ -1,6 +1,6 @@
-"""SQLite FTS5 document brain for FRIDAY.
+"""SQLite FTS5 document brain for PARTH.
 
-Standalone by design: this module never imports FRIDAY. The caller supplies an
+Standalone by design: this module never imports PARTH. The caller supplies an
 extractor callback with the shape ``extractor(path) -> ([(page, text)], error)``
 and chooses where the database lives (``.jarvis/docs.db`` in production, a temp
 path in tests). Retrieval results carry their source path and page so callers

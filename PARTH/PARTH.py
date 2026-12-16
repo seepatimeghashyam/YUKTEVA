@@ -1,5 +1,5 @@
 """
-FRIDAY - local, full-access agent on Ollama (Windows / PowerShell).
+PARTH - local, full-access agent on Ollama (Windows / PowerShell).
 
 Fixes over v1:
   * Models that print tool calls as TEXT JSON (qwen2.5-coder does this) now work:
@@ -15,9 +15,9 @@ Slash commands:
   /model <name>     switch model          /ctx <n>   change context size
   /confirm on|off   ask before commands/writes (default off = full auto)
   /speak on|off     speak replies (pip install pyttsx3)
-  /persona          show the character file (edit persona.md to change who FRIDAY is)
+  /persona          show the character file (edit persona.md to change who PARTH is)
   /vibe <name>      switch personality preset (peer, warm, copilot, dry, mentor; no arg = list)
-  /body             show FRIDAY's live body sensors (CPU, RAM, battery, GPU)
+  /body             show PARTH's live body sensors (CPU, RAM, battery, GPU)
   /unload           unload the model from VRAM/RAM (frees memory while you work)
   /image <path> [:: question]   look at a local image
   /screen [question]            look at your screen
@@ -34,8 +34,8 @@ in this order to follow a turn from the keyboard to the model and back:
   -> context + prompt -> token fitting -> model calls -> slash commands + main
 
 Debugging (nothing is written unless you ask):
-  python friday/FRIDAY.py --self-check    check model, folders, tools, permissions
-  FRIDAY_DEBUG=1 python friday/FRIDAY.py  trace every tool and model call
+  python parth/PARTH.py --self-check    check model, folders, tools, permissions
+  PARTH_DEBUG=1 python parth/PARTH.py  trace every tool and model call
   /debug on|off                           same switch, mid-conversation
   /debug                                  the state worth seeing first
   /debug tail 40                          the last 40 trace lines
@@ -83,7 +83,7 @@ except Exception:  # keep the single-file agent usable if docs.py is absent
     docs = None
 
 # ---------------------------------------------------------------- config
-NAME = "FRIDAY"
+NAME = "PARTH"
 MODEL = "qwen3.5-9b-text"        # check the exact tag with: ollama list
 NUM_CTX = 20480                  # measured with num_gpu 99 baked into the model: 100% GPU,
                                  # 29.3 tok/s gen, 1.5k tok/s prompt, 5/5 needle at 50% and 95%
@@ -270,13 +270,13 @@ def speak(text):
 # compaction, the model). When something goes wrong the useful question is
 # always "which step, how long, and what did it return". Tracing answers that
 # without touching the conversation: one JSON object per line, off by default.
-_DEBUG = {"on": os.environ.get("FRIDAY_DEBUG", "").strip().lower()
+_DEBUG = {"on": os.environ.get("PARTH_DEBUG", "").strip().lower()
           not in ("", "0", "off", "false", "no")}
 _DEBUG_LOCK = threading.Lock()
 
 
 def debugging():
-    """True when turn tracing is on (env FRIDAY_DEBUG=1, or /debug on)."""
+    """True when turn tracing is on (env PARTH_DEBUG=1, or /debug on)."""
     return _DEBUG["on"]
 
 
@@ -927,7 +927,7 @@ def _page_text(page, main_only):
 
 
 def _local_web_allowed():
-    return os.environ.get("FRIDAY_ALLOW_LOCAL_WEB", "").strip().lower() in (
+    return os.environ.get("PARTH_ALLOW_LOCAL_WEB", "").strip().lower() in (
         "1", "true", "yes", "on")
 
 
@@ -1166,7 +1166,7 @@ def _real_arg(val, key=None):
 
 # Tools that act on the machine or send data off it. While untrusted content is
 # in the conversation each one asks first, so an injected document cannot make
-# FRIDAY run a command, write a file, or put a file's contents into a search
+# PARTH run a command, write a file, or put a file's contents into a search
 # query or a URL that leaves the machine.
 DANGEROUS_TOOLS = {"run_command", "write_file", "web_search", "read_webpage"}
 WEB_TOOLS = {"web_search", "read_webpage"}
@@ -1208,7 +1208,7 @@ def _command_reads_content(command):
 
 
 def _is_external(path):
-    """True when a path is outside FRIDAY's own folder (so its content is untrusted)."""
+    """True when a path is outside PARTH's own folder (so its content is untrusted)."""
     try:
         Path(resolve(path)).relative_to(BASE_DIR)
         return False
@@ -1561,7 +1561,7 @@ def _read_argv(command):
 
     No expansions, no operators, no flags: exactly what is written is what is
     read. Newlines are rejected outright because they chain commands on every
-    shell FRIDAY can run under.
+    shell PARTH can run under.
     """
     text = str(command or "")
     if not text or any(ch in text for ch in "\r\n\0"):
@@ -1686,7 +1686,7 @@ def call_tool(name, args):
         return f"Unknown tool: {name}"
     args = norm_args(args)
     pending = guard.pending(state)
-    decision = guard.check("friday", name, args, state["cwd"],
+    decision = guard.check("parth", name, args, state["cwd"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
                            audit_dir=DATA_DIR)
@@ -2388,7 +2388,7 @@ def read_memory():
 
 
 def search_chats(query, k=5):
-    """Search saved conversations so FRIDAY can recall other chats."""
+    """Search saved conversations so PARTH can recall other chats."""
     if not CHATS_DIR.exists():
         return "No saved conversations yet."
     qt = set(_mem_tokens(query))
@@ -2666,7 +2666,7 @@ def expand_images(messages):
 
 def grab_screen():
     """Capture the whole screen to a PNG. Returns (path, error)."""
-    out = Path(tempfile.gettempdir()) / f"friday-screen-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    out = Path(tempfile.gettempdir()) / f"parth-screen-{time.strftime('%Y%m%d-%H%M%S')}.png"
     try:
         if os.name == "nt":
             quoted = str(out).replace("'", "''")
@@ -3536,7 +3536,7 @@ def study_command(arg):
 
 
 def read_persona():
-    """FRIDAY's editable character file. Edit persona.md to reshape who she is."""
+    """PARTH's editable character file. Edit persona.md to reshape who PARTH is."""
     try:
         text = PERSONA_FILE.read_text(encoding="utf-8", errors="replace").strip()
         return text.replace("{{USER}}", USER_NAME)
@@ -3573,7 +3573,7 @@ _body_cache = {"t": 0.0, "text": ""}
 
 
 def body_status():
-    """A cheap, cached snapshot of the laptop's sensors - FRIDAY's sense of her own body."""
+    """A cheap, cached snapshot of the laptop's sensors - PARTH's sense of her own body."""
     now = time.time()
     if _body_cache["text"] and now - _body_cache["t"] < 45:
         return _body_cache["text"]
@@ -3646,9 +3646,9 @@ def _latest_user_text(messages):
 
 
 # ---------------------------------------------------------------- automatic web context
-AUTO_WEB = os.environ.get("FRIDAY_AUTO_WEB", "1").strip().lower() not in ("0", "off", "false", "no")
-WEB_BUDGET = float(os.environ.get("FRIDAY_WEB_BUDGET", "20"))
-WEB_CACHE_TTL = float(os.environ.get("FRIDAY_WEB_TTL", "300"))
+AUTO_WEB = os.environ.get("PARTH_AUTO_WEB", "1").strip().lower() not in ("0", "off", "false", "no")
+WEB_BUDGET = float(os.environ.get("PARTH_WEB_BUDGET", "20"))
+WEB_CACHE_TTL = float(os.environ.get("PARTH_WEB_TTL", "300"))
 _WEB_CACHE = {"key": None, "text": "", "at": 0.0}
 _STRONG_WEB = re.compile(
     r"\b(?:latest|today|tonight|breaking|weather|forecast|price|prices|"
@@ -4794,7 +4794,7 @@ def fit_history(messages, budget):
     The newest tool results are protected: the model must see what it just
     asked for, otherwise it re-calls the same tool. Everything after the last
     user message counts as "just asked for", not only the last two results, so
-    a turn with three reads never loses one of them. Mirrors JARVIS.fit_history
+    a turn with three reads never loses one of them. Mirrors NALA.fit_history
     by hand because the two files must stay independent.
     """
     def total():
@@ -4943,7 +4943,7 @@ def bench():
 
 # ---------------------------------------------------------------- turn policy
 # What a turn does when the model answers without calling a tool. The console
-# (main) and the browser (friday_ui.run_turn) used to carry their own copy of
+# (main) and the browser (parth_ui.run_turn) used to carry their own copy of
 # these branches and their own copy of the sentences below; the order here is
 # the order the model reads them in, and the first rule that matches wins.
 #
@@ -5117,7 +5117,7 @@ def handle_slash(cmd):
 
 # One handler per command, in the order the old if-chain tested them. Each keeps
 # its original body and prints exactly what the console printed before; the
-# functions they call are module globals, so tests can still patch FRIDAY.<name>.
+# functions they call are module globals, so tests can still patch PARTH.<name>.
 def _slash_confirm(arg):
     state["confirm"] = arg.lower() == "on"
     print(f"Confirm mode: {'ON' if state['confirm'] else 'OFF (full auto)'}")
@@ -5332,7 +5332,7 @@ def console_turn(messages, user_text, image_name="", image_label=""):
 
     The console owns its own printing (the answer streams from inside
     stream_reply) and its own in-place history edits. The browser's loop in
-    friday_ui.run_turn stays separate; this is the console transport.
+    parth_ui.run_turn stays separate; this is the console transport.
     """
     prior_answer = last_assistant_text(messages)
     msg = {"role": "user", "content": user_text}

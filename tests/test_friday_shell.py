@@ -1,6 +1,6 @@
 """Cross-platform shell command construction and system info."""
 
-import FRIDAY as F
+import PARTH as P
 
 
 def _no_pwsh(_name):
@@ -12,10 +12,10 @@ def _has_pwsh(name):
 
 
 def test_shell_argv_windows_prefers_pwsh(monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.shutil, "which", _has_pwsh)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.shutil, "which", _has_pwsh)
 
-    argv = F.shell_argv("dir")
+    argv = P.shell_argv("dir")
 
     assert argv[0] == "/usr/bin/pwsh"
     assert "-Command" in argv
@@ -23,43 +23,43 @@ def test_shell_argv_windows_prefers_pwsh(monkeypatch):
 
 
 def test_shell_argv_windows_falls_back_to_powershell(monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.shutil, "which", _no_pwsh)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.shutil, "which", _no_pwsh)
 
-    argv = F.shell_argv("dir")
+    argv = P.shell_argv("dir")
 
     assert argv[0] == "powershell.exe"
     assert "-Command" in argv
 
 
 def test_shell_argv_routes_and_without_pwsh_through_cmd(monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.shutil, "which", _no_pwsh)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.shutil, "which", _no_pwsh)
 
-    argv = F.shell_argv("cd sub && python app.py")
+    argv = P.shell_argv("cd sub && python app.py")
 
     assert argv == ["cmd.exe", "/d", "/s", "/c", "cd sub && python app.py"]
 
 
 def test_shell_argv_keeps_and_in_powershell_when_pwsh_exists(monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.shutil, "which", _has_pwsh)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.shutil, "which", _has_pwsh)
 
-    argv = F.shell_argv("cd sub && python app.py")
+    argv = P.shell_argv("cd sub && python app.py")
 
     assert argv[0] == "/usr/bin/pwsh"
     assert "-Command" in argv
 
 
 def test_shell_argv_uses_bash_off_windows(monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", False)
+    monkeypatch.setattr(P, "IS_WINDOWS", False)
 
-    argv = F.shell_argv("ls -la")
+    argv = P.shell_argv("ls -la")
 
     assert argv == ["bash", "-lc", "ls -la"]
 
 
-def test_run_command_uses_shell_argv(friday, monkeypatch):
+def test_run_command_uses_shell_argv(parth, monkeypatch):
     seen = {}
 
     class Proc:
@@ -71,11 +71,11 @@ def test_run_command_uses_shell_argv(friday, monkeypatch):
         seen["argv"] = argv
         return Proc()
 
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.shutil, "which", _no_pwsh)
-    monkeypatch.setattr(F.subprocess, "run", fake_run)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.shutil, "which", _no_pwsh)
+    monkeypatch.setattr(P.subprocess, "run", fake_run)
 
-    out = F.run_command("dir", force=True)
+    out = P.run_command("dir", force=True)
 
     assert seen["argv"][0] == "powershell.exe"
     assert "-Command" in seen["argv"]
@@ -92,17 +92,17 @@ def test_cpu_name_is_probed_once(monkeypatch):
         calls.append(argv)
         return Proc()
 
-    monkeypatch.setattr(F, "_CPU_NAME", None)
-    monkeypatch.setattr(F, "IS_WINDOWS", True)
-    monkeypatch.setattr(F.subprocess, "run", fake_run)
+    monkeypatch.setattr(P, "_CPU_NAME", None)
+    monkeypatch.setattr(P, "IS_WINDOWS", True)
+    monkeypatch.setattr(P.subprocess, "run", fake_run)
 
-    assert F._cpu_name() == "Test CPU"
-    assert F._cpu_name() == "Test CPU"
+    assert P._cpu_name() == "Test CPU"
+    assert P._cpu_name() == "Test CPU"
     assert len(calls) == 1
 
 
-def test_system_info_does_not_shell_out_off_windows(friday, monkeypatch):
-    monkeypatch.setattr(F, "IS_WINDOWS", False)
+def test_system_info_does_not_shell_out_off_windows(parth, monkeypatch):
+    monkeypatch.setattr(P, "IS_WINDOWS", False)
 
     class Proc:
         stdout = ""
@@ -113,8 +113,8 @@ def test_system_info_does_not_shell_out_off_windows(friday, monkeypatch):
             raise AssertionError("no powershell on non-Windows")
         return Proc()
 
-    monkeypatch.setattr(F.subprocess, "run", fake_run)
+    monkeypatch.setattr(P.subprocess, "run", fake_run)
 
-    out = F.system_info()
+    out = P.system_info()
 
     assert "OS:" in out

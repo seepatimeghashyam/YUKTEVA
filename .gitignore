@@ -32,8 +32,8 @@ models/
 .tts_tmp.wav
 kokoro_test.wav
 evals/ctx_bench_results.json
-friday/evals/ctx_bench_results.json
+parth/evals/ctx_bench_results.json
 
 # Agent scorecard artifacts
-jarvis/scorecard/last_run.json
+NALA/scorecard/last_run.json
 

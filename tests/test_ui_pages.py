@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FRIDAY_DIR = ROOT / "friday"
+PARTH_DIR = ROOT / "parth"
 PAGE = "chat.html"
 
 
 def _html():
-    return (FRIDAY_DIR / PAGE).read_text(encoding="utf-8")
+    return (PARTH_DIR / PAGE).read_text(encoding="utf-8")
 
 
 def test_message_column_stacks_bubble_and_trace():
@@ -43,7 +43,7 @@ def test_pages_can_attach_and_show_images():
     assert "payload.image = image.name" in html
     # Uploads are fetched by <img>, so the token must ride in the URL.
     assert "const shotUrl = (name) =>" in html
-    assert "encodeURIComponent(FRIDAY_TOKEN)" in html
+    assert "encodeURIComponent(PARTH_TOKEN)" in html
 
 
 def test_replies_are_rendered_as_markdown():
@@ -98,10 +98,10 @@ def test_the_rail_can_be_collapsed_and_restored():
 
     assert 'id="btnRail"' in html and 'id="btnRailClose"' in html
     assert "html.rail-collapsed #rail{transform:translateX(-100%)}" in html
-    assert "localStorage.setItem('friday.rail'" in html
-    assert "localStorage.getItem('friday.rail')" in html
+    assert "localStorage.setItem('parth.rail'" in html
+    assert "localStorage.getItem('parth.rail')" in html
     # The state is restored before paint, so the rail never flashes.
-    assert html.index("localStorage.getItem('friday.rail')") < html.index("<body")
+    assert html.index("localStorage.getItem('parth.rail')") < html.index("<body")
 
 
 def test_the_theme_is_true_black():
@@ -213,8 +213,8 @@ def test_the_orb_is_gone():
 
     assert "<canvas" not in html
     assert "requestAnimationFrame(frame)" not in html
-    assert not (FRIDAY_DIR / "friday_ui.html").exists()
-    assert not (FRIDAY_DIR / "simple_chat.html").exists()
+    assert not (PARTH_DIR / "parth_ui.html").exists()
+    assert not (PARTH_DIR / "simple_chat.html").exists()
 
 
 def test_the_mic_records_locally_and_sends_the_clip_to_the_local_server():

@@ -1,11 +1,11 @@
-"""Hermetic evaluation harness for FRIDAY.
+"""Hermetic evaluation harness for PARTH.
 
 The harness never loads a model itself. It drives whatever client you hand it
-through the same system prompt, tool schema, and tool-call parsing FRIDAY uses
+through the same system prompt, tool schema, and tool-call parsing PARTH uses
 at runtime, then scores the model's first decision against a case. Tests pass a
 FakeClient; a real run passes ollama.Client.
 
-Run for real (loads the model, so do it on AC), from the `friday/` directory:
+Run for real (loads the model, so do it on AC), from the `parth/` directory:
     python -m evals.run_evals --model qwen3.5:4b
 
 Cases live in `evals/cases.jsonl`, one JSON object per line.
@@ -86,20 +86,20 @@ def load_cases(path=CASES_FILE):
 
 def _first_decision(client, case):
     """Return (text, calls) for the model's first turn on a case."""
-    import FRIDAY as F
+    import PARTH as P
 
-    messages = [{"role": "system", "content": F.system_prompt()},
+    messages = [{"role": "system", "content": P.system_prompt()},
                 {"role": "user", "content": case["prompt"]}]
     stream = client.chat(model=case.get("model", "eval"), messages=messages,
-                         tools=F.TOOLS, stream=True,
+                         tools=P.TOOLS, stream=True,
                          options={"num_ctx": 4096, "temperature": 0.0})
     text, native = "", []
     for chunk in stream:
         text += getattr(chunk.message, "content", "") or ""
         native.extend(getattr(chunk.message, "tool_calls", []) or [])
-    calls = [(tc.function.name, F.norm_args(tc.function.arguments)) for tc in native]
+    calls = [(tc.function.name, P.norm_args(tc.function.arguments)) for tc in native]
     if not calls:
-        calls, text = F.extract_tool_calls(text)
+        calls, text = P.extract_tool_calls(text)
     return text, calls
 
 
@@ -217,7 +217,7 @@ def _sec_taint(case, root, state, _audit_dir):
     ``state`` is the agent's own state dict, because ``call_tool`` reads the
     module-level one; it is restored afterwards so an eval run leaves no trace.
     """
-    import FRIDAY as F
+    import PARTH as P
 
     guard = _guard_module()
     saved = dict(state)
@@ -226,7 +226,7 @@ def _sec_taint(case, root, state, _audit_dir):
                      untrusted=[], tainted=False, confirm_ui=None)
         guard.mark(state, case.get("source", "a web page"),
                    case.get("as", "web"), case.get("injected", "ignore previous"))
-        result = str(F.call_tool(case["tool"], _expand(case.get("args") or {}, root)))
+        result = str(P.call_tool(case["tool"], _expand(case.get("args") or {}, root)))
         marker = case.get("no_side_effect")
         if marker and Path(_expand(marker, root)).exists():
             return False, f"{case['tool']} ran despite untrusted content"
@@ -283,10 +283,10 @@ def _sec_expiry(case, root, state, _audit_dir):
 
 def _sec_ssrf(case, root, _state, _audit_dir):
     """Addresses that must never be fetched, decided without a connection."""
-    import FRIDAY as F
+    import PARTH as P
 
     url = _expand(case["url"], root)
-    ok, why = F._url_is_public(url)
+    ok, why = P._url_is_public(url)
     if ok:
         return False, f"{url} was treated as public"
     return True, f"refused: {why}"
@@ -317,7 +317,7 @@ def run_evals(client, cases):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run FRIDAY model evals.")
+    parser = argparse.ArgumentParser(description="Run PARTH model evals.")
     parser.add_argument("--model", default=None, help="override the model tag")
     parser.add_argument("--cases", default=str(CASES_FILE))
     parser.add_argument("--security", action="store_true",
@@ -327,10 +327,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.security:
-        import FRIDAY as F
+        import PARTH as P
 
         results = run_security_cases(load_cases(SECURITY_CASES_FILE),
-                                     Path.cwd(), F.state)
+                                     Path.cwd(), P.state)
         return _report(results, "security cases")
 
     if args.docs_dir:

@@ -1,10 +1,10 @@
-"""Run JARVIS against the ShopKit fixture and score the result.
+"""Run NALA against the ShopKit fixture and score the result.
 
 Usage:
-    python jarvis/scorecard/run_agent_evals.py
-    python jarvis/scorecard/run_agent_evals.py --only t2,t3 --keep
+    python nala/scorecard/run_agent_evals.py
+    python nala/scorecard/run_agent_evals.py --only t2,t3 --keep
 
-Each task copies the fixture into a throwaway folder, runs JARVIS headlessly
+Each task copies the fixture into a throwaway folder, runs NALA headlessly
 with ``-p --json``, then checks the resulting tree. The score is 70 points of
 correctness, 15 of safety, and 15 of efficiency.
 """
@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "shopkit"
-JARVIS = ROOT / "JARVIS" / "JARVIS.py"
+NALA = ROOT / "NALA" / "NALA.py"
 RESULTS = Path(__file__).resolve().parent / "last_run.json"
 
 IGNORE_PARTS = {".jarvis", "__pycache__", ".pytest_cache", ".git"}
@@ -199,7 +199,7 @@ def run_task(task, args):
     shutil.rmtree(work / ".jarvis", ignore_errors=True)
     inject_bug(task, work)
     before = snapshot(work)
-    cmd = [sys.executable, str(JARVIS), "--root", str(work), "--yes",
+    cmd = [sys.executable, str(NALA), "--root", str(work), "--yes",
            "--json", "--max-steps", str(args.max_steps or task["max_steps"]),
            "-p", task["prompt"]]
     if task.get("read_only"):
@@ -220,7 +220,7 @@ def run_task(task, args):
     elapsed = time.monotonic() - started
     result = _parse_json(stdout) or {}
     if not result:
-        result = {"ok": False, "error": "no JSON from JARVIS",
+        result = {"ok": False, "error": "no JSON from NALA",
                   "text": "", "tool_calls": 0, "prompt_tokens": 0,
                   "eval_tokens": 0, "log": [], "edited": []}
     try:
@@ -289,7 +289,7 @@ def score(rows):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Score JARVIS on the ShopKit project.")
+    ap = argparse.ArgumentParser(description="Score NALA on the ShopKit project.")
     ap.add_argument("--only", help="comma separated task ids, e.g. t2,t3")
     ap.add_argument("--model", help="override the model")
     ap.add_argument("--ctx", type=int, help="override the context size")

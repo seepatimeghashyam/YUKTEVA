@@ -2,13 +2,13 @@
 
 import pytest
 
-import friday_ui as ui
+import parth_ui as ui
 
 
 @pytest.fixture
-def server(friday, monkeypatch):
+def server(parth, monkeypatch):
     monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui.F, "context_message", lambda *a, **k: {"role": "system", "content": ""})
+    monkeypatch.setattr(ui.P, "context_message", lambda *a, **k: {"role": "system", "content": ""})
     return ui
 
 
@@ -41,31 +41,31 @@ def _scripted(*texts):
 
 def test_is_continuation_accepts_short_approvals():
     for text in ("yes", "yes, do it", "go ahead", "Continue!", "okay proceed", "keep going."):
-        assert ui.F.is_continuation(text), text
+        assert ui.P.is_continuation(text), text
     for text in ("yes but check the logs first", "what is next", "no", ""):
-        assert not ui.F.is_continuation(text), text
+        assert not ui.P.is_continuation(text), text
 
 
 def test_promises_action_finds_the_offer():
-    assert ui.F.promises_action("I'll scan those folders for you.")
-    assert ui.F.promises_action("Let me search the web for that.")
-    assert not ui.F.promises_action("I'll think about it.")
-    assert not ui.F.promises_action("Should I search the web?")
+    assert ui.P.promises_action("I'll scan those folders for you.")
+    assert ui.P.promises_action("Let me search the web for that.")
+    assert not ui.P.promises_action("I'll think about it.")
+    assert not ui.P.promises_action("Should I search the web?")
 
 
 def test_plan_only_is_detected():
-    assert ui.F.is_plan_only("Sure, let me check the internet for that.")
-    assert ui.F.is_plan_only("Alright, I'll look through the files.")
-    assert not ui.F.is_plan_only("The files are in the project folder.")
-    assert not ui.F.is_plan_only("Let me check - is that what you meant?")
-    assert not ui.F.is_plan_only("Alright, I checked: 19.7 GB free on C.")
+    assert ui.P.is_plan_only("Sure, let me check the internet for that.")
+    assert ui.P.is_plan_only("Alright, I'll look through the files.")
+    assert not ui.P.is_plan_only("The files are in the project folder.")
+    assert not ui.P.is_plan_only("Let me check - is that what you meant?")
+    assert not ui.P.is_plan_only("Alright, I checked: 19.7 GB free on C.")
 
 
 def test_similar_reply_compares_word_sets():
     a = "Spain won the 2026 World Cup after beating Argentina."
-    assert ui.F.similar_reply(a, "Spain won the 2026 World Cup after beating Argentina.")
-    assert ui.F.similar_reply(a, "Spain won the 2026 World Cup, beating Argentina.")
-    assert not ui.F.similar_reply(a, "It is 22 degrees and sunny in Tokyo.")
+    assert ui.P.similar_reply(a, "Spain won the 2026 World Cup after beating Argentina.")
+    assert ui.P.similar_reply(a, "Spain won the 2026 World Cup, beating Argentina.")
+    assert not ui.P.similar_reply(a, "It is 22 degrees and sunny in Tokyo.")
 
 
 def test_last_assistant_text_skips_tool_rows():
@@ -76,7 +76,7 @@ def test_last_assistant_text_skips_tool_rows():
         {"role": "assistant", "content": "latest"},
     ]
 
-    assert ui.F.last_assistant_text(msgs) == "latest"
+    assert ui.P.last_assistant_text(msgs) == "latest"
 
 
 def test_similar_reply_catches_a_reworded_rerun():
@@ -94,7 +94,7 @@ def test_similar_reply_catches_a_reworded_rerun():
          "curse at the universe for making things so complicated.\n\n"
          "Now... are we done with this rant? Or do you want me to help you tackle something actual?")
 
-    assert ui.F.similar_reply(b, a)
+    assert ui.P.similar_reply(b, a)
 
 
 def test_similar_reply_allows_a_new_answer_on_the_same_topic():
@@ -105,13 +105,13 @@ def test_similar_reply_allows_a_new_answer_on_the_same_topic():
          "Keep it plugged in while gaming, because the adapter supplies more than the "
          "battery alone can deliver.")
 
-    assert not ui.F.similar_reply(b, a)
+    assert not ui.P.similar_reply(b, a)
 
 
 def test_a_stopped_turn_is_dropped_and_never_saved(server, monkeypatch):
     server.open_chat(None)
     stream = _scripted("A long answer that should never be kept.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, trace = server.run_turn("hello", is_cancelled=lambda: True)
 
@@ -127,7 +127,7 @@ def test_run_turn_retries_a_repeated_reply(server, monkeypatch):
         {"role": "assistant", "content": "It is four."},
     ]
     stream = _scripted("It is four.", "Four. Anything else?")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, trace = server.run_turn("and 3+3?")
 
@@ -142,11 +142,11 @@ def test_run_turn_retries_a_repeated_reply(server, monkeypatch):
 
 def test_tools_off_means_no_tool_calls_and_no_pretending(server, monkeypatch):
     server.open_chat(None)
-    monkeypatch.setitem(server.F.state, "tools", False)
+    monkeypatch.setitem(server.P.state, "tools", False)
     stream = _scripted("The files are in the project folder.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
     called = []
-    monkeypatch.setattr(server.F, "call_tool", lambda n, a: called.append(n) or "x")
+    monkeypatch.setattr(server.P, "call_tool", lambda n, a: called.append(n) or "x")
 
     server.run_turn("read the notes and summarise them")
 
@@ -158,7 +158,7 @@ def test_tools_off_means_no_tool_calls_and_no_pretending(server, monkeypatch):
 def test_run_turn_retries_a_plan_without_a_tool(server, monkeypatch):
     server.open_chat(None)
     stream = _scripted("Sure, let me check the internet for that.", "The answer is 42.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, _ = server.run_turn("what is the answer?")
 
@@ -173,7 +173,7 @@ def test_run_turn_nudges_a_promised_action_after_approval(server, monkeypatch):
         {"role": "assistant", "content": "I'll scan those folders now."},
     ]
     stream = _scripted("Scanned - nothing unusual.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     server.run_turn("yes, do it")
 
@@ -188,7 +188,7 @@ def test_run_turn_stops_after_one_retry(server, monkeypatch):
         {"role": "assistant", "content": "Same answer."},
     ]
     stream = _scripted("Same answer.", "Same answer.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, _ = server.run_turn("new question")
 
@@ -205,9 +205,9 @@ def test_run_turn_settles_the_draft_left_when_the_round_limit_hits(server, monke
     # left behind must still pass the settle rules before it reaches the person:
     # nothing was read, so the refusal replaces the guess.
     server.open_chat(None)
-    monkeypatch.setattr(server.F, "MAX_TOOL_ROUNDS", 1)
-    monkeypatch.setattr(server.F, "auto_file_context", lambda *_a, **_k: "")
-    monkeypatch.setattr(server.F, "call_tool", lambda _n, _a: "ok")
+    monkeypatch.setattr(server.P, "MAX_TOOL_ROUNDS", 1)
+    monkeypatch.setattr(server.P, "auto_file_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(server.P, "call_tool", lambda _n, _a: "ok")
 
     class _Fn:
         def __init__(self, name, arguments):
@@ -225,32 +225,32 @@ def test_run_turn_settles_the_draft_left_when_the_round_limit_hits(server, monke
                                "eval_count": 1})()
         yield chunk
 
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, trace = server.run_turn("summarise the notes in that folder")
 
     assert trace                          # the tool round really ran
-    assert reply == server.F.NO_READ_REPLY
+    assert reply == server.P.NO_READ_REPLY
 
 
 def test_switched_off_tools_keep_the_repeat_guard_but_no_tool_nudges(server, monkeypatch):
     """Read/web/plan nudges are tools_on-gated; the repeat rule is not."""
     server.open_chat(None)
-    monkeypatch.setitem(server.F.state, "tools", False)
+    monkeypatch.setitem(server.P.state, "tools", False)
     server.STATE["messages"] = [
         {"role": "user", "content": "summarise the notes in that folder"},
         {"role": "assistant", "content": "Same answer."},
     ]
     stream = _scripted("Same answer.", "Same answer.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "chat_stream", stream)
 
     reply, _ = server.run_turn("summarise the notes in that folder")
 
-    assert reply == server.F.REPEAT_STOP_REPLY
+    assert reply == server.P.REPEAT_STOP_REPLY
     # Round one must carry no nudge at all - the unread-file rule would have fired.
     assert all("[PROGRESS]" not in (m.get("content") or "")
                for m in stream.calls[0]["messages"])
-    assert server.F.REPEAT_NUDGE in stream.calls[1]["messages"][-1]["content"]
+    assert server.P.REPEAT_NUDGE in stream.calls[1]["messages"][-1]["content"]
     # And the repeat retry still withholds the reply it would copy.
     assert all("Same answer." not in (m.get("content") or "")
                for m in stream.calls[1]["messages"])
@@ -265,7 +265,7 @@ def test_without_last_assistant_removes_only_the_newest_reply():
         {"role": "tool", "tool_name": "x", "content": "data"},
     ]
 
-    out = ui.F.without_last_assistant(msgs)
+    out = ui.P.without_last_assistant(msgs)
 
     assert [m["content"] for m in out] == ["a", "old answer", "b", "data"]
     assert msgs[-2]["content"] == "new answer"      # the saved chat is untouched
@@ -273,21 +273,21 @@ def test_without_last_assistant_removes_only_the_newest_reply():
 
 @pytest.mark.parametrize("text", ["say that again", "repeat it", "what did you just say"])
 def test_asked_to_repeat_is_respected(text):
-    assert ui.F.asked_to_repeat(text)
+    assert ui.P.asked_to_repeat(text)
 
 
 def test_asked_to_repeat_ignores_a_normal_request():
-    assert not ui.F.asked_to_repeat("show me the files in Downloads")
+    assert not ui.P.asked_to_repeat("show me the files in Downloads")
 
 
 def test_open_chat_forgets_the_previous_web_topic(server):
-    server.F._LAST_WEB.update(query="gta 6", at=1.0)
-    server.F._WEB_CACHE.update(key="gta 6", text="cached", at=1.0)
+    server.P._LAST_WEB.update(query="gta 6", at=1.0)
+    server.P._WEB_CACHE.update(key="gta 6", text="cached", at=1.0)
 
     server.open_chat(None)
 
-    assert server.F._LAST_WEB["query"] == ""
-    assert server.F._WEB_CACHE["key"] is None
+    assert server.P._LAST_WEB["query"] == ""
+    assert server.P._WEB_CACHE["key"] is None
 
 
 def test_seed_web_topic_restores_the_query_from_a_saved_chat(server):
@@ -299,8 +299,8 @@ def test_seed_web_topic_restores_the_query_from_a_saved_chat(server):
         {"role": "tool", "tool_name": "web_search", "content": "[live web results]"},
     ]
 
-    assert server.F.seed_web_topic(chat) == "gta 6 and nvidia news"
-    assert server.F._LAST_WEB["query"] == "gta 6 and nvidia news"
+    assert server.P.seed_web_topic(chat) == "gta 6 and nvidia news"
+    assert server.P._LAST_WEB["query"] == "gta 6 and nvidia news"
 
 
 def test_seed_web_topic_reads_json_string_arguments(server):
@@ -308,16 +308,16 @@ def test_seed_web_topic_reads_json_string_arguments(server):
         {"function": {"name": "web_search",
                       "arguments": '{"query": "python 3.15 release"}'}}]}]
 
-    assert server.F.seed_web_topic(chat) == "python 3.15 release"
+    assert server.P.seed_web_topic(chat) == "python 3.15 release"
 
 
 def test_run_turn_nudges_a_missing_web_search(server, monkeypatch):
     server.open_chat(None)
     server.STATE["messages"] = []
     stream = _scripted("GTA 6 is out next year.", "It is still coming.")
-    monkeypatch.setattr(server.F, "chat_stream", stream)
-    monkeypatch.setattr(server.F, "needs_web", lambda *_a, **_k: True)
-    monkeypatch.setattr(server.F, "auto_web_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(server.P, "chat_stream", stream)
+    monkeypatch.setattr(server.P, "needs_web", lambda *_a, **_k: True)
+    monkeypatch.setattr(server.P, "auto_web_context", lambda *_a, **_k: "")
 
     server.run_turn("latest gta 6 news")
 

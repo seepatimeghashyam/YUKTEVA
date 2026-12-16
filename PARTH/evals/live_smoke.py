@@ -62,12 +62,12 @@ def check_model(model=None):
     """Ollama is up, the tag is installed, and it answers without a tool."""
     import ollama
 
-    import FRIDAY as F
+    import PARTH as P
 
-    names = [m.get("name", "") for m in F.list_models()]
+    names = [m.get("name", "") for m in P.list_models()]
     if not names:
         return False, "Ollama is not reachable at localhost:11434"
-    tag = model or str(F.state.get("model") or "")
+    tag = model or str(P.state.get("model") or "")
     if tag and not any(n == tag or n.split(":")[0] == tag.split(":")[0] for n in names):
         return False, f"{tag} is not installed (ollama pull {tag})"
     case = {"id": "live-answer", "model": tag or names[0],
@@ -127,7 +127,7 @@ def check_stt():
         conn.request("POST", "/api/stt", body, {
             "Content-Type": "application/json",
             "Origin": f"http://{ui.HOST}:{port}",
-            "X-FRIDAY-Token": ui.TOKEN,
+            "X-PARTH-Token": ui.TOKEN,
         })
         reply = conn.getresponse()
         payload = json.loads(reply.read().decode("utf-8") or "{}")

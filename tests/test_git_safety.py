@@ -21,36 +21,36 @@ def _init_repo(tmp_path, identity=True):
     return f
 
 
-def test_auto_commit_refuses_already_dirty_file(jarvis, tmp_path):
+def test_auto_commit_refuses_already_dirty_file(nala, tmp_path):
     f = _init_repo(tmp_path)
     f.write_text("user's own edit\n", encoding="utf-8")
-    jarvis.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
-    jarvis.state["dirty_before"] = jarvis.git_dirty_paths()
+    nala.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
+    nala.state["dirty_before"] = nala.git_dirty_paths()
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
     assert out.startswith("skipped auto-commit")
     log = _git(tmp_path, "log", "--oneline").stdout
-    assert log.count("\n") == 1, "no jarvis commit should have been created"
+    assert log.count("\n") == 1, "no nala commit should have been created"
 
 
-def test_auto_commit_commits_a_clean_edit(jarvis, tmp_path):
+def test_auto_commit_commits_a_clean_edit(nala, tmp_path):
     f = _init_repo(tmp_path)
-    jarvis.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
-    jarvis.state["dirty_before"] = set()
-    jarvis.state["task_verified"] = True
-    jarvis.state["verification"] = {"status": "PASS", "detail": "tests passed",
+    nala.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
+    nala.state["dirty_before"] = set()
+    nala.state["task_verified"] = True
+    nala.state["verification"] = {"status": "PASS", "detail": "tests passed",
                                     "tests_changed": False}
     f.write_text("agent edit\n", encoding="utf-8")
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
-    assert out.startswith("jarvis:")
+    assert out.startswith("nala:")
     log = _git(tmp_path, "log", "--oneline").stdout
     assert log.count("\n") == 2
 
 
-def test_auto_commit_reports_a_failed_commit(jarvis, tmp_path, monkeypatch):
+def test_auto_commit_reports_a_failed_commit(nala, tmp_path, monkeypatch):
     """No git identity means the checkpoint fails; that must not look like success."""
     empty = tmp_path / "empty-gitconfig"
     empty.write_text("", encoding="utf-8")
@@ -59,26 +59,26 @@ def test_auto_commit_reports_a_failed_commit(jarvis, tmp_path, monkeypatch):
     for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         monkeypatch.delenv(var, raising=False)
     f = _init_repo(tmp_path, identity=False)
-    jarvis.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
-    jarvis.state["dirty_before"] = set()
-    jarvis.state["task_verified"] = True
-    jarvis.state["verification"] = {"status": "PASS", "detail": "tests passed",
+    nala.state.update(root=tmp_path, auto_commit=True, edited=["a.txt"], task="test")
+    nala.state["dirty_before"] = set()
+    nala.state["task_verified"] = True
+    nala.state["verification"] = {"status": "PASS", "detail": "tests passed",
                                     "tests_changed": False}
     f.write_text("agent edit\n", encoding="utf-8")
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
     assert out.startswith("skipped auto-commit: git commit failed"), out
     assert "author identity unknown" in out.lower() or "please tell me who you are" in out.lower()
-    assert "GIT commit failed" in (tmp_path / "jarvis_log.txt").read_text(encoding="utf-8")
+    assert "GIT commit failed" in (tmp_path / "nala_log.txt").read_text(encoding="utf-8")
     log = _git(tmp_path, "log", "--oneline").stdout
     assert log.count("\n") == 1, "the failed checkpoint must not create a commit"
 
 
-def test_auto_commit_is_off_by_default(jarvis):
-    assert jarvis.AUTO_COMMIT is False
-    assert jarvis.state["auto_commit"] is False
+def test_auto_commit_is_off_by_default(nala):
+    assert nala.AUTO_COMMIT is False
+    assert nala.state["auto_commit"] is False
 
 
-def test_is_elevated_returns_bool(jarvis):
-    assert isinstance(jarvis.is_elevated(), bool)
+def test_is_elevated_returns_bool(nala):
+    assert isinstance(nala.is_elevated(), bool)

@@ -15,7 +15,7 @@ Every test here fails against the pre-port implementation.
 import json
 
 
-def _configure(monkeypatch, jarvis, root, **values):
+def _configure(monkeypatch, nala, root, **values):
     defaults = dict(
         root=root, confirm=False, headless=True, auto_approve=True,
         read_only=False, auto_commit=False, test_on=False,
@@ -27,11 +27,11 @@ def _configure(monkeypatch, jarvis, root, **values):
     )
     defaults.update(values)
     for key, value in defaults.items():
-        monkeypatch.setitem(jarvis.state, key, value)
+        monkeypatch.setitem(nala.state, key, value)
 
 
-def _call(jarvis, name, args):
-    return jarvis._native_calls([(name, args)])
+def _call(nala, name, args):
+    return nala._native_calls([(name, args)])
 
 
 class _Replies:
@@ -60,49 +60,49 @@ def _project(tmp_path):
 
 
 # --------------------------------------------------------------- grounded sources
-def test_read_only_answer_cites_the_file_it_read(jarvis, monkeypatch, tmp_path):
+def test_read_only_answer_cites_the_file_it_read(nala, monkeypatch, tmp_path):
     """The scorecard t6 failure: a correct explanation that never names the file."""
-    _configure(monkeypatch, jarvis, _project(tmp_path))
+    _configure(monkeypatch, nala, _project(tmp_path))
     replies = _Replies([
-        ("looking", _call(jarvis, "read_file", {"path": "shopkit/pricing.py"})),
+        ("looking", _call(nala, "read_file", {"path": "shopkit/pricing.py"})),
         ("order_total applies the discount first and then adds the tax rate.", []),
     ])
-    monkeypatch.setattr(jarvis, "best_reply", replies)
-    text = jarvis.run_turn("Explain how order_total computes the final price, in two sentences.", [])
+    monkeypatch.setattr(nala, "best_reply", replies)
+    text = nala.run_turn("Explain how order_total computes the final price, in two sentences.", [])
     assert "pricing.py" in text, text
 
 
-def test_footer_is_not_added_when_the_answer_already_names_the_file(jarvis):
-    assert jarvis.sources_footer("order_total lives in shopkit/pricing.py.", ["shopkit/pricing.py"]) == ""
+def test_footer_is_not_added_when_the_answer_already_names_the_file(nala):
+    assert nala.sources_footer("order_total lives in shopkit/pricing.py.", ["shopkit/pricing.py"]) == ""
 
 
-def test_footer_lists_at_most_four_files_and_skips_duplicates(jarvis):
-    footer = jarvis.sources_footer(
+def test_footer_lists_at_most_four_files_and_skips_duplicates(nala):
+    footer = nala.sources_footer(
         "Nothing named here.", ["a.py", "b.py", "c.py", "d.py", "e.py", "a.py"])
     assert footer.count(".py") == 4
     assert footer.count("a.py") == 1
 
 
-def test_no_footer_on_a_turn_that_edited_code(jarvis, monkeypatch, tmp_path):
+def test_no_footer_on_a_turn_that_edited_code(nala, monkeypatch, tmp_path):
     """Edit turns already report the diff; a sources line would be noise."""
-    _configure(monkeypatch, jarvis, _project(tmp_path))
+    _configure(monkeypatch, nala, _project(tmp_path))
     target = tmp_path / "shopkit" / "pricing.py"
     replies = _Replies([
-        ("working", _call(jarvis, "edit_file",
+        ("working", _call(nala, "edit_file",
                           {"path": "shopkit/pricing.py", "old": "TAX_RATE = 0.1",
                            "new": "TAX_RATE = 0.2"})),
         ("Changed the tax rate.", []),
     ])
-    monkeypatch.setattr(jarvis, "best_reply", replies)
-    text = jarvis.run_turn("Change the tax rate to 0.2", [])
+    monkeypatch.setattr(nala, "best_reply", replies)
+    text = nala.run_turn("Change the tax rate to 0.2", [])
     assert "Sources:" not in text
     assert "0.2" in target.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------- safe truncation
-def test_truncation_cuts_on_a_line_boundary(jarvis):
+def test_truncation_cuts_on_a_line_boundary(nala):
     body = "\n".join(f"line {n:03d} of the tool output" for n in range(1, 201))
-    out = jarvis._truncate_tool_output(body)
+    out = nala._truncate_tool_output(body)
     assert out.endswith("...[truncated to fit context]")
     kept = out[: -len("...[truncated to fit context]")].rstrip("\n")
     for line in kept.split("\n"):
@@ -110,17 +110,17 @@ def test_truncation_cuts_on_a_line_boundary(jarvis):
     assert len(kept) > 200
 
 
-def test_truncation_never_leaves_an_open_code_fence(jarvis):
+def test_truncation_never_leaves_an_open_code_fence(nala):
     body = "header\n```python\n" + "\n".join(f"x{n} = {n}" for n in range(200)) + "\n```\n"
-    out = jarvis._truncate_tool_output(body)
+    out = nala._truncate_tool_output(body)
     assert out.count("```") % 2 == 0, out[-200:]
 
 
-def test_short_output_is_returned_unchanged(jarvis):
-    assert jarvis._truncate_tool_output("tiny result") == "tiny result"
+def test_short_output_is_returned_unchanged(nala):
+    assert nala._truncate_tool_output("tiny result") == "tiny result"
 
 
-def test_fit_history_keeps_fences_balanced_when_it_must_cut(jarvis):
+def test_fit_history_keeps_fences_balanced_when_it_must_cut(nala):
     body = "result\n```python\n" + "\n".join(f"x{n} = {n}" for n in range(300)) + "\n```\n"
     messages = [
         {"role": "user", "content": "go"},
@@ -131,67 +131,67 @@ def test_fit_history_keeps_fences_balanced_when_it_must_cut(jarvis):
         {"role": "assistant", "content": "working"},
         {"role": "tool", "tool_name": "read_file", "content": body},
     ]
-    jarvis.fit_history(messages, 900)
+    nala.fit_history(messages, 900)
     for m in messages:
         assert (m.get("content") or "").count("```") % 2 == 0, m.get("content")[:200]
 
 
 # --------------------------------------------------------------- edit escalation
-def test_repeated_edit_failures_switch_to_a_whole_file_write(jarvis, monkeypatch, tmp_path):
+def test_repeated_edit_failures_switch_to_a_whole_file_write(nala, monkeypatch, tmp_path):
     """aider's finding: when text matching keeps failing, rewrite the whole file."""
-    _configure(monkeypatch, jarvis, _project(tmp_path))
+    _configure(monkeypatch, nala, _project(tmp_path))
     bad = {"path": "shopkit/pricing.py", "old": "this text is not in the file", "new": "x"}
     replies = _Replies([
-        ("working", _call(jarvis, "edit_file", dict(bad))),
-        ("working", _call(jarvis, "edit_file", dict(bad, old="this also is not here"))),
+        ("working", _call(nala, "edit_file", dict(bad))),
+        ("working", _call(nala, "edit_file", dict(bad, old="this also is not here"))),
         ("I could not apply the change.", []),
     ])
-    monkeypatch.setattr(jarvis, "best_reply", replies)
-    jarvis.run_turn("Change the discount in shopkit/pricing.py", [])
+    monkeypatch.setattr(nala, "best_reply", replies)
+    nala.run_turn("Change the discount in shopkit/pricing.py", [])
     later = " ".join(replies.seen[2:])
     assert "write_file" in later, "no escalation hint after repeated text-match failures"
     assert "read_file" in later
 
 
 # --------------------------------------------------------------- glob scoping
-def test_search_code_accepts_a_glob_path(jarvis, monkeypatch, tmp_path):
+def test_search_code_accepts_a_glob_path(nala, monkeypatch, tmp_path):
     """A model asked to find a symbol writes shopkit/**/*.py, not a bare folder."""
-    _configure(monkeypatch, jarvis, _project(tmp_path))
-    out = jarvis.search_code("apply_discount", path="shopkit/**/*.py")
+    _configure(monkeypatch, nala, _project(tmp_path))
+    out = nala.search_code("apply_discount", path="shopkit/**/*.py")
     assert not out.startswith("ERROR"), out
     assert "pricing.py" in out, out
 
 
-def test_search_code_accepts_a_glob_path_with_windows_separators(jarvis, monkeypatch, tmp_path):
-    _configure(monkeypatch, jarvis, _project(tmp_path))
-    out = jarvis.search_code("TAX_RATE", path="shopkit\\*.py")
+def test_search_code_accepts_a_glob_path_with_windows_separators(nala, monkeypatch, tmp_path):
+    _configure(monkeypatch, nala, _project(tmp_path))
+    out = nala.search_code("TAX_RATE", path="shopkit\\*.py")
     assert "pricing.py" in out, out
 
 
-def test_search_code_glob_with_no_files_explains_the_fix(jarvis, monkeypatch, tmp_path):
-    _configure(monkeypatch, jarvis, _project(tmp_path))
-    out = jarvis.search_code("anything", path="nowhere/**/*.py")
+def test_search_code_glob_with_no_files_explains_the_fix(nala, monkeypatch, tmp_path):
+    _configure(monkeypatch, nala, _project(tmp_path))
+    out = nala.search_code("anything", path="nowhere/**/*.py")
     assert out.startswith("ERROR"), out
     assert "folder" in out.lower(), out
 
 
-def test_search_code_on_a_folder_still_works(jarvis, monkeypatch, tmp_path):
-    _configure(monkeypatch, jarvis, _project(tmp_path))
-    out = jarvis.search_code("order_total", path="shopkit")
+def test_search_code_on_a_folder_still_works(nala, monkeypatch, tmp_path):
+    _configure(monkeypatch, nala, _project(tmp_path))
+    out = nala.search_code("order_total", path="shopkit")
     assert "pricing.py" in out, out
 
 
-def test_a_glob_scope_is_never_cited_as_a_source(jarvis):
+def test_a_glob_scope_is_never_cited_as_a_source(nala):
     """Observed live: the footer claimed 'Sources: **/*.py' after a glob search."""
-    assert jarvis._consulted_files("search_code", {"path": "**/*.py"}) == []
-    assert jarvis._consulted_files("search_code", {"path": "shopkit\\*.py"}) == []
-    assert jarvis._consulted_files("read_file", {"path": "shopkit/pricing.py"}) == ["shopkit/pricing.py"]
+    assert nala._consulted_files("search_code", {"path": "**/*.py"}) == []
+    assert nala._consulted_files("search_code", {"path": "shopkit\\*.py"}) == []
+    assert nala._consulted_files("read_file", {"path": "shopkit/pricing.py"}) == ["shopkit/pricing.py"]
 
 
-def test_footer_never_cites_a_glob_even_if_passed_one(jarvis):
-    assert jarvis.sources_footer("Nothing named here.", ["**/*.py", "a.py"]) == "\n\nSources: a.py"
+def test_footer_never_cites_a_glob_even_if_passed_one(nala):
+    assert nala.sources_footer("Nothing named here.", ["**/*.py", "a.py"]) == "\n\nSources: a.py"
 
 
-def test_a_folder_read_tool_is_not_cited(jarvis):
-    assert jarvis._consulted_files("search_code", {"path": "shopkit"}) == []
+def test_a_folder_read_tool_is_not_cited(nala):
+    assert nala._consulted_files("search_code", {"path": "shopkit"}) == []
 

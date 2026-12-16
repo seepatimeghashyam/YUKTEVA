@@ -348,7 +348,7 @@ body.rail-open #railScrim{display:block}
 <script>
 /* Restore the rail before the first paint so it never flashes open and shut. */
 try {
-  if (localStorage.getItem('friday.rail') === 'closed') {
+  if (localStorage.getItem('parth.rail') === 'closed') {
     document.documentElement.classList.add('rail-collapsed');
   }
 } catch (e) {}
@@ -523,10 +523,10 @@ try {
 
 <script>
 const $ = (id) => document.getElementById(id);
-const FRIDAY_TOKEN = window.FRIDAY_TOKEN || '';
-const authHeaders = (extra) => Object.assign({'X-FRIDAY-Token': FRIDAY_TOKEN}, extra || {});
+const PARTH_TOKEN = window.PARTH_TOKEN || '';
+const authHeaders = (extra) => Object.assign({'X-FRIDAY-Token': PARTH_TOKEN}, extra || {});
 const shotUrl = (name) => '/uploads/' + encodeURIComponent(name) +
-  '?t=' + encodeURIComponent(FRIDAY_TOKEN);
+  '?t=' + encodeURIComponent(PARTH_TOKEN);
 const jsonHeaders = () => authHeaders({'Content-Type': 'application/json'});
 async function post(path, body) {
   const r = await fetch(path, {
@@ -1922,7 +1922,7 @@ $('unloadBtn').onclick = async () => {
 };
 function setRail(closed) {
   document.documentElement.classList.toggle('rail-collapsed', closed);
-  try { localStorage.setItem('friday.rail', closed ? 'closed' : 'open'); } catch (e) {}
+  try { localStorage.setItem('parth.rail', closed ? 'closed' : 'open'); } catch (e) {}
 }
 function toggleRail() {
   if (innerWidth <= 840) document.body.classList.toggle('rail-open');

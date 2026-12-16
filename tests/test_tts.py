@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import tts_speak
 
-import friday_ui as ui
+import parth_ui as ui
 
 
 @pytest.mark.parametrize("requested,sherpa,model,sapi,expected", [
@@ -129,7 +129,7 @@ def test_find_piper_discovers_a_voice_folder(tmp_path, monkeypatch):
     (voice / "espeak-ng-data").mkdir()
     (tmp_path / "lexicon-en-us.txt").write_text("x || x\n", encoding="utf-8")
     monkeypatch.setattr(tts_speak, "VOICE_DIR", tmp_path)
-    monkeypatch.delenv("FRIDAY_TTS_MODEL", raising=False)
+    monkeypatch.delenv("PARTH_TTS_MODEL", raising=False)
 
     cfg = tts_speak._model_config()
 
@@ -148,7 +148,7 @@ def test_env_model_overrides_voice_folder(tmp_path, monkeypatch):
     explicit = tmp_path / "explicit.onnx"
     explicit.write_bytes(b"y")
     monkeypatch.setattr(tts_speak, "VOICE_DIR", tmp_path)
-    monkeypatch.setenv("FRIDAY_TTS_MODEL", str(explicit))
+    monkeypatch.setenv("PARTH_TTS_MODEL", str(explicit))
 
     cfg = tts_speak._model_config()
 
@@ -156,7 +156,7 @@ def test_env_model_overrides_voice_folder(tmp_path, monkeypatch):
 
 
 def test_missing_env_model_is_not_ready(monkeypatch, tmp_path):
-    monkeypatch.setenv("FRIDAY_TTS_MODEL", str(tmp_path / "nope.onnx"))
+    monkeypatch.setenv("PARTH_TTS_MODEL", str(tmp_path / "nope.onnx"))
 
     assert tts_speak._model_config() is None
     assert tts_speak._model_ready() is False
@@ -165,8 +165,8 @@ def test_missing_env_model_is_not_ready(monkeypatch, tmp_path):
 def test_neural_render_writes_mono_16bit_wav(monkeypatch, tmp_path):
     model = tmp_path / "voice.onnx"
     model.write_bytes(b"x")
-    monkeypatch.setenv("FRIDAY_TTS_MODEL", str(model))
-    monkeypatch.setenv("FRIDAY_TTS_TOKENS", "tokens.txt")
+    monkeypatch.setenv("PARTH_TTS_MODEL", str(model))
+    monkeypatch.setenv("PARTH_TTS_TOKENS", "tokens.txt")
     seen = {}
 
     class FakeVits:

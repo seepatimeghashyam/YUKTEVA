@@ -1,4 +1,4 @@
-"""Tests for the agent scorecard (jarvis/scorecard/run_agent_evals.py).
+"""Tests for the agent scorecard (nala/scorecard/run_agent_evals.py).
 
 The scorecard is the yardstick every later phase is measured against, so its
 scoring math and JSON handling are tested directly instead of only by running
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCORECARD = ROOT / "jarvis" / "scorecard" / "run_agent_evals.py"
+SCORECARD = ROOT / "nala" / "scorecard" / "run_agent_evals.py"
 
 
 @pytest.fixture(scope="module")

@@ -9,27 +9,27 @@ import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCORECARD = ROOT / "jarvis" / "scorecard" / "run_agent_evals.py"
+SCORECARD = ROOT / "nala" / "scorecard" / "run_agent_evals.py"
 
 
-def test_a_posix_absolute_path_is_recognised(friday):
-    match = friday._PATH_START_RX.search("read /tmp/2nd year/notes please")
+def test_a_posix_absolute_path_is_recognised(parth):
+    match = parth._PATH_START_RX.search("read /tmp/2nd year/notes please")
 
     assert match and match.group(0) == "/"
 
 
-def test_urls_and_word_slashes_are_not_paths(friday):
-    assert not friday._PATH_START_RX.search("see https://example.com/a/b")
-    assert not friday._PATH_START_RX.search("either this and/or that")
-    assert not friday._PATH_START_RX.search("about 1/2 of it")
+def test_urls_and_word_slashes_are_not_paths(parth):
+    assert not parth._PATH_START_RX.search("see https://example.com/a/b")
+    assert not parth._PATH_START_RX.search("either this and/or that")
+    assert not parth._PATH_START_RX.search("about 1/2 of it")
 
 
-def test_a_missing_path_is_corrected_without_ripgrep(jarvis, tmp_path, monkeypatch):
+def test_a_missing_path_is_corrected_without_ripgrep(nala, tmp_path, monkeypatch):
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "models.py").write_text("x = price\n", encoding="utf-8")
-    monkeypatch.setattr(jarvis.shutil, "which", lambda name: None)
+    monkeypatch.setattr(nala.shutil, "which", lambda name: None)
 
-    out = jarvis.replace_all("pkg/item.py", "price", "unit_price")
+    out = nala.replace_all("pkg/item.py", "price", "unit_price")
 
     assert out.startswith("ERROR")
     assert "models.py" in out.replace("\\", "/"), out

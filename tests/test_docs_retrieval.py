@@ -7,8 +7,8 @@ import evals.run_evals as E
 import docs
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = ROOT / "friday" / "evals" / "sample_docs"
-CASES = ROOT / "friday" / "evals" / "docs_cases.jsonl"
+SAMPLE = ROOT / "parth" / "evals" / "sample_docs"
+CASES = ROOT / "parth" / "evals" / "docs_cases.jsonl"
 
 
 def _extractor(path):

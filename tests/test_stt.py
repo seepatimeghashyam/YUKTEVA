@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import stt
 
-import friday_ui as ui
+import parth_ui as ui
 
 
 def test_decode_payload_accepts_base64_and_mime():
@@ -59,14 +59,14 @@ def test_suffix_for(mime, suffix):
 
 def test_device_plan_honours_cpu_and_cuda(monkeypatch):
     monkeypatch.setattr(stt, "cuda_runtime_ok", lambda: True)
-    monkeypatch.setenv("FRIDAY_STT_DEVICE", "cpu")
+    monkeypatch.setenv("PARTH_STT_DEVICE", "cpu")
     assert stt._device_plan() == [("cpu", "int8")]
 
-    monkeypatch.setenv("FRIDAY_STT_DEVICE", "cuda")
+    monkeypatch.setenv("PARTH_STT_DEVICE", "cuda")
     assert stt._device_plan()[0] == ("cuda", "float16")
     assert stt._device_plan()[-1] == ("cpu", "int8")
 
-    monkeypatch.delenv("FRIDAY_STT_DEVICE", raising=False)
+    monkeypatch.delenv("PARTH_STT_DEVICE", raising=False)
     assert stt._device_plan()[0] == ("cuda", "float16")
     assert stt._device_plan()[-1] == ("cpu", "int8")
 
@@ -98,7 +98,7 @@ def test_cuda_probe_caches_a_missing_runtime(monkeypatch):
 
 
 def test_auto_stays_on_cpu_without_a_cuda_runtime(monkeypatch):
-    monkeypatch.delenv("FRIDAY_STT_DEVICE", raising=False)
+    monkeypatch.delenv("PARTH_STT_DEVICE", raising=False)
     monkeypatch.setattr(stt, "_cuda_failed", False)
     monkeypatch.setattr(stt, "cuda_runtime_ok", lambda: False)
 
@@ -120,7 +120,7 @@ def test_force_cpu_drops_the_gpu_model(monkeypatch):
 
 def test_auto_skips_cuda_after_it_fails_once(monkeypatch):
     monkeypatch.setattr(stt, "_cuda_failed", True)
-    monkeypatch.delenv("FRIDAY_STT_DEVICE", raising=False)
+    monkeypatch.delenv("PARTH_STT_DEVICE", raising=False)
 
     assert stt._device_plan() == [("cpu", "int8")]
 
@@ -130,7 +130,7 @@ def test_local_model_folder_is_preferred(tmp_path, monkeypatch):
     d.mkdir()
     (d / "model.bin").write_bytes(b"x")
     monkeypatch.setattr(stt, "STT_DIR", tmp_path)
-    monkeypatch.delenv("FRIDAY_STT_MODEL", raising=False)
+    monkeypatch.delenv("PARTH_STT_MODEL", raising=False)
 
     assert stt.find_local_model() == str(d)
     assert stt.model_ref() == str(d)
@@ -141,14 +141,14 @@ def test_env_model_beats_the_local_folder(tmp_path, monkeypatch):
     d.mkdir()
     (d / "model.bin").write_bytes(b"x")
     monkeypatch.setattr(stt, "STT_DIR", tmp_path)
-    monkeypatch.setenv("FRIDAY_STT_MODEL", "small.en")
+    monkeypatch.setenv("PARTH_STT_MODEL", "small.en")
 
     assert stt.model_ref() == "small.en"
 
 
 def test_no_local_model_falls_back_to_the_hf_id(tmp_path, monkeypatch):
     monkeypatch.setattr(stt, "STT_DIR", tmp_path / "missing")
-    monkeypatch.delenv("FRIDAY_STT_MODEL", raising=False)
+    monkeypatch.delenv("PARTH_STT_MODEL", raising=False)
 
     assert stt.find_local_model() is None
     assert stt.model_ref() == "base.en"

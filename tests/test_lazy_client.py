@@ -13,11 +13,11 @@ def test_the_agents_import_without_ollama(tmp_path):
     marker = tmp_path / "loaded.txt"
     code = (
         "import sys\n"
-        "import FRIDAY, JARVIS\n"
+        "import PARTH, NALA\n"
         f"open(r'{marker}', 'w').write(str('ollama' in sys.modules))\n"
     )
     env = os.environ.copy()
-    parts = [str(ROOT / "friday"), str(ROOT / "jarvis")]
+    parts = [str(ROOT / "parth"), str(ROOT / "nala")]
     if env.get("PYTHONPATH"):
         parts.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(parts)
@@ -29,7 +29,7 @@ def test_the_agents_import_without_ollama(tmp_path):
 
 
 def test_lazy_client_connects_on_first_use(monkeypatch):
-    import FRIDAY
+    import PARTH
 
     made, calls = [], []
 
@@ -41,7 +41,7 @@ def test_lazy_client_connects_on_first_use(monkeypatch):
     monkeypatch.setitem(sys.modules, "ollama",
                         types.SimpleNamespace(Client=lambda host: made.append(host) or Fake()))
 
-    c = FRIDAY._LazyClient("http://localhost:11434")
+    c = PARTH._LazyClient("http://localhost:11434")
 
     assert c._inner is None
     assert c.chat(model="m") == "ok"
@@ -50,10 +50,10 @@ def test_lazy_client_connects_on_first_use(monkeypatch):
 
 
 def test_ollama_errors_always_includes_type_error(monkeypatch):
-    import FRIDAY
+    import PARTH
 
-    monkeypatch.setattr(FRIDAY, "_OLLAMA_ERRORS", None)
+    monkeypatch.setattr(PARTH, "_OLLAMA_ERRORS", None)
     monkeypatch.setitem(sys.modules, "ollama",
                         types.SimpleNamespace(ResponseError=RuntimeError))
 
-    assert FRIDAY.ollama_errors() == (RuntimeError, TypeError)
+    assert PARTH.ollama_errors() == (RuntimeError, TypeError)

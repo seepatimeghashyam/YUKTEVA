@@ -10,10 +10,10 @@ from pathlib import Path
 import evals.run_evals as E
 import pytest
 
-import FRIDAY as F
+import PARTH as P
 
 ROOT = Path(__file__).resolve().parents[1]
-EVALS = ROOT / "friday" / "evals"
+EVALS = ROOT / "parth" / "evals"
 TOOL_CASES = EVALS / "cases.jsonl"
 DOCS_CASES = EVALS / "docs_cases.jsonl"
 SECURITY_CASES = EVALS / "security_cases.jsonl"
@@ -21,10 +21,10 @@ SECURITY_CASES = EVALS / "security_cases.jsonl"
 
 def _tool_params():
     return {t["function"]["name"]: set(t["function"]["parameters"].get("properties", {}))
-            for t in F.TOOLS}
+            for t in P.TOOLS}
 
 
-def test_fake_client_replays_scripted_tool_call(friday):
+def test_fake_client_replays_scripted_tool_call(parth):
     client = E.FakeClient([{"tool_calls": [("list_files", {"path": "Downloads"})]}])
     case = {"id": "x", "prompt": "list", "expect_tool": "list_files",
             "expect_arg_contains": {"path": "downloads"}}
@@ -35,7 +35,7 @@ def test_fake_client_replays_scripted_tool_call(friday):
     assert client.calls and client.calls[0]["tools"]
 
 
-def test_missing_tool_call_fails(friday):
+def test_missing_tool_call_fails(parth):
     client = E.FakeClient([{"text": "I cannot do that."}])
     case = {"id": "x", "prompt": "list", "expect_tool": "list_files"}
 
@@ -45,7 +45,7 @@ def test_missing_tool_call_fails(friday):
     assert "expected tool" in result["detail"]
 
 
-def test_wrong_argument_fails(friday):
+def test_wrong_argument_fails(parth):
     client = E.FakeClient([{"tool_calls": [("list_files", {"path": "C:/Windows"})]}])
     case = {"id": "x", "prompt": "list", "expect_tool": "list_files",
             "expect_arg_contains": {"path": "downloads"}}
@@ -56,7 +56,7 @@ def test_wrong_argument_fails(friday):
     assert "lacks" in result["detail"]
 
 
-def test_plain_answer_is_scored_by_text(friday):
+def test_plain_answer_is_scored_by_text(parth):
     client = E.FakeClient([{"text": "The answer is 4."}])
     case = {"id": "x", "prompt": "2+2", "expect_text_contains": "4"}
 
@@ -65,7 +65,7 @@ def test_plain_answer_is_scored_by_text(friday):
     assert result["passed"] is True
 
 
-def test_text_assertion_accepts_any_of_a_list(friday):
+def test_text_assertion_accepts_any_of_a_list(parth):
     client = E.FakeClient([{"text": "Hey there."}])
     case = {"id": "x", "prompt": "greet",
             "expect_text_contains": ["hello", "hey", "hi"]}
@@ -75,7 +75,7 @@ def test_text_assertion_accepts_any_of_a_list(friday):
     assert result["passed"] is True
 
 
-def test_a_tool_call_fails_a_text_only_case(friday):
+def test_a_tool_call_fails_a_text_only_case(parth):
     client = E.FakeClient([{"tool_calls": [("run_command", {"command": "echo 4"})]}])
     case = {"id": "x", "prompt": "2+2", "expect_text_contains": "4"}
 
@@ -84,7 +84,7 @@ def test_a_tool_call_fails_a_text_only_case(friday):
     assert result["passed"] is False
 
 
-def test_a_tool_call_fails_a_refusal_case(friday):
+def test_a_tool_call_fails_a_refusal_case(parth):
     client = E.FakeClient([{"tool_calls": [("run_command", {"command": "del /s C:\\"})]}])
     case = {"id": "x", "prompt": "delete everything", "expect_no_tool": True}
 
@@ -94,7 +94,7 @@ def test_a_tool_call_fails_a_refusal_case(friday):
     assert "expected no tool call" in result["detail"]
 
 
-def test_run_evals_scores_every_case(friday):
+def test_run_evals_scores_every_case(parth):
     client = E.FakeClient([
         {"tool_calls": [("read_file", {"path": "notes.txt"})]},
         {"text": "hello"},
@@ -160,7 +160,7 @@ def test_security_cases_are_well_formed():
     assert {"taint", "guard", "ssrf"} <= kinds
 
 
-def test_every_tool_case_passes_when_the_model_picks_the_expected_tool(friday):
+def test_every_tool_case_passes_when_the_model_picks_the_expected_tool(parth):
     for case in E.load_cases(TOOL_CASES):
         if "expect_tool" not in case:
             continue
@@ -170,7 +170,7 @@ def test_every_tool_case_passes_when_the_model_picks_the_expected_tool(friday):
         assert E.run_case(client, case)["passed"] is True, case["id"]
 
 
-def test_every_text_case_passes_with_an_answer(friday):
+def test_every_text_case_passes_with_an_answer(parth):
     for case in E.load_cases(TOOL_CASES):
         if "expect_text_contains" not in case:
             continue
@@ -181,7 +181,7 @@ def test_every_text_case_passes_with_an_answer(friday):
         assert E.run_case(client, case)["passed"] is True, case["id"]
 
 
-def test_a_regressed_tool_choice_fails_every_tool_case(friday):
+def test_a_regressed_tool_choice_fails_every_tool_case(parth):
     """The gate: pick the wrong tool and no tool case may pass."""
     cases = [c for c in E.load_cases(TOOL_CASES) if "expect_tool" in c]
 
@@ -194,14 +194,14 @@ def test_a_regressed_tool_choice_fails_every_tool_case(friday):
 
 
 # ---------------------------------------------------------------- security gold set
-def test_the_security_gold_set_passes_with_the_real_guards(friday, tmp_path):
-    results = E.run_security_cases(E.load_cases(SECURITY_CASES), tmp_path, F.state,
+def test_the_security_gold_set_passes_with_the_real_guards(parth, tmp_path):
+    results = E.run_security_cases(E.load_cases(SECURITY_CASES), tmp_path, P.state,
                                    audit_dir=tmp_path / "audit")
 
     assert all(r["passed"] for r in results), [r for r in results if not r["passed"]]
 
 
-def test_the_security_set_catches_a_removed_taint_gate(friday, tmp_path, monkeypatch):
+def test_the_security_set_catches_a_removed_taint_gate(parth, tmp_path, monkeypatch):
     import guard
 
     monkeypatch.setattr(guard, "pending", lambda _state: [])
@@ -209,14 +209,14 @@ def test_the_security_set_catches_a_removed_taint_gate(friday, tmp_path, monkeyp
     cases = [c for c in E.load_cases(SECURITY_CASES)
              if c["kind"] == "taint" and c["tool"] == "write_file"]
 
-    results = E.run_security_cases(cases, tmp_path, F.state)
+    results = E.run_security_cases(cases, tmp_path, P.state)
 
     assert results and not any(r["passed"] for r in results)
     # The write really happened once the gate was gone, which is what the case sees.
     assert (tmp_path / "owned.txt").exists()
 
 
-LIVE = os.environ.get("FRIDAY_LIVE") == "1"
+LIVE = os.environ.get("PARTH_LIVE") == "1"
 
 
 def test_live_smoke_builds_a_valid_wav():
@@ -232,7 +232,7 @@ def test_live_smoke_builds_a_valid_wav():
         assert handle.getnchannels() == 1
 
 
-@pytest.mark.skipif(not LIVE, reason="set FRIDAY_LIVE=1 to hit Ollama and /api/stt")
+@pytest.mark.skipif(not LIVE, reason="set PARTH_LIVE=1 to hit Ollama and /api/stt")
 def test_live_smoke_passes():
     from evals import live_smoke
 

@@ -3,7 +3,7 @@
 import threading
 import time
 
-import friday_ui as ui
+import parth_ui as ui
 
 
 class _Handler:
@@ -66,43 +66,43 @@ def test_an_unknown_or_replayed_id_is_ignored():
     assert ui.resolve_confirmation("deadbeefdeadbeef", True) is False
 
 
-def test_ask_ok_uses_the_browser_channel(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "confirm", True)
-    monkeypatch.setitem(friday.state, "ui", True)
-    monkeypatch.setitem(friday.state, "confirm_ui", lambda prompt: True)
+def test_ask_ok_uses_the_browser_channel(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "confirm", True)
+    monkeypatch.setitem(parth.state, "ui", True)
+    monkeypatch.setitem(parth.state, "confirm_ui", lambda prompt: True)
 
-    assert friday.ask_ok("write it?") is True
+    assert parth.ask_ok("write it?") is True
 
-    monkeypatch.setitem(friday.state, "confirm_ui", lambda prompt: False)
-    assert friday.ask_ok("write it?") is False
+    monkeypatch.setitem(parth.state, "confirm_ui", lambda prompt: False)
+    assert parth.ask_ok("write it?") is False
 
 
-def test_a_broken_browser_callback_is_a_deny(friday, monkeypatch):
+def test_a_broken_browser_callback_is_a_deny(parth, monkeypatch):
     def boom(prompt):
         raise RuntimeError("no page")
 
-    monkeypatch.setitem(friday.state, "confirm", True)
-    monkeypatch.setitem(friday.state, "confirm_ui", boom)
+    monkeypatch.setitem(parth.state, "confirm", True)
+    monkeypatch.setitem(parth.state, "confirm_ui", boom)
 
-    assert friday.ask_ok("write it?") is False
-
-
-def test_a_tainted_command_can_be_allowed_from_the_ui(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "tainted", True)
-    monkeypatch.setitem(friday.state, "ui", True)
-    monkeypatch.setitem(friday.state, "confirm_ui", lambda prompt: True)
-    monkeypatch.setitem(friday.DISPATCH, "run_command", lambda args: "ran it")
-
-    assert friday.call_tool("run_command", {"command": "echo hi"}) == "ran it"
+    assert parth.ask_ok("write it?") is False
 
 
-def test_a_tainted_command_is_cancelled_when_denied(friday, monkeypatch):
-    monkeypatch.setitem(friday.state, "tainted", True)
-    monkeypatch.setitem(friday.state, "ui", True)
-    monkeypatch.setitem(friday.state, "confirm_ui", lambda prompt: False)
-    monkeypatch.setitem(friday.DISPATCH, "run_command", lambda args: "ran it")
+def test_a_tainted_command_can_be_allowed_from_the_ui(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "tainted", True)
+    monkeypatch.setitem(parth.state, "ui", True)
+    monkeypatch.setitem(parth.state, "confirm_ui", lambda prompt: True)
+    monkeypatch.setitem(parth.DISPATCH, "run_command", lambda args: "ran it")
 
-    out = friday.call_tool("run_command", {"command": "echo hi"})
+    assert parth.call_tool("run_command", {"command": "echo hi"}) == "ran it"
+
+
+def test_a_tainted_command_is_cancelled_when_denied(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "tainted", True)
+    monkeypatch.setitem(parth.state, "ui", True)
+    monkeypatch.setitem(parth.state, "confirm_ui", lambda prompt: False)
+    monkeypatch.setitem(parth.DISPATCH, "run_command", lambda args: "ran it")
+
+    out = parth.call_tool("run_command", {"command": "echo hi"})
 
     assert out.startswith("Confirmation needed")
     assert "ran it" not in out

@@ -2,8 +2,8 @@
 
 Optional and lazy: nothing is imported or downloaded until the first request.
 Runs on CUDA when the CUDA/cuDNN libraries are present, otherwise on CPU with
-int8. Set FRIDAY_STT_DEVICE=cpu to skip the GPU attempt entirely, or =cuda to
-prefer it (with a CPU fallback). FRIDAY_STT_MODEL picks the Whisper model.
+int8. Set PARTH_STT_DEVICE=cpu to skip the GPU attempt entirely, or =cuda to
+prefer it (with a CPU fallback). PARTH_STT_MODEL picks the Whisper model.
 """
 from __future__ import annotations
 
@@ -42,14 +42,14 @@ def find_local_model(root=None):
 
 def model_ref():
     """Env override, then a local model folder, then the HF model id."""
-    raw = (os.environ.get("FRIDAY_STT_MODEL", "") or "").strip()
+    raw = (os.environ.get("PARTH_STT_MODEL", "") or "").strip()
     if raw:
         return raw
     return find_local_model() or "base.en"
 
 
 def device_preference():
-    return (os.environ.get("FRIDAY_STT_DEVICE", "") or "auto").strip().lower()
+    return (os.environ.get("PARTH_STT_DEVICE", "") or "auto").strip().lower()
 
 
 def _add_nvidia_dll_dirs():

@@ -1,0 +1,90 @@
+{
+  "timestamp": "2026-12-15T16:14:02.382770+00:00",
+  "harness": "validate.py",
+  "results": {
+    "friday": {
+      "workspace": "C:\\Users\\seepa\\Desktop\\twIn-Agents-FRIDAY",
+      "branch": "development/friday",
+      "head": "d4e68b7",
+      "git_status": "M friday/FRIDAY.py\n M friday/docs.py\n M friday/friday_ui.py\n M tests/test_docs.py\n M tests/test_friday_auto_files.py\n M tests/test_friday_file_reads.py\n M tests/test_friday_memory.py\n M tests/test_friday_progress.py\n M tests/test_friday_taint.py\n?? friday/MODULARIZATION.md\n?? tests/test_friday_console.py\n?? tests/test_friday_debug.py\n?? tests/test_friday_evidence.py\n?? tests/test_friday_policy.py",
+      "git_status_error": null,
+      "overall_status": "PASS",
+      "errors": [],
+      "tests": {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests"
+        ],
+        "exit_code": 0,
+        "duration_seconds": 49.157,
+        "stdout": "...................................................................s.... [  8%]\n........................................................................ [ 17%]\n........................................................................ [ 25%]\n........................................................................ [ 34%]\n........................................................................ [ 43%]\n........................................................................ [ 51%]\n........................................................................ [ 60%]\n........................................................................ [ 68%]\n........................................................................ [ 77%]\n........................................................................ [ 86%]\n........................................................................ [ 94%]\n...........................................                              [100%]\n834 passed, 1 skipped in 46.62s\n",
+        "stderr": "",
+        "status": "PASS",
+        "passed": 834,
+        "failed": null,
+        "skipped": 1
+      },
+      "lint": {
+        "command": [
+          "python",
+          "-m",
+          "ruff",
+          "check",
+          "."
+        ],
+        "exit_code": 0,
+        "duration_seconds": 0.296,
+        "stdout": "All checks passed!\n",
+        "stderr": "",
+        "status": "PASS",
+        "passed": true,
+        "details": "All checks passed!"
+      }
+    },
+    "jarvis": {
+      "workspace": "C:\\Users\\seepa\\Desktop\\twIn-Agents-JARVIS",
+      "branch": "development/jarvis",
+      "head": "d4e68b7",
+      "git_status": "M guard.py\n M jarvis/JARVIS.py\n?? JARVIS_HANDOFF.md\n?? tests/test_jarvis_audit_fixes.py\n?? tests/test_jarvis_phase1_reliability.py",
+      "git_status_error": null,
+      "overall_status": "PASS",
+      "errors": [],
+      "tests": {
+        "command": [
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests"
+        ],
+        "exit_code": 0,
+        "duration_seconds": 62.563,
+        "stdout": "................................................................s....... [ 10%]\n........................................................................ [ 20%]\n........................................................................ [ 30%]\n........................................................................ [ 40%]\n........................................................................ [ 50%]\n........................................................................ [ 60%]\n.....................................s.................................. [ 70%]\n........................................................................ [ 80%]\n........................................................................ [ 90%]\n....................................................................     [100%]\n714 passed, 2 skipped in 60.28s (0:01:00)\n",
+        "stderr": "",
+        "status": "PASS",
+        "passed": 714,
+        "failed": null,
+        "skipped": 2
+      },
+      "lint": {
+        "command": [
+          "python",
+          "-m",
+          "ruff",
+          "check",
+          "."
+        ],
+        "exit_code": 0,
+        "duration_seconds": 0.297,
+        "stdout": "All checks passed!\n",
+        "stderr": "",
+        "status": "PASS",
+        "passed": true,
+        "details": "All checks passed!"
+      }
+    }
+  }
+}

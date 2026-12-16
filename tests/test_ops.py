@@ -2,45 +2,45 @@
 
 import socket
 
-import FRIDAY as F
-import friday_ui as ui
-import JARVIS as J
+import NALA as N
+import PARTH as P
+import parth_ui as ui
 
 LIMIT = 2_000_000
 
 
-def test_friday_log_rotates_at_two_megabytes(friday, tmp_path, monkeypatch):
-    log = tmp_path / "friday.log"
-    monkeypatch.setattr(F, "LOG_FILE", log)
+def test_parth_log_rotates_at_two_megabytes(parth, tmp_path, monkeypatch):
+    log = tmp_path / "parth.log"
+    monkeypatch.setattr(P, "LOG_FILE", log)
     log.write_bytes(b"x" * (LIMIT + 1))
 
-    F.log("after rotation")
+    P.log("after rotation")
 
     assert log.stat().st_size < 200
-    assert (tmp_path / "friday.log.1").exists()
+    assert (tmp_path / "parth.log.1").exists()
 
 
-def test_only_three_old_logs_are_kept(friday, tmp_path, monkeypatch):
+def test_only_three_old_logs_are_kept(parth, tmp_path, monkeypatch):
     log = tmp_path / "f.log"
-    monkeypatch.setattr(F, "LOG_FILE", log)
+    monkeypatch.setattr(P, "LOG_FILE", log)
 
     for _ in range(4):
         log.write_bytes(b"y" * (LIMIT + 1))
-        F.log("x")
+        P.log("x")
 
     assert sorted(p.name for p in tmp_path.glob("f.log*")) == [
         "f.log", "f.log.1", "f.log.2", "f.log.3"]
 
 
-def test_jarvis_log_rotates_too(jarvis, tmp_path, monkeypatch):
-    log = tmp_path / "jarvis.log"
-    monkeypatch.setattr(J, "LOG_FILE", log)
+def test_nala_log_rotates_too(nala, tmp_path, monkeypatch):
+    log = tmp_path / "nala.log"
+    monkeypatch.setattr(N, "LOG_FILE", log)
     log.write_bytes(b"z" * (LIMIT + 1))
 
-    J.log("after rotation")
+    N.log("after rotation")
 
     assert log.stat().st_size < 200
-    assert (tmp_path / "jarvis.log.1").exists()
+    assert (tmp_path / "nala.log.1").exists()
 
 
 def test_a_second_copy_reports_the_running_one(monkeypatch):
@@ -62,8 +62,8 @@ def test_a_second_copy_reports_the_running_one(monkeypatch):
     again.server_close()
 
 
-def test_startup_report_says_when_ollama_is_off(friday, monkeypatch, capsys):
-    monkeypatch.setattr(F, "list_models", lambda: [])
+def test_startup_report_says_when_ollama_is_off(parth, monkeypatch, capsys):
+    monkeypatch.setattr(P, "list_models", lambda: [])
 
     ui.startup_report()
 
@@ -71,9 +71,9 @@ def test_startup_report_says_when_ollama_is_off(friday, monkeypatch, capsys):
     assert "[ollama] not reachable" in out
 
 
-def test_startup_report_names_an_uninstalled_model(friday, monkeypatch, capsys):
-    monkeypatch.setattr(F, "list_models", lambda: [{"name": "other:7b"}])
-    monkeypatch.setitem(F.state, "model", "qwen3.5-9b-text")
+def test_startup_report_names_an_uninstalled_model(parth, monkeypatch, capsys):
+    monkeypatch.setattr(P, "list_models", lambda: [{"name": "other:7b"}])
+    monkeypatch.setitem(P.state, "model", "qwen3.5-9b-text")
 
     ui.startup_report()
 

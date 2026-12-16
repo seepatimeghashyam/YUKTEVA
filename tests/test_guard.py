@@ -94,10 +94,10 @@ def test_resolve_expands_a_relative_path_and_home(tmp_path):
     assert guard.resolve(tmp_path, "~/a.txt") == (Path.home() / "a.txt").resolve()
 
 
-def test_a_denied_tool_never_reaches_the_function(friday, monkeypatch):
+def test_a_denied_tool_never_reaches_the_function(parth, monkeypatch):
     called = []
-    monkeypatch.setitem(friday.DISPATCH, "read_file", lambda args: called.append(args))
-    out = friday.call_tool("read_file", {"path": str(Path.home() / ".ssh" / "id_rsa")})
+    monkeypatch.setitem(parth.DISPATCH, "read_file", lambda args: called.append(args))
+    out = parth.call_tool("read_file", {"path": str(Path.home() / ".ssh" / "id_rsa")})
 
     assert out.lower().startswith("tool error: denied")
     assert called == []

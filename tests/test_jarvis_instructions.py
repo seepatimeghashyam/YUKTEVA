@@ -4,19 +4,19 @@ import pytest
 
 
 @pytest.fixture
-def instr(jarvis, monkeypatch):
-    monkeypatch.setattr(jarvis, "_INSTRUCTION_CACHE", {"key": None, "text": ""})
-    return jarvis
+def instr(nala, monkeypatch):
+    monkeypatch.setattr(nala, "_INSTRUCTION_CACHE", {"key": None, "text": ""})
+    return nala
 
 
-def test_precedence_jarvis_then_agents_then_claude(instr, tmp_path):
+def test_precedence_nala_then_agents_then_claude(instr, tmp_path):
     assert instr.instruction_path() is None
     (tmp_path / "CLAUDE.md").write_text("claude", encoding="utf-8")
     assert instr.instruction_path().name == "CLAUDE.md"
     (tmp_path / "AGENTS.md").write_text("agents", encoding="utf-8")
     assert instr.instruction_path().name == "AGENTS.md"
-    (tmp_path / "JARVIS.md").write_text("jarvis", encoding="utf-8")
-    assert instr.instruction_path().name == "JARVIS.md"
+    (tmp_path / "NALA.md").write_text("nala", encoding="utf-8")
+    assert instr.instruction_path().name == "NALA.md"
 
 
 def test_project_instructions_block_and_cache(instr, tmp_path):
@@ -36,14 +36,14 @@ def test_project_instructions_block_and_cache(instr, tmp_path):
 
 
 def test_cap_keeps_the_start(instr, tmp_path):
-    (tmp_path / "JARVIS.md").write_text("A" * 9000, encoding="utf-8")
+    (tmp_path / "NALA.md").write_text("A" * 9000, encoding="utf-8")
     text = instr.project_instructions()
     assert "A" * instr.INSTRUCTION_MAX in text
     assert "A" * (instr.INSTRUCTION_MAX + 1) not in text
 
 
 def test_system_prompt_embeds_instructions(instr, tmp_path):
-    (tmp_path / "JARVIS.md").write_text("Never edit generated/ files.", encoding="utf-8")
+    (tmp_path / "NALA.md").write_text("Never edit generated/ files.", encoding="utf-8")
     prompt = instr.system_prompt()
     assert "Never edit generated/ files." in prompt
     assert prompt.index("[PROJECT INSTRUCTIONS") < prompt.index("[END PROJECT INSTRUCTIONS]")
@@ -52,10 +52,10 @@ def test_system_prompt_embeds_instructions(instr, tmp_path):
 def test_init_writes_a_starter_and_refuses_to_clobber(instr, tmp_path):
     (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
     instr.write_project_instructions()
-    target = tmp_path / "JARVIS.md"
+    target = tmp_path / "NALA.md"
     assert target.exists()
     body = target.read_text(encoding="utf-8")
-    assert "project instructions for JARVIS" in body
+    assert "project instructions for NALA" in body
     assert "Python" in body
 
     target.write_text("custom", encoding="utf-8")

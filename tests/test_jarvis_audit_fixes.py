@@ -13,58 +13,58 @@ import guard
 # SEC-01: JARVIS denies out-of-project writes independently of `confirm`.
 # --------------------------------------------------------------------------- #
 
-def test_call_tool_denies_write_file_outside_project(jarvis, tmp_path, monkeypatch):
+def test_call_tool_denies_write_file_outside_project(nala, tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("x\n", encoding="utf-8")
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "confirm", False)
 
-    out = jarvis.call_tool("write_file", {"path": str(outside), "content": "evil"})
+    out = nala.call_tool("write_file", {"path": str(outside), "content": "evil"})
 
     assert out.startswith("ERROR: denied - target is outside the workspace")
 
 
-def test_call_tool_denies_edit_file_outside_project(jarvis, tmp_path, monkeypatch):
+def test_call_tool_denies_edit_file_outside_project(nala, tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("x\n", encoding="utf-8")
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "confirm", False)
 
-    out = jarvis.call_tool("edit_file", {"path": str(outside), "old": "x", "new": "y"})
+    out = nala.call_tool("edit_file", {"path": str(outside), "old": "x", "new": "y"})
 
     assert out.startswith("ERROR: denied - target is outside the workspace")
 
 
-def test_call_tool_denies_edit_many_outside_project(jarvis, tmp_path, monkeypatch):
+def test_call_tool_denies_edit_many_outside_project(nala, tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("one\n", encoding="utf-8")
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "confirm", False)
 
-    out = jarvis.call_tool("edit_many", {"edits": [
+    out = nala.call_tool("edit_many", {"edits": [
         {"path": str(outside), "start": 1, "end": 1, "new": "TWO"},
     ]})
 
     assert out.startswith("ERROR: denied - target is outside the workspace")
 
 
-def test_call_tool_denies_replace_all_outside_project(jarvis, tmp_path, monkeypatch):
+def test_call_tool_denies_replace_all_outside_project(nala, tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside.txt"
     outside.write_text("price = 1\n", encoding="utf-8")
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "confirm", False)
 
-    out = jarvis.call_tool("replace_all", {"path": str(outside), "old": "price", "new": "cost"})
+    out = nala.call_tool("replace_all", {"path": str(outside), "old": "price", "new": "cost"})
 
     assert out.startswith("ERROR: denied - target is outside the workspace")
 
 
-def test_call_tool_denies_run_command_absolute_external_path(jarvis, tmp_path, monkeypatch):
+def test_call_tool_denies_run_command_absolute_external_path(nala, tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside.txt"
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "confirm", False)
 
     if os.name == "nt":
         command = f'type "{outside}"'
     else:
         command = f'cat "{outside}"'
 
-    out = jarvis.call_tool("run_command", {"command": command})
+    out = nala.call_tool("run_command", {"command": command})
 
     assert out.startswith("ERROR: denied - command targets outside the workspace")
 
@@ -73,16 +73,16 @@ def test_call_tool_denies_run_command_absolute_external_path(jarvis, tmp_path, m
 # SEC-02: find_files has no home-directory fallback.
 # --------------------------------------------------------------------------- #
 
-def test_find_files_does_not_search_home_directories(jarvis, tmp_path, monkeypatch):
+def test_find_files_does_not_search_home_directories(nala, tmp_path, monkeypatch):
     # Put a matching file only in the user's Documents (outside the project).
     home = Path.home()
     documents = home / "Documents"
     if documents.exists():
-        target = documents / "jarvis-audit-should-not-find.txt"
+        target = documents / "nala-audit-should-not-find.txt"
         target.write_text("secret\n", encoding="utf-8")
         try:
-            jarvis.state["root"] = tmp_path
-            out = jarvis.find_files("jarvis-audit-should-not-find*")
+            nala.state["root"] = tmp_path
+            out = nala.find_files("nala-audit-should-not-find*")
             assert "No files or folders matching" in out
         finally:
             target.unlink()
@@ -92,16 +92,16 @@ def test_find_files_does_not_search_home_directories(jarvis, tmp_path, monkeypat
 # SEC-03: automatic path discovery stays inside the project root.
 # --------------------------------------------------------------------------- #
 
-def test_find_path_in_stays_inside_project_root(jarvis, tmp_path, monkeypatch):
+def test_find_path_in_stays_inside_project_root(nala, tmp_path, monkeypatch):
     # A same-named folder in the user's home must not be reached via relative text.
     home = Path.home()
-    decoy = home / "jarvis-audit-decoy"
+    decoy = home / "nala-audit-decoy"
     decoy.mkdir(exist_ok=True)
     (decoy / "notes.txt").write_text("decoy\n", encoding="utf-8")
     try:
-        jarvis.state["root"] = tmp_path
+        nala.state["root"] = tmp_path
         # Relative "notes.txt" must resolve inside the project, not home.
-        found = jarvis.find_path_in("notes.txt")
+        found = nala.find_path_in("notes.txt")
         assert found is None or found.parent == tmp_path
     finally:
         import shutil
@@ -138,54 +138,54 @@ def test_command_guard_detects_powershell_env_userprofile(monkeypatch, tmp_path)
 # REL-01: replace_all is transactional (all-or-nothing) with rollback.
 # --------------------------------------------------------------------------- #
 
-def test_replace_all_rolls_back_on_later_write_failure(jarvis, monkeypatch, tmp_path):
+def test_replace_all_rolls_back_on_later_write_failure(nala, monkeypatch, tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     a = pkg / "a.py"
     b = pkg / "b.py"
     a.write_text("price = 1\n", encoding="utf-8")
     b.write_text("price = 2\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    real = jarvis.write_text_preserve
+    nala.state["root"] = tmp_path
+    real = nala.write_text_preserve
 
     def failing(path, text, expect_sha=None):
         if Path(path).name == "b.py":
             return False
         return real(path, text, expect_sha)
 
-    monkeypatch.setattr(jarvis, "write_text_preserve", failing)
+    monkeypatch.setattr(nala, "write_text_preserve", failing)
 
-    out = jarvis.replace_all("pkg/*.py", "price", "cost")
+    out = nala.replace_all("pkg/*.py", "price", "cost")
 
     assert out.startswith("ERROR: replace_all rolled back"), out
     # File a must be restored to its original content.
     assert a.read_text(encoding="utf-8") == "price = 1\n"
     assert b.read_text(encoding="utf-8") == "price = 2\n"
     # Undo state must be consistent (the failed transaction is removed).
-    assert jarvis.state["undo"] == []
+    assert nala.state["undo"] == []
 
 
 # --------------------------------------------------------------------------- #
 # REL-03: destructive-change policy (wipe refused, rename allowed).
 # --------------------------------------------------------------------------- #
 
-def test_small_file_wipe_is_refused(jarvis, tmp_path):
+def test_small_file_wipe_is_refused(nala, tmp_path):
     p = tmp_path / "tiny.txt"
     p.write_text("x = 1\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.edit_file(str(p), "x = 1", "")
+    out = nala.edit_file(str(p), "x = 1", "")
 
     assert out.startswith("ERROR: refused"), out
     assert p.read_text(encoding="utf-8") == "x = 1\n"
 
 
-def test_small_file_rename_is_allowed(jarvis, tmp_path):
+def test_small_file_rename_is_allowed(nala, tmp_path):
     p = tmp_path / "tiny.py"
     p.write_text("price = 1\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.replace_all(str(p), "price", "cost")
+    out = nala.replace_all(str(p), "price", "cost")
 
     assert out.startswith("OK"), out
     assert p.read_text(encoding="utf-8") == "cost = 1\n"
@@ -195,12 +195,12 @@ def test_small_file_rename_is_allowed(jarvis, tmp_path):
 # REL-04: truncated file reads are explicitly marked.
 # --------------------------------------------------------------------------- #
 
-def test_read_file_marks_truncation(jarvis, tmp_path):
+def test_read_file_marks_truncation(nala, tmp_path):
     p = tmp_path / "long.py"
     p.write_text("\n".join(f"line {i}" for i in range(200)) + "\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.read_file(str(p))
+    out = nala.read_file(str(p))
 
     assert "[more:" in out
     assert "lines 1-" in out
@@ -210,7 +210,7 @@ def test_read_file_marks_truncation(jarvis, tmp_path):
 # REL-05: ambiguous bare symbol names are rejected with candidates.
 # --------------------------------------------------------------------------- #
 
-def test_edit_symbol_rejects_ambiguous_bare_symbol(jarvis, tmp_path):
+def test_edit_symbol_rejects_ambiguous_bare_symbol(nala, tmp_path):
     p = tmp_path / "amb.py"
     p.write_text(
         "class A:\n"
@@ -222,9 +222,9 @@ def test_edit_symbol_rejects_ambiguous_bare_symbol(jarvis, tmp_path):
         "        return 2\n",
         encoding="utf-8",
     )
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.edit_symbol(str(p), "process", "return 99\n")
+    out = nala.edit_symbol(str(p), "process", "return 99\n")
 
     assert out.startswith("ERROR"), out
     assert "ambiguous" in out.lower()
@@ -233,7 +233,7 @@ def test_edit_symbol_rejects_ambiguous_bare_symbol(jarvis, tmp_path):
     assert p.read_text(encoding="utf-8").count("return 1") == 1
 
 
-def test_edit_symbol_accepts_dotted_name(jarvis, tmp_path):
+def test_edit_symbol_accepts_dotted_name(nala, tmp_path):
     p = tmp_path / "amb.py"
     p.write_text(
         "class A:\n"
@@ -245,9 +245,9 @@ def test_edit_symbol_accepts_dotted_name(jarvis, tmp_path):
         "        return 2\n",
         encoding="utf-8",
     )
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.edit_symbol(str(p), "A.process", "return 7\n")
+    out = nala.edit_symbol(str(p), "A.process", "return 7\n")
 
     assert out.startswith("OK"), out
     assert "return 7" in p.read_text(encoding="utf-8")
@@ -257,11 +257,11 @@ def test_edit_symbol_accepts_dotted_name(jarvis, tmp_path):
 # SEC-04 / REL-09: memory writes are gated by taint/review.
 # --------------------------------------------------------------------------- #
 
-def test_note_memory_is_denied_when_tainted(jarvis, monkeypatch, tmp_path):
-    jarvis.state.update(tainted=True, untrusted=[], turn=1, last_user="please remember this")
+def test_note_memory_is_denied_when_tainted(nala, monkeypatch, tmp_path):
+    nala.state.update(tainted=True, untrusted=[], turn=1, last_user="please remember this")
     monkeypatch.setattr("builtins.input", lambda _p: "no")
 
-    out = jarvis.note("remember the secret key", kind="memory")
+    out = nala.note("remember the secret key", kind="memory")
 
     assert out.startswith("ERROR: denied"), out
 
@@ -270,34 +270,34 @@ def test_note_memory_is_denied_when_tainted(jarvis, monkeypatch, tmp_path):
 # DSL-04: _FILE_META is cleared when switching projects.
 # --------------------------------------------------------------------------- #
 
-def test_file_meta_cleared_on_project_switch(jarvis, monkeypatch, tmp_path):
+def test_file_meta_cleared_on_project_switch(nala, monkeypatch, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     f = other / "style.txt"
     f.write_bytes(b"line\r\n")
 
-    jarvis.read_text(str(f))
-    assert str(f.resolve()) in jarvis._FILE_META
+    nala.read_text(str(f))
+    assert str(f.resolve()) in nala._FILE_META
 
-    jarvis.set_root(str(tmp_path), init=False)
+    nala.set_root(str(tmp_path), init=False)
 
-    assert str(f.resolve()) not in jarvis._FILE_META
+    assert str(f.resolve()) not in nala._FILE_META
 
 
 # --------------------------------------------------------------------------- #
 # EFF-01: volatile-state cache invalidates when project files change.
 # --------------------------------------------------------------------------- #
 
-def test_volatile_state_cache_invalidates_on_brief_change(jarvis, monkeypatch, tmp_path):
-    jarvis._VOLATILE_CACHE.update(key=None, t=0.0, text="")
-    jarvis.jdir()  # ensure .jarvis/ exists
-    first = jarvis.volatile_state()
-    jarvis.volatile_state()  # cached
+def test_volatile_state_cache_invalidates_on_brief_change(nala, monkeypatch, tmp_path):
+    nala._VOLATILE_CACHE.update(key=None, t=0.0, text="")
+    nala.jdir()  # ensure .jarvis/ exists
+    first = nala.volatile_state()
+    nala.volatile_state()  # cached
 
-    jpath = jarvis.jpath("brief.md")
+    jpath = nala.jpath("brief.md")
     jpath.write_text("updated brief content\n", encoding="utf-8")
 
-    second = jarvis.volatile_state(force=False)
+    second = nala.volatile_state(force=False)
     assert second != first
     assert "updated brief content" in second
 
@@ -306,19 +306,19 @@ def test_volatile_state_cache_invalidates_on_brief_change(jarvis, monkeypatch, t
 # PROB-02: repo index sha detects same-size / same-mtime rewrites.
 # --------------------------------------------------------------------------- #
 
-def test_repo_index_refreshes_on_same_size_rewrite(jarvis, tmp_path):
+def test_repo_index_refreshes_on_same_size_rewrite(nala, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()
     f = proj / "mod.py"
     f.write_text("def foo():\n    return 1\n", encoding="utf-8")
-    jarvis.state["root"] = proj
+    nala.state["root"] = proj
 
-    index1 = jarvis.repo_index(proj)
+    index1 = nala.repo_index(proj)
     entry1 = index1["files"]["mod.py"]
 
     # Rewrite with same size (15 bytes) but different content.
     f.write_text("def bar():\n    return 2\n", encoding="utf-8")
-    index2 = jarvis.repo_index(proj)
+    index2 = nala.repo_index(proj)
     entry2 = index2["files"]["mod.py"]
 
     assert entry2["sha"] != entry1["sha"]
@@ -330,7 +330,7 @@ def test_repo_index_refreshes_on_same_size_rewrite(jarvis, tmp_path):
 # PROB-01: symlink containment for writes.
 # --------------------------------------------------------------------------- #
 
-def test_symlink_outside_project_is_denied_for_write(jarvis, tmp_path, monkeypatch):
+def test_symlink_outside_project_is_denied_for_write(nala, tmp_path, monkeypatch):
     if os.name == "nt":
         # Junctions require elevation on Windows; skip if unavailable.
         import ctypes
@@ -351,10 +351,10 @@ def test_symlink_outside_project_is_denied_for_write(jarvis, tmp_path, monkeypat
         link = tmp_path / "link.txt"
         os.symlink(str(real), str(link))
 
-    monkeypatch.setitem(jarvis.state, "confirm", False)
-    jarvis.state["root"] = tmp_path
+    monkeypatch.setitem(nala.state, "confirm", False)
+    nala.state["root"] = tmp_path
 
-    out = jarvis.call_tool("write_file", {"path": str(link), "content": "evil"})
+    out = nala.call_tool("write_file", {"path": str(link), "content": "evil"})
 
     assert out.startswith("ERROR: denied"), out
     assert real.read_text(encoding="utf-8") == "real\n"
@@ -364,26 +364,26 @@ def test_symlink_outside_project_is_denied_for_write(jarvis, tmp_path, monkeypat
 # write_file append validation.
 # --------------------------------------------------------------------------- #
 
-def test_append_broken_python_is_rejected(jarvis, tmp_path, monkeypatch):
+def test_append_broken_python_is_rejected(nala, tmp_path, monkeypatch):
     p = tmp_path / "mod.py"
     p.write_text("def foo():\n    return 1\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    nala.state["root"] = tmp_path
+    monkeypatch.setitem(nala.state, "confirm", False)
 
     # Appending invalid Python must be rejected before it reaches the disk.
-    out = jarvis.write_file(str(p), "def broken(:\n    pass\n", append="true")
+    out = nala.write_file(str(p), "def broken(:\n    pass\n", append="true")
 
     assert out.startswith("ERROR: edit rejected"), out
     assert p.read_text(encoding="utf-8") == "def foo():\n    return 1\n"
 
 
-def test_append_valid_python_is_allowed(jarvis, tmp_path, monkeypatch):
+def test_append_valid_python_is_allowed(nala, tmp_path, monkeypatch):
     p = tmp_path / "mod.py"
     p.write_text("def foo():\n    return 1\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    monkeypatch.setitem(jarvis.state, "confirm", False)
+    nala.state["root"] = tmp_path
+    monkeypatch.setitem(nala.state, "confirm", False)
 
-    out = jarvis.write_file(str(p), "\ndef bar():\n    return 2\n", append="true")
+    out = nala.write_file(str(p), "\ndef bar():\n    return 2\n", append="true")
 
     assert out.startswith("OK"), out
     assert "def bar():\n    return 2" in p.read_text(encoding="utf-8")
@@ -393,36 +393,36 @@ def test_append_valid_python_is_allowed(jarvis, tmp_path, monkeypatch):
 # REL-01: replace_all rollback honesty (fault injection).
 # --------------------------------------------------------------------------- #
 
-def test_replace_all_rollback_one_failure_restores_others(jarvis, monkeypatch, tmp_path):
+def test_replace_all_rollback_one_failure_restores_others(nala, monkeypatch, tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     a = pkg / "a.py"
     b = pkg / "b.py"
     a.write_text("price = 1\n", encoding="utf-8")
     b.write_text("price = 2\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
     # a.py's backup points to a non-existent file -> its rollback will fail.
-    real_backup = jarvis._backup_file
+    real_backup = nala._backup_file
     fake_a_path = pkg / "nonexistent_backup_a.py"
     def fake_backup(p):
         if Path(p).name == "a.py":
             return fake_a_path
         return real_backup(p)
-    monkeypatch.setattr(jarvis, "_backup_file", fake_backup)
+    monkeypatch.setattr(nala, "_backup_file", fake_backup)
 
     # write_text_preserve fails for b.py (second file alphabetically),
     # triggering rollback after a.py was already written.
-    real_wtp = jarvis.write_text_preserve
+    real_wtp = nala.write_text_preserve
     call_count = {"n": 0}
     def failing_wtp(path, text, expect_sha=None):
         call_count["n"] += 1
         if call_count["n"] == 2:  # b.py
             return False
         return real_wtp(path, text, expect_sha)
-    monkeypatch.setattr(jarvis, "write_text_preserve", failing_wtp)
+    monkeypatch.setattr(nala, "write_text_preserve", failing_wtp)
 
-    out = jarvis.replace_all("pkg/*.py", "price", "cost")
+    out = nala.replace_all("pkg/*.py", "price", "cost")
 
     assert out.startswith("ERROR: replace_all partial rollback"), out
     assert "a.py" in out
@@ -432,11 +432,11 @@ def test_replace_all_rollback_one_failure_restores_others(jarvis, monkeypatch, t
     # b.py write failed, so it was never modified.
     assert b.read_text(encoding="utf-8") == "price = 2\n"
     # Undo entry preserved (rollback incomplete) so /undo can retry.
-    assert len(jarvis.state["undo"]) == 1
-    assert "pkg/a.py" in jarvis.state["edited"]
+    assert len(nala.state["undo"]) == 1
+    assert "pkg/a.py" in nala.state["edited"]
 
 
-def test_replace_all_rollback_multiple_failures(jarvis, monkeypatch, tmp_path):
+def test_replace_all_rollback_multiple_failures(nala, monkeypatch, tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     a = pkg / "a.py"
@@ -445,28 +445,28 @@ def test_replace_all_rollback_multiple_failures(jarvis, monkeypatch, tmp_path):
     a.write_text("price = 1\n", encoding="utf-8")
     b.write_text("price = 2\n", encoding="utf-8")
     c.write_text("price = 3\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
     # a.py and b.py backups point to non-existent files -> both rollbacks fail.
-    real_backup = jarvis._backup_file
+    real_backup = nala._backup_file
     def fake_backup(p):
         if Path(p).name in ("a.py", "b.py"):
             return pkg / f"nonexistent_backup_{Path(p).name}.py"
         return real_backup(p)
-    monkeypatch.setattr(jarvis, "_backup_file", fake_backup)
+    monkeypatch.setattr(nala, "_backup_file", fake_backup)
 
     # write_text_preserve fails for c.py (third file), triggering rollback
     # after a.py and b.py were already written.
-    real_wtp = jarvis.write_text_preserve
+    real_wtp = nala.write_text_preserve
     call_count = {"n": 0}
     def failing_wtp(path, text, expect_sha=None):
         call_count["n"] += 1
         if call_count["n"] == 3:  # c.py
             return False
         return real_wtp(path, text, expect_sha)
-    monkeypatch.setattr(jarvis, "write_text_preserve", failing_wtp)
+    monkeypatch.setattr(nala, "write_text_preserve", failing_wtp)
 
-    out = jarvis.replace_all("pkg/*.py", "price", "cost")
+    out = nala.replace_all("pkg/*.py", "price", "cost")
 
     assert out.startswith("ERROR: replace_all partial rollback"), out
     assert "a.py" in out and "b.py" in out
@@ -476,67 +476,67 @@ def test_replace_all_rollback_multiple_failures(jarvis, monkeypatch, tmp_path):
     assert b.read_text(encoding="utf-8") == "cost = 2\n"
     # c.py write failed, never modified.
     assert c.read_text(encoding="utf-8") == "price = 3\n"
-    assert len(jarvis.state["undo"]) == 1
-    assert "pkg/a.py" in jarvis.state["edited"]
-    assert "pkg/b.py" in jarvis.state["edited"]
+    assert len(nala.state["undo"]) == 1
+    assert "pkg/a.py" in nala.state["edited"]
+    assert "pkg/b.py" in nala.state["edited"]
 
 
-def test_replace_all_rollback_full_success_pops_undo(jarvis, monkeypatch, tmp_path):
+def test_replace_all_rollback_full_success_pops_undo(nala, monkeypatch, tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     a = pkg / "a.py"
     b = pkg / "b.py"
     a.write_text("price = 1\n", encoding="utf-8")
     b.write_text("price = 2\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
     # write_text_preserve fails for b.py (second file), triggering rollback.
     # a.py has a real backup, so its rollback succeeds.
-    real_wtp = jarvis.write_text_preserve
+    real_wtp = nala.write_text_preserve
     call_count = {"n": 0}
     def failing_wtp(path, text, expect_sha=None):
         call_count["n"] += 1
         if call_count["n"] == 2:  # b.py
             return False
         return real_wtp(path, text, expect_sha)
-    monkeypatch.setattr(jarvis, "write_text_preserve", failing_wtp)
+    monkeypatch.setattr(nala, "write_text_preserve", failing_wtp)
 
-    out = jarvis.replace_all("pkg/*.py", "price", "cost")
+    out = nala.replace_all("pkg/*.py", "price", "cost")
 
     assert out.startswith("ERROR: replace_all rolled back; nothing was kept"), out
     assert a.read_text(encoding="utf-8") == "price = 1\n"
     assert b.read_text(encoding="utf-8") == "price = 2\n"
-    assert jarvis.state["undo"] == []
-    assert jarvis.state["edited"] == []
+    assert nala.state["undo"] == []
+    assert nala.state["edited"] == []
 
 
-def test_replace_all_partial_rollback_undo_recovery(jarvis, monkeypatch, tmp_path):
+def test_replace_all_partial_rollback_undo_recovery(nala, monkeypatch, tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     a = pkg / "a.py"
     b = pkg / "b.py"
     a.write_text("price = 1\n", encoding="utf-8")
     b.write_text("price = 2\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
     # a.py's backup points to a non-existent file -> its rollback will fail.
-    real_backup = jarvis._backup_file
+    real_backup = nala._backup_file
     fake_a_path = pkg / "nonexistent_backup_a.py"
     def fake_backup(p):
         if Path(p).name == "a.py":
             return fake_a_path
         return real_backup(p)
-    monkeypatch.setattr(jarvis, "_backup_file", fake_backup)
+    monkeypatch.setattr(nala, "_backup_file", fake_backup)
 
     # write_text_preserve raises for b.py, triggering rollback after a.py was written.
-    real_wtp = jarvis.write_text_preserve
+    real_wtp = nala.write_text_preserve
     def failing_wtp(path, text, expect_sha=None):
         if Path(path).name == "b.py":
             raise OSError("simulated disk full on b.py")
         return real_wtp(path, text, expect_sha)
-    monkeypatch.setattr(jarvis, "write_text_preserve", failing_wtp)
+    monkeypatch.setattr(nala, "write_text_preserve", failing_wtp)
 
-    out = jarvis.replace_all("pkg/*.py", "price", "cost")
+    out = nala.replace_all("pkg/*.py", "price", "cost")
     assert out.startswith("ERROR: replace_all partial rollback"), out
     assert "a.py" in out
     assert "nothing was kept" not in out
@@ -545,36 +545,36 @@ def test_replace_all_partial_rollback_undo_recovery(jarvis, monkeypatch, tmp_pat
     # b.py write failed, never modified.
     assert b.read_text(encoding="utf-8") == "price = 2\n"
     # Undo entry preserved (rollback incomplete).
-    assert len(jarvis.state["undo"]) == 1
-    assert "pkg/a.py" in jarvis.state["edited"]
+    assert len(nala.state["undo"]) == 1
+    assert "pkg/a.py" in nala.state["edited"]
 
     # Create the missing backup with ORIGINAL content, then retry via /undo.
     fake_a_path.write_text("price = 1\n", encoding="utf-8")
-    jarvis.undo()
+    nala.undo()
 
     # /undo retries restoration: a.py restored from backup. b.py is also in the
     # undo entry but its real backup has the same content (never modified),
     # so it's idempotent.
     assert a.read_text(encoding="utf-8") == "price = 1\n"
     assert b.read_text(encoding="utf-8") == "price = 2\n"
-    assert jarvis.state["undo"] == []
+    assert nala.state["undo"] == []
 
 
 # --------------------------------------------------------------------------- #
 # REL-02: interrupted-turn recovery.
 # --------------------------------------------------------------------------- #
 
-def test_interrupted_turn_reports_modified_files(jarvis, monkeypatch, tmp_path, capsys):
+def test_interrupted_turn_reports_modified_files(nala, monkeypatch, tmp_path, capsys):
     p = tmp_path / "mod.py"
     p.write_text("def foo():\n    return 1\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    monkeypatch.setitem(jarvis.state, "confirm", False)
-    monkeypatch.setitem(jarvis.state, "auto_approve", True)
-    monkeypatch.setitem(jarvis.state, "headless", True)
-    monkeypatch.setitem(jarvis.state, "test_on", False)
+    nala.state["root"] = tmp_path
+    monkeypatch.setitem(nala.state, "confirm", False)
+    monkeypatch.setitem(nala.state, "auto_approve", True)
+    monkeypatch.setitem(nala.state, "headless", True)
+    monkeypatch.setitem(nala.state, "test_on", False)
 
     # Perform a successful edit through call_tool (simulating work done in this turn).
-    result = jarvis.call_tool("edit_file", {"path": str(p), "old": "return 1", "new": "return 2"})
+    result = nala.call_tool("edit_file", {"path": str(p), "old": "return 1", "new": "return 2"})
     assert result.startswith("OK"), result
     assert p.read_text(encoding="utf-8") == "def foo():\n    return 2\n"
 
@@ -607,10 +607,10 @@ def test_interrupted_turn_reports_modified_files(jarvis, monkeypatch, tmp_path, 
                 })]))]
             raise Exception("Ollama connection lost mid-turn")
 
-    monkeypatch.setattr(jarvis, "client", _FakeClient())
+    monkeypatch.setattr(nala, "client", _FakeClient())
 
     messages = []
-    jarvis.run_turn("change the return value", messages)
+    nala.run_turn("change the return value", messages)
 
     # The exception handler prints the modified file to stdout.
     captured = capsys.readouterr()
@@ -619,7 +619,7 @@ def test_interrupted_turn_reports_modified_files(jarvis, monkeypatch, tmp_path, 
     assert p.read_text(encoding="utf-8") == "def foo():\n    return 3\n"
 
     # /undo should restore the interrupted turn's edit (back to pre-crash state).
-    jarvis.undo()
+    nala.undo()
     assert p.read_text(encoding="utf-8") == "def foo():\n    return 2\n"
 
 
@@ -627,24 +627,24 @@ def test_interrupted_turn_reports_modified_files(jarvis, monkeypatch, tmp_path, 
 # REL-06: Request-aware verification.
 # --------------------------------------------------------------------------- #
 
-def test_task_criteria_captured_on_edit_turn(jarvis, monkeypatch, tmp_path):
-    jarvis.state["root"] = tmp_path
-    monkeypatch.setitem(jarvis.state, "confirm", True)
+def test_task_criteria_captured_on_edit_turn(nala, monkeypatch, tmp_path):
+    nala.state["root"] = tmp_path
+    monkeypatch.setitem(nala.state, "confirm", True)
 
     # Simulate the start of an edit turn (as run_turn does)
-    jarvis.state["task_criteria"] = ""
-    jarvis.state["task_verified"] = False
+    nala.state["task_criteria"] = ""
+    nala.state["task_verified"] = False
 
     user_text = "Fix the bug in pricing.py where apply_discount returns wrong value"
-    if jarvis.EDIT_RX.search(user_text) and not jarvis.state.get("read_only"):
-        jarvis.state["task_criteria"] = user_text[:500]
-        jarvis.state["task_verified"] = False
+    if nala.EDIT_RX.search(user_text) and not nala.state.get("read_only"):
+        nala.state["task_criteria"] = user_text[:500]
+        nala.state["task_verified"] = False
 
-    assert jarvis.state["task_criteria"] == user_text[:500]
-    assert jarvis.state["task_verified"] is False
+    assert nala.state["task_criteria"] == user_text[:500]
+    assert nala.state["task_verified"] is False
 
 
-def test_auto_commit_skips_when_task_not_verified(jarvis, tmp_path, monkeypatch):
+def test_auto_commit_skips_when_task_not_verified(nala, tmp_path, monkeypatch):
     # Set up a git repo with an edited file
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
@@ -660,25 +660,25 @@ def test_auto_commit_skips_when_task_not_verified(jarvis, tmp_path, monkeypatch)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
-    jarvis.state["auto_commit"] = True
-    jarvis.state["confirm"] = True
-    jarvis.state["edited"] = ["a.txt"]
-    jarvis.state["task_verified"] = False
-    jarvis.state["task"] = "test task"
-    jarvis.state["task_criteria"] = "fix the bug"
-    jarvis.state["dirty_before"] = set()
+    nala.state["root"] = tmp_path
+    nala.state["auto_commit"] = True
+    nala.state["confirm"] = True
+    nala.state["edited"] = ["a.txt"]
+    nala.state["task_verified"] = False
+    nala.state["task"] = "test task"
+    nala.state["task_criteria"] = "fix the bug"
+    nala.state["dirty_before"] = set()
 
     # f is already committed, so modify it to create a diff
     f.write_text("modified\n", encoding="utf-8")
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
     assert out.startswith("skipped auto-commit"), out
     assert "not verified" in out
 
 
-def test_auto_commit_proceeds_when_task_verified(jarvis, tmp_path, monkeypatch):
+def test_auto_commit_proceeds_when_task_verified(nala, tmp_path, monkeypatch):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
                    capture_output=True)
@@ -693,26 +693,26 @@ def test_auto_commit_proceeds_when_task_verified(jarvis, tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
-    jarvis.state["auto_commit"] = True
-    jarvis.state["confirm"] = True
-    jarvis.state["edited"] = ["a.txt"]
-    jarvis.state["task_verified"] = True
-    jarvis.state["verification"] = {"status": "PASS", "detail": "tests passed",
+    nala.state["root"] = tmp_path
+    nala.state["auto_commit"] = True
+    nala.state["confirm"] = True
+    nala.state["edited"] = ["a.txt"]
+    nala.state["task_verified"] = True
+    nala.state["verification"] = {"status": "PASS", "detail": "tests passed",
                                     "tests_changed": False}
-    jarvis.state["task"] = "test task"
-    jarvis.state["task_criteria"] = "fix the bug"
-    jarvis.state["dirty_before"] = set()
+    nala.state["task"] = "test task"
+    nala.state["task_criteria"] = "fix the bug"
+    nala.state["dirty_before"] = set()
 
     f.write_text("modified\n", encoding="utf-8")
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
-    assert out.startswith("jarvis:"), out
+    assert out.startswith("nala:"), out
     assert f.read_text(encoding="utf-8") == "modified\n"
 
 
-def test_auto_commit_requires_evidence_even_when_confirm_off(jarvis, tmp_path, monkeypatch):
+def test_auto_commit_requires_evidence_even_when_confirm_off(nala, tmp_path, monkeypatch):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
                    capture_output=True)
@@ -727,26 +727,26 @@ def test_auto_commit_requires_evidence_even_when_confirm_off(jarvis, tmp_path, m
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
-    jarvis.state["auto_commit"] = True
-    jarvis.state["confirm"] = False  # global --yes/confirm off is not evidence
-    jarvis.state["edited"] = ["a.txt"]
-    jarvis.state["task_verified"] = True
-    jarvis.state["verification"] = {"status": "NOT_RUN", "detail": "",
+    nala.state["root"] = tmp_path
+    nala.state["auto_commit"] = True
+    nala.state["confirm"] = False  # global --yes/confirm off is not evidence
+    nala.state["edited"] = ["a.txt"]
+    nala.state["task_verified"] = True
+    nala.state["verification"] = {"status": "NOT_RUN", "detail": "",
                                     "tests_changed": False}
-    jarvis.state["task"] = "test task"
-    jarvis.state["task_criteria"] = "fix the bug"
-    jarvis.state["dirty_before"] = set()
+    nala.state["task"] = "test task"
+    nala.state["task_criteria"] = "fix the bug"
+    nala.state["dirty_before"] = set()
 
     f.write_text("modified\n", encoding="utf-8")
 
-    out = jarvis.auto_commit()
+    out = nala.auto_commit()
 
     assert out.startswith("skipped auto-commit"), out
     assert "verification evidence" in out
 
 
-def test_git_diff_for_paths_returns_diff(jarvis, tmp_path, monkeypatch):
+def test_git_diff_for_paths_returns_diff(nala, tmp_path, monkeypatch):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
                    capture_output=True)
@@ -761,15 +761,15 @@ def test_git_diff_for_paths_returns_diff(jarvis, tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
     f.write_text("modified\n", encoding="utf-8")
 
-    diff = jarvis.git_diff_for_paths(["a.txt"])
+    diff = nala.git_diff_for_paths(["a.txt"])
     assert "original" in diff
     assert "modified" in diff
 
 
-def test_verify_command_sets_task_verified(jarvis, monkeypatch, tmp_path):
+def test_verify_command_sets_task_verified(nala, monkeypatch, tmp_path):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
                    capture_output=True)
@@ -784,33 +784,33 @@ def test_verify_command_sets_task_verified(jarvis, monkeypatch, tmp_path):
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
-    jarvis.state["confirm"] = True
-    jarvis.state["headless"] = False
-    jarvis.state["edited"] = ["a.txt"]
-    jarvis.state["task_verified"] = False
-    jarvis.state["task"] = "test task"
-    jarvis.state["task_criteria"] = "fix the bug"
+    nala.state["root"] = tmp_path
+    nala.state["confirm"] = True
+    nala.state["headless"] = False
+    nala.state["edited"] = ["a.txt"]
+    nala.state["task_verified"] = False
+    nala.state["task"] = "test task"
+    nala.state["task_criteria"] = "fix the bug"
 
     f.write_text("modified\n", encoding="utf-8")
 
     monkeypatch.setattr("builtins.input", lambda _p: "yes")
-    jarvis.handle_slash("/verify")
+    nala.handle_slash("/verify")
 
-    assert jarvis.state["task_verified"] is True
+    assert nala.state["task_verified"] is True
 
 
-def test_verify_command_no_edits(jarvis, tmp_path, monkeypatch):
-    jarvis.state["root"] = tmp_path
-    jarvis.state["edited"] = []
-    jarvis.state["task_verified"] = False
+def test_verify_command_no_edits(nala, tmp_path, monkeypatch):
+    nala.state["root"] = tmp_path
+    nala.state["edited"] = []
+    nala.state["task_verified"] = False
 
     # Should not crash with no edits
-    jarvis.handle_slash("/verify")
-    assert jarvis.state["task_verified"] is False
+    nala.handle_slash("/verify")
+    assert nala.state["task_verified"] is False
 
 
-def test_verify_command_denied(jarvis, monkeypatch, tmp_path):
+def test_verify_command_denied(nala, monkeypatch, tmp_path):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True,
                    capture_output=True)
@@ -825,31 +825,31 @@ def test_verify_command_denied(jarvis, monkeypatch, tmp_path):
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path),
                    check=True, capture_output=True)
 
-    jarvis.state["root"] = tmp_path
-    jarvis.state["confirm"] = True
-    jarvis.state["headless"] = False
-    jarvis.state["edited"] = ["a.txt"]
-    jarvis.state["task_verified"] = False
-    jarvis.state["task"] = "test task"
-    jarvis.state["task_criteria"] = "fix the bug"
+    nala.state["root"] = tmp_path
+    nala.state["confirm"] = True
+    nala.state["headless"] = False
+    nala.state["edited"] = ["a.txt"]
+    nala.state["task_verified"] = False
+    nala.state["task"] = "test task"
+    nala.state["task_criteria"] = "fix the bug"
 
     f.write_text("modified\n", encoding="utf-8")
 
     monkeypatch.setattr("builtins.input", lambda _p: "no")
-    jarvis.handle_slash("/verify")
+    nala.handle_slash("/verify")
 
-    assert jarvis.state["task_verified"] is False
+    assert nala.state["task_verified"] is False
 
 
 # --------------------------------------------------------------------------- #
 # Phase 4: Rollback verification - undo verifies restoration actually succeeded.
 # --------------------------------------------------------------------------- #
 
-def test_undo_verifies_restoration_matches_backup(jarvis, tmp_path, monkeypatch, capsys):
+def test_undo_verifies_restoration_matches_backup(nala, tmp_path, monkeypatch, capsys):
     f = tmp_path / "a.txt"
     f.write_text("original\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    jarvis.state["edited"] = ["a.txt"]
+    nala.state["root"] = tmp_path
+    nala.state["edited"] = ["a.txt"]
 
     # Modify the file
     f.write_text("modified\n", encoding="utf-8")
@@ -859,21 +859,21 @@ def test_undo_verifies_restoration_matches_backup(jarvis, tmp_path, monkeypatch,
     bk.write_text("original\n", encoding="utf-8")
 
     # Record undo entry
-    jarvis.state["undo"] = [(f, bk)]
+    nala.state["undo"] = [(f, bk)]
 
-    jarvis.undo()
+    nala.undo()
 
     captured = capsys.readouterr()
     assert "Restored" in captured.out
     assert f.read_text(encoding="utf-8") == "original\n"
-    assert jarvis.state["edited"] == []
+    assert nala.state["edited"] == []
 
 
-def test_undo_detects_restoration_mismatch(jarvis, tmp_path, monkeypatch, capsys):
+def test_undo_detects_restoration_mismatch(nala, tmp_path, monkeypatch, capsys):
     f = tmp_path / "a.txt"
     f.write_text("original\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    jarvis.state["edited"] = ["a.txt"]
+    nala.state["root"] = tmp_path
+    nala.state["edited"] = ["a.txt"]
 
     # Modify the file
     f.write_text("modified\n", encoding="utf-8")
@@ -884,9 +884,9 @@ def test_undo_detects_restoration_mismatch(jarvis, tmp_path, monkeypatch, capsys
     bk.write_text("corrupted\n", encoding="utf-8")
 
     # Record undo entry
-    jarvis.state["undo"] = [(f, bk)]
+    nala.state["undo"] = [(f, bk)]
 
-    jarvis.undo()
+    nala.undo()
 
     captured = capsys.readouterr()
     # The undo writes the backup content (corrupted), then verification detects mismatch
@@ -895,55 +895,55 @@ def test_undo_detects_restoration_mismatch(jarvis, tmp_path, monkeypatch, capsys
     assert f.read_text(encoding="utf-8") == "corrupted\n"
 
 
-def test_undo_removes_created_file_and_verifies(jarvis, tmp_path, monkeypatch, capsys):
+def test_undo_removes_created_file_and_verifies(nala, tmp_path, monkeypatch, capsys):
     f = tmp_path / "new.txt"
     f.write_text("created by agent\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
-    jarvis.state["edited"] = ["new.txt"]
+    nala.state["root"] = tmp_path
+    nala.state["edited"] = ["new.txt"]
 
     # Record undo entry with no backup (file was created by agent)
-    jarvis.state["undo"] = [(f, None)]
+    nala.state["undo"] = [(f, None)]
 
-    jarvis.undo()
+    nala.undo()
 
     captured = capsys.readouterr()
     assert "Removed" in captured.out
     assert not f.exists()
-    assert jarvis.state["edited"] == []
+    assert nala.state["edited"] == []
 
 
 # --------------------------------------------------------------------------- #
 # Phase 3: Context management - explicit truncation warnings.
 # --------------------------------------------------------------------------- #
 
-def test_iter_files_warns_when_limit_reached(jarvis, monkeypatch, tmp_path):
+def test_iter_files_warns_when_limit_reached(nala, monkeypatch, tmp_path):
     # Create more than 3000 code files
     for i in range(3500):
         (tmp_path / f"mod_{i:04d}.py").write_text(f"x = {i}\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    files = list(jarvis.iter_files(tmp_path, limit=3000))
+    files = list(nala.iter_files(tmp_path, limit=3000))
     assert len(files) == 3000
-    assert jarvis._ITER_FILES_TRUNCATED is True
+    assert nala._ITER_FILES_TRUNCATED is True
 
 
-def test_iter_files_no_warning_when_under_limit(jarvis, tmp_path):
+def test_iter_files_no_warning_when_under_limit(nala, tmp_path):
     for i in range(10):
         (tmp_path / f"mod_{i:04d}.py").write_text(f"x = {i}\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    files = list(jarvis.iter_files(tmp_path, limit=3000))
+    files = list(nala.iter_files(tmp_path, limit=3000))
     assert len(files) == 10
-    assert jarvis._ITER_FILES_TRUNCATED is False
+    assert nala._ITER_FILES_TRUNCATED is False
 
 
-def test_project_map_shows_truncation_warning(jarvis, monkeypatch, tmp_path):
+def test_project_map_shows_truncation_warning(nala, monkeypatch, tmp_path):
     # Create more than 3000 code files
     for i in range(3500):
         (tmp_path / f"mod_{i:04d}.py").write_text(f"def fn_{i}():\n    return {i}\n", encoding="utf-8")
-    jarvis.state["root"] = tmp_path
+    nala.state["root"] = tmp_path
 
-    out = jarvis.project_map(str(tmp_path), budget=5000)
+    out = nala.project_map(str(tmp_path), budget=5000)
     assert "exceeds 3000-file traversal limit" in out
 
 
@@ -951,54 +951,54 @@ def test_project_map_shows_truncation_warning(jarvis, monkeypatch, tmp_path):
 # Phase 5: Multi-session task persistence.
 # --------------------------------------------------------------------------- #
 
-def test_save_and_load_turn_state(jarvis, tmp_path, monkeypatch):
-    jarvis.state["root"] = tmp_path
-    jarvis.state["task"] = "fix the pricing bug"
-    jarvis.state["task_criteria"] = "apply_discount(100) == 90.0"
-    jarvis.state["task_verified"] = False
-    jarvis.state["edited"] = ["pricing.py", "tests/test_pricing.py"]
-    jarvis.state["log"] = ["edit_file pricing.py -> ok"]
+def test_save_and_load_turn_state(nala, tmp_path, monkeypatch):
+    nala.state["root"] = tmp_path
+    nala.state["task"] = "fix the pricing bug"
+    nala.state["task_criteria"] = "apply_discount(100) == 90.0"
+    nala.state["task_verified"] = False
+    nala.state["edited"] = ["pricing.py", "tests/test_pricing.py"]
+    nala.state["log"] = ["edit_file pricing.py -> ok"]
 
-    jarvis.save_turn_state()
+    nala.save_turn_state()
 
     # Verify file was written
     state_file = tmp_path / ".jarvis" / "turn_state.json"
     assert state_file.exists()
 
     # Load it back
-    loaded = jarvis.load_turn_state(str(tmp_path))
+    loaded = nala.load_turn_state(str(tmp_path))
     assert loaded is True
-    assert jarvis.state["task"] == "fix the pricing bug"
-    assert jarvis.state["task_criteria"] == "apply_discount(100) == 90.0"
-    assert jarvis.state["edited"] == ["pricing.py", "tests/test_pricing.py"]
+    assert nala.state["task"] == "fix the pricing bug"
+    assert nala.state["task_criteria"] == "apply_discount(100) == 90.0"
+    assert nala.state["edited"] == ["pricing.py", "tests/test_pricing.py"]
 
 
-def test_load_turn_state_no_file(jarvis, tmp_path):
-    jarvis.state["root"] = tmp_path
-    result = jarvis.load_turn_state(str(tmp_path))
+def test_load_turn_state_no_file(nala, tmp_path):
+    nala.state["root"] = tmp_path
+    result = nala.load_turn_state(str(tmp_path))
     assert result is False
 
 
-def test_set_root_loads_turn_state(jarvis, monkeypatch, tmp_path):
+def test_set_root_loads_turn_state(nala, monkeypatch, tmp_path):
     # Save state first
-    jarvis.state["root"] = tmp_path
-    jarvis.state["task"] = "persisted task"
-    jarvis.state["task_criteria"] = "persisted criteria"
-    jarvis.state["task_verified"] = True
-    jarvis.state["edited"] = ["a.py"]
-    jarvis.save_turn_state()
+    nala.state["root"] = tmp_path
+    nala.state["task"] = "persisted task"
+    nala.state["task_criteria"] = "persisted criteria"
+    nala.state["task_verified"] = True
+    nala.state["edited"] = ["a.py"]
+    nala.save_turn_state()
 
     # Switch to a different project and back
     other = tmp_path / "other"
     other.mkdir()
-    jarvis.set_root(str(other), init=False)
+    nala.set_root(str(other), init=False)
 
     # Switch back
-    jarvis.set_root(str(tmp_path), init=False)
+    nala.set_root(str(tmp_path), init=False)
 
-    assert jarvis.state["task"] == "persisted task"
-    assert jarvis.state["task_criteria"] == "persisted criteria"
+    assert nala.state["task"] == "persisted task"
+    assert nala.state["task_criteria"] == "persisted criteria"
     # Persisted verification is never trusted across a reload/switch; the diff
     # must be reviewed again with /verify (F2).
-    assert jarvis.state["task_verified"] is False
-    assert jarvis.state["edited"] == ["a.py"]
+    assert nala.state["task_verified"] is False
+    assert nala.state["edited"] == ["a.py"]

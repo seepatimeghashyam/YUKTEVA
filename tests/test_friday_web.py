@@ -22,16 +22,16 @@ Python <strong>Downloads</strong></a></h2>
 
 
 def test_bing_redirect_is_unwrapped():
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F._bing_url(_wrap("https://www.python.org/downloads/")) == "https://www.python.org/downloads/"
-    assert F._bing_url("https://example.com/x") == "https://example.com/x"
+    assert P._bing_url(_wrap("https://www.python.org/downloads/")) == "https://www.python.org/downloads/"
+    assert P._bing_url("https://example.com/x") == "https://example.com/x"
 
 
 def test_parse_bing_returns_titles_urls_and_snippets():
-    import FRIDAY as F
+    import PARTH as P
 
-    items = F._parse_bing(BING_PAGE)
+    items = P._parse_bing(BING_PAGE)
 
     assert len(items) == 2
     assert items[0]["title"] == "Python Downloads"
@@ -41,7 +41,7 @@ def test_parse_bing_returns_titles_urls_and_snippets():
 
 
 def test_format_results_dedupes_domains_and_limits():
-    import FRIDAY as F
+    import PARTH as P
 
     items = [
         {"title": "a", "url": "https://one.example/a", "snippet": "s"},
@@ -51,7 +51,7 @@ def test_format_results_dedupes_domains_and_limits():
         {"title": "bad", "url": "javascript:void(0)"},
     ]
 
-    out = F._format_results(items, limit=3)
+    out = P._format_results(items, limit=3)
 
     assert out.count("one.example") == 2
     assert "two.example" in out and "2 days ago" in out
@@ -75,9 +75,9 @@ def test_format_results_dedupes_domains_and_limits():
     ("", False),
 ])
 def test_needs_web(text, expected):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is expected
+    assert P.needs_web(text) is expected
 
 
 @pytest.mark.parametrize("text", [
@@ -93,9 +93,9 @@ def test_needs_web(text, expected):
     "explain the difference between TCP and UDP",
 ])
 def test_needs_web_ignores_bare_cost_score_news_and_years(text):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is False
+    assert P.needs_web(text) is False
 
 
 @pytest.mark.parametrize("text", [
@@ -105,122 +105,122 @@ def test_needs_web_ignores_bare_cost_score_news_and_years(text):
     "today's news headlines",
 ])
 def test_needs_web_keeps_time_sensitive_phrasings(text):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is True
+    assert P.needs_web(text) is True
 
 
 def test_web_search_uses_yahoo_first(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_search_yahoo", lambda q: [{"title": "Something specific", "url": "https://ok.example", "snippet": "specific"}])
-    monkeypatch.setattr(F, "_search_bing", lambda q: (_ for _ in ()).throw(AssertionError("no fallback")))
-    monkeypatch.setattr(F, "_search_ddg", lambda q: [])
+    monkeypatch.setattr(P, "_search_yahoo", lambda q: [{"title": "Something specific", "url": "https://ok.example", "snippet": "specific"}])
+    monkeypatch.setattr(P, "_search_bing", lambda q: (_ for _ in ()).throw(AssertionError("no fallback")))
+    monkeypatch.setattr(P, "_search_ddg", lambda q: [])
 
-    out = F.web_search("something specific")
+    out = P.web_search("something specific")
 
     assert "https://ok.example" in out and "1. Something specific" in out
 
 
 def test_web_search_falls_back_when_yahoo_is_empty(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_search_yahoo", lambda q: [])
-    monkeypatch.setattr(F, "_search_bing", lambda q: [])
-    monkeypatch.setattr(F, "_search_ddg", lambda q: [{"title": "Something", "url": "https://ddg.example", "snippet": ""}])
+    monkeypatch.setattr(P, "_search_yahoo", lambda q: [])
+    monkeypatch.setattr(P, "_search_bing", lambda q: [])
+    monkeypatch.setattr(P, "_search_ddg", lambda q: [{"title": "Something", "url": "https://ddg.example", "snippet": ""}])
 
-    assert "https://ddg.example" in F.web_search("something")
+    assert "https://ddg.example" in P.web_search("something")
 
 
 def test_relevance_drops_a_news_homepage_for_a_gpu_query():
-    import FRIDAY as F
+    import PARTH as P
 
     junk = [{"title": "Breaking News, Latest News and Videos | CNN", "url": "https://cnn.com/"},
             {"title": "Home | RTX Corporation", "url": "https://www.rtx.com/"}]
     good = [{"title": "RTX 5090 price: $7,000 new", "url": "https://videocardprices.com/rtx-5090/",
              "snippet": "RTX 5090 price checked in December."}]
 
-    kept = F._relevant(junk + good, "RTX 5090 price")
+    kept = P._relevant(junk + good, "RTX 5090 price")
 
     assert [r["url"] for r in kept] == ["https://videocardprices.com/rtx-5090/"]
 
 
 def test_relevance_requires_all_model_numbers():
-    import FRIDAY as F
+    import PARTH as P
 
     items = [{"title": "Python 3.14 release notes", "url": "https://python.org/3.14"},
              {"title": "Python downloads", "url": "https://python.org/downloads"}]
 
-    kept = F._relevant(items, "Python 3.14 release date")
+    kept = P._relevant(items, "Python 3.14 release date")
 
     assert kept == items[:1]
 
 
 def test_strip_filler_makes_a_statement_query():
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F._strip_filler("who is the CEO of OpenAI?") == "CEO OpenAI"
-    assert F._strip_filler("current prime minister of India") == "prime minister India"
+    assert P._strip_filler("who is the CEO of OpenAI?") == "CEO OpenAI"
+    assert P._strip_filler("current prime minister of India") == "prime minister India"
 
 
 def test_core_query_keeps_the_model_number():
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F._core_query("geforce RTX 5090 price") == "5090 price"
-    assert F._core_query("who won the 2026 FIFA World Cup") == ""
+    assert P._core_query("geforce RTX 5090 price") == "5090 price"
+    assert P._core_query("who won the 2026 FIFA World Cup") == ""
 
 
 def test_short_title_cuts_run_together_yahoo_titles():
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F._short_title(
+    assert P._short_title(
         "Narendra Modi - WikipediaPrime Minister of India - WikipediaList of Prime Ministers",
         "https://en.wikipedia.org/wiki/Narendra_Modi") == "Narendra Modi - Wikipedia"
-    assert F._short_title(
+    assert P._short_title(
         "Download Python | Python.orgStatus of Python versionsPython 3.15",
         "https://www.python.org/downloads/") == "Download Python"
-    assert F._short_title("Short title", "https://example.com/x") == "Short title"
+    assert P._short_title("Short title", "https://example.com/x") == "Short title"
 
 
 def test_short_title_truncates_a_long_unbranded_title():
-    import FRIDAY as F
+    import PARTH as P
 
-    out = F._short_title("word " * 40, "https://example.com/x")
+    out = P._short_title("word " * 40, "https://example.com/x")
 
     assert len(out) <= 111 and out.endswith("…")
 
 
 def test_web_search_stops_when_its_time_budget_is_gone(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
     calls = []
-    monkeypatch.setattr(F, "_search_yahoo", lambda q: calls.append(q) or [])
-    monkeypatch.setattr(F, "_search_bing", lambda q: calls.append(q) or [])
-    monkeypatch.setattr(F, "_search_ddg", lambda q: calls.append(q) or [])
-    monkeypatch.setattr(F.time, "time", lambda: 1000.0)
-    monkeypatch.setattr(F, "WEB_BUDGET", -1)
+    monkeypatch.setattr(P, "_search_yahoo", lambda q: calls.append(q) or [])
+    monkeypatch.setattr(P, "_search_bing", lambda q: calls.append(q) or [])
+    monkeypatch.setattr(P, "_search_ddg", lambda q: calls.append(q) or [])
+    monkeypatch.setattr(P.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(P, "WEB_BUDGET", -1)
 
-    out = F.web_search("anything at all")
+    out = P.web_search("anything at all")
 
     assert "nothing relevant" in out
     assert calls == []
 
 
 def test_empty_search_is_reported_as_a_failure_not_as_absence(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_search_yahoo", lambda q: [])
-    monkeypatch.setattr(F, "_search_bing", lambda q: [])
-    monkeypatch.setattr(F, "_search_ddg", lambda q: [])
+    monkeypatch.setattr(P, "_search_yahoo", lambda q: [])
+    monkeypatch.setattr(P, "_search_bing", lambda q: [])
+    monkeypatch.setattr(P, "_search_ddg", lambda q: [])
 
-    out = F.web_search("did the ceremony happen")
+    out = P.web_search("did the ceremony happen")
 
     assert "nothing relevant" in out
     assert "not proof" in out and "failed search" in out
 
 
 def test_web_search_retries_with_a_simpler_query(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
     seen = []
 
@@ -230,11 +230,11 @@ def test_web_search_retries_with_a_simpler_query(monkeypatch):
             return [{"title": "RTX 5090 price", "url": "https://shop.example/5090", "snippet": "price"}]
         return [{"title": "Home | RTX Corporation", "url": "https://www.rtx.com/"}]
 
-    monkeypatch.setattr(F, "_search_yahoo", lambda q: [])
-    monkeypatch.setattr(F, "_search_bing", fake_bing)
-    monkeypatch.setattr(F, "_search_ddg", lambda q: [])
+    monkeypatch.setattr(P, "_search_yahoo", lambda q: [])
+    monkeypatch.setattr(P, "_search_bing", fake_bing)
+    monkeypatch.setattr(P, "_search_ddg", lambda q: [])
 
-    out = F.web_search("geforce RTX 5090 price")
+    out = P.web_search("geforce RTX 5090 price")
 
     assert "https://shop.example/5090" in out
     assert "5090 price" in seen
@@ -242,78 +242,78 @@ def test_web_search_retries_with_a_simpler_query(monkeypatch):
 
 
 def test_web_query_drops_formatting_instructions():
-    import FRIDAY as F
+    import PARTH as P
 
     q = ("What is the latest Python release and when did it come out? "
          "Two sentences max, cite the URL.")
 
-    assert F._web_query(q) == "What is the latest Python release and when did it come out?"
+    assert P._web_query(q) == "What is the latest Python release and when did it come out?"
 
 
-def test_auto_web_searches_with_the_clean_question(friday, monkeypatch):
+def test_auto_web_searches_with_the_clean_question(parth, monkeypatch):
     calls = []
 
     def fake_search(query):
         calls.append(query)
         return "1. Result\nhttps://source.example"
 
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", fake_search)
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", fake_search)
 
-    friday.auto_web_context("What is the latest Python release? Cite the URL.")
+    parth.auto_web_context("What is the latest Python release? Cite the URL.")
 
     assert calls == ["What is the latest Python release?"]
 
 
-def test_auto_web_wraps_results_and_caches(friday, monkeypatch):
+def test_auto_web_wraps_results_and_caches(parth, monkeypatch):
     calls = []
 
     def fake_search(query):
         calls.append(query)
         return "1. Result\nhttps://source.example"
 
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", fake_search)
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", fake_search)
 
-    first = friday.auto_web_context("latest Python release")
-    second = friday.auto_web_context("latest Python release")
+    first = parth.auto_web_context("latest Python release")
+    second = parth.auto_web_context("latest Python release")
 
     assert first == second
     assert first.startswith("[WEB NOW")
     assert "https://source.example" in first
     assert len(calls) == 1
-    assert friday.state["tainted"] is True
+    assert parth.state["tainted"] is True
 
 
-def test_auto_web_cache_hit_taints_a_new_turn(friday, monkeypatch):
+def test_auto_web_cache_hit_taints_a_new_turn(parth, monkeypatch):
     calls = []
 
     def fake_search(query):
         calls.append(query)
         return "1. Result\nhttps://source.example"
 
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", fake_search)
-    monkeypatch.setattr(friday, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", fake_search)
+    monkeypatch.setattr(parth, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
 
-    first = friday.auto_web_context("latest Python release")
+    first = parth.auto_web_context("latest Python release")
     assert first.startswith("[WEB NOW")
-    assert friday.state["tainted"] is True
+    assert parth.state["tainted"] is True
 
     # A new turn resets taint before the cached context is injected again.
-    friday.state["tainted"] = False
-    second = friday.auto_web_context("latest Python release")
+    parth.state["tainted"] = False
+    second = parth.auto_web_context("latest Python release")
 
     assert second == first
     assert len(calls) == 1
-    assert friday.state["tainted"] is True
+    assert parth.state["tainted"] is True
 
 
-def test_auto_web_is_off_on_request(friday, monkeypatch):
-    monkeypatch.setattr(friday, "AUTO_WEB", False)
-    monkeypatch.setattr(friday, "web_search", lambda q: (_ for _ in ()).throw(AssertionError("no search")))
+def test_auto_web_is_off_on_request(parth, monkeypatch):
+    monkeypatch.setattr(parth, "AUTO_WEB", False)
+    monkeypatch.setattr(parth, "web_search", lambda q: (_ for _ in ()).throw(AssertionError("no search")))
 
-    assert friday.auto_web_context("latest Python release") == ""
+    assert parth.auto_web_context("latest Python release") == ""
 
 
 @pytest.mark.parametrize("text", [
@@ -323,9 +323,9 @@ def test_auto_web_is_off_on_request(friday, monkeypatch):
     "check the news",
 ])
 def test_needs_web_accepts_casual_lookup_requests(text):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is True
+    assert P.needs_web(text) is True
 
 
 @pytest.mark.parametrize("text", [
@@ -334,9 +334,9 @@ def test_needs_web_accepts_casual_lookup_requests(text):
     "check the config file",
 ])
 def test_needs_web_does_not_mistake_a_topic_for_a_lookup(text):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is False
+    assert P.needs_web(text) is False
 
 
 @pytest.mark.parametrize("text", [
@@ -346,73 +346,73 @@ def test_needs_web_does_not_mistake_a_topic_for_a_lookup(text):
     "summarise the conversation we had last time",
 ])
 def test_needs_web_does_not_search_for_a_chat_recall(text):
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F.needs_web(text) is False
+    assert P.needs_web(text) is False
 
 
 def test_web_query_drops_conversational_filler():
-    import FRIDAY as F
+    import PARTH as P
 
-    assert F._web_query("man look for latest gta 6 and nvidia news") == (
+    assert P._web_query("man look for latest gta 6 and nvidia news") == (
         "latest gta 6 and nvidia news")
-    assert F._web_query("i think you need to look into internet on this one") == (
+    assert P._web_query("i think you need to look into internet on this one") == (
         "internet on this one")
 
 
-def test_auto_web_searches_the_new_detail_of_a_follow_up(friday, monkeypatch):
+def test_auto_web_searches_the_new_detail_of_a_follow_up(parth, monkeypatch):
     calls = []
 
     def fake_search(query):
         calls.append(query)
         return "1. Result\nhttps://source.example"
 
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", fake_search)
-    monkeypatch.setattr(friday, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
-    monkeypatch.setattr(friday, "_LAST_WEB", {"query": "latest trending news",
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", fake_search)
+    monkeypatch.setattr(parth, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
+    monkeypatch.setattr(parth, "_LAST_WEB", {"query": "latest trending news",
                                               "at": time.time()})
 
-    out = friday.auto_web_context("what about gta 6 and nvidia CEO")
+    out = parth.auto_web_context("what about gta 6 and nvidia CEO")
 
     assert calls == ["gta 6 and nvidia CEO latest news"]
     assert out.startswith("[WEB NOW")
 
 
-def test_auto_web_reuses_the_last_topic_when_the_follow_up_has_none(friday, monkeypatch):
+def test_auto_web_reuses_the_last_topic_when_the_follow_up_has_none(parth, monkeypatch):
     calls = []
 
     def fake_search(query):
         calls.append(query)
         return "1. Result\nhttps://source.example"
 
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", fake_search)
-    monkeypatch.setattr(friday, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
-    monkeypatch.setattr(friday, "_LAST_WEB", {"query": "gta 6 and nvidia news",
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", fake_search)
+    monkeypatch.setattr(parth, "_WEB_CACHE", {"key": None, "text": "", "at": 0.0})
+    monkeypatch.setattr(parth, "_LAST_WEB", {"query": "gta 6 and nvidia news",
                                               "at": time.time()})
 
-    friday.auto_web_context("i think you need to look into internet on this one")
+    parth.auto_web_context("i think you need to look into internet on this one")
 
     assert calls == ["gta 6 and nvidia news"]
 
 
-def test_auto_web_ignores_a_follow_up_without_a_recent_topic(friday, monkeypatch):
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "_LAST_WEB", {"query": "", "at": 0.0})
-    monkeypatch.setattr(friday, "web_search",
+def test_auto_web_ignores_a_follow_up_without_a_recent_topic(parth, monkeypatch):
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "_LAST_WEB", {"query": "", "at": 0.0})
+    monkeypatch.setattr(parth, "web_search",
                         lambda q: (_ for _ in ()).throw(AssertionError("no search")))
 
-    assert friday.auto_web_context("what about gta 6") == ""
+    assert parth.auto_web_context("what about gta 6") == ""
 
 
-def test_auto_web_does_not_search_a_topic_that_merely_mentions_the_web(friday, monkeypatch):
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "_LAST_WEB", {"query": "gta 6", "at": time.time()})
-    monkeypatch.setattr(friday, "web_search",
+def test_auto_web_does_not_search_a_topic_that_merely_mentions_the_web(parth, monkeypatch):
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "_LAST_WEB", {"query": "gta 6", "at": time.time()})
+    monkeypatch.setattr(parth, "web_search",
                         lambda q: (_ for _ in ()).throw(AssertionError("no search")))
 
-    assert friday.auto_web_context("explain how the internet works") == ""
+    assert parth.auto_web_context("explain how the internet works") == ""
 
 
 @pytest.mark.parametrize("url", [
@@ -436,9 +436,9 @@ def test_auto_web_does_not_search_a_topic_that_merely_mentions_the_web(friday, m
     "http://[2001:db8::1]/",
 ])
 def test_web_guard_blocks_non_public_addresses(url):
-    import FRIDAY as F
+    import PARTH as P
 
-    ok, _ = F._url_is_public(url)
+    ok, _ = P._url_is_public(url)
 
     assert ok is False
 
@@ -450,63 +450,63 @@ def test_web_guard_blocks_non_public_addresses(url):
     "http://93.184.216.34/",
 ])
 def test_web_guard_allows_public_addresses(url):
-    import FRIDAY as F
+    import PARTH as P
 
-    ok, _ = F._url_is_public(url)
+    ok, _ = P._url_is_public(url)
 
     assert ok is True
 
 
 def test_web_guard_allows_localhost_only_with_explicit_override(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setenv("FRIDAY_ALLOW_LOCAL_WEB", "1")
+    monkeypatch.setenv("PARTH_ALLOW_LOCAL_WEB", "1")
 
-    ok, why = F._url_is_public("http://127.0.0.1:8765/")
+    ok, why = P._url_is_public("http://127.0.0.1:8765/")
 
     assert ok is True
     assert why == ""
 
 
 def test_read_webpage_blocks_before_network(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
     def explode(*_args, **_kwargs):
         raise AssertionError("blocked URL must not open a connection")
 
-    monkeypatch.setattr(F, "_connect_to", explode)
+    monkeypatch.setattr(P, "_connect_to", explode)
 
-    out = F.read_webpage("http://127.0.0.1:8765/")
+    out = P.read_webpage("http://127.0.0.1:8765/")
 
     assert out.startswith("Blocked:")
 
 
 def test_redirect_to_localhost_is_blocked(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
     def resolve(url):
         if "127.0.0.1" in url:
             return False, "that address is not public", []
         return True, "", ["93.184.216.34"]
 
-    monkeypatch.setattr(F, "_resolve_public", resolve)
-    monkeypatch.setattr(F, "_connect_to", lambda *a: _FakeConn(
+    monkeypatch.setattr(P, "_resolve_public", resolve)
+    monkeypatch.setattr(P, "_connect_to", lambda *a: _FakeConn(
         302, {"Location": "http://127.0.0.1/admin"}))
 
-    out = F.read_webpage("https://example.com/")
+    out = P.read_webpage("https://example.com/")
 
     assert out.startswith("Blocked:")
     assert "not public" in out
 
 
-def test_context_message_injects_the_auto_search(friday, monkeypatch):
-    monkeypatch.setattr(friday, "AUTO_WEB", True)
-    monkeypatch.setattr(friday, "web_search", lambda q: "1. Result\nhttps://source.example")
-    monkeypatch.setattr(friday, "memory_context", lambda q: "")
-    monkeypatch.setattr(friday, "body_status", lambda: "CPU 1%")
-    monkeypatch.setattr(friday, "_ram_warning", lambda: "")
+def test_context_message_injects_the_auto_search(parth, monkeypatch):
+    monkeypatch.setattr(parth, "AUTO_WEB", True)
+    monkeypatch.setattr(parth, "web_search", lambda q: "1. Result\nhttps://source.example")
+    monkeypatch.setattr(parth, "memory_context", lambda q: "")
+    monkeypatch.setattr(parth, "body_status", lambda: "CPU 1%")
+    monkeypatch.setattr(parth, "_ram_warning", lambda: "")
 
-    text = friday.context_message([{"role": "user", "content": "latest Python release"}])["content"]
+    text = parth.context_message([{"role": "user", "content": "latest Python release"}])["content"]
 
     assert "[WEB NOW" in text
     assert "https://source.example" in text
@@ -532,24 +532,24 @@ class _Resp:
         return False
 
 
-def test_read_webpage_prefers_main_and_skips_navigation(friday, monkeypatch):
+def test_read_webpage_prefers_main_and_skips_navigation(parth, monkeypatch):
     page = ("<html><body><nav>menu here</nav><main><h1>Title</h1>"
             "<p>Useful body text.</p></main><footer>footer junk</footer></body></html>")
-    monkeypatch.setattr(friday, "_url_is_public", lambda url: (True, ""))
-    monkeypatch.setattr(friday, "_open_url", lambda req, timeout=20: _Resp(page.encode()))
+    monkeypatch.setattr(parth, "_url_is_public", lambda url: (True, ""))
+    monkeypatch.setattr(parth, "_open_url", lambda req, timeout=20: _Resp(page.encode()))
 
-    out = friday.read_webpage("https://example.com/page")
+    out = parth.read_webpage("https://example.com/page")
 
     assert "Useful body text" in out
     assert "menu here" not in out and "footer junk" not in out
 
 
 def test_decode_page_honours_meta_charset():
-    import FRIDAY as F
+    import PARTH as P
 
     body = '<meta charset="cp1252"><p>café</p>'.encode("cp1252")
 
-    assert "café" in F._decode_page(body)
+    assert "café" in P._decode_page(body)
 
 
 class _FakeResp:
@@ -598,7 +598,7 @@ def _public_resolve(url):
 def test_the_connection_uses_the_validated_address_not_a_second_lookup(monkeypatch):
     import socket
 
-    import FRIDAY as F
+    import PARTH as P
 
     answers = [
         [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 80))],
@@ -610,7 +610,7 @@ def test_the_connection_uses_the_validated_address_not_a_second_lookup(monkeypat
         lookups.append(host)
         return answers[min(len(lookups) - 1, 1)]
 
-    monkeypatch.setattr(F.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(P.socket, "getaddrinfo", fake_getaddrinfo)
     pinned = []
     conn = _FakeConn()
 
@@ -618,73 +618,73 @@ def test_the_connection_uses_the_validated_address_not_a_second_lookup(monkeypat
         pinned.append(list(ips))
         return conn
 
-    monkeypatch.setattr(F, "_connect_to", fake_connect)
+    monkeypatch.setattr(P, "_connect_to", fake_connect)
 
-    F._open_url(F.Request("http://rebind.example/"))
+    P._open_url(P.Request("http://rebind.example/"))
 
     assert lookups == ["rebind.example"]
     assert pinned == [["8.8.8.8"]]
 
 
 def test_the_host_header_keeps_the_name_not_the_address(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_resolve_public", _public_resolve)
+    monkeypatch.setattr(P, "_resolve_public", _public_resolve)
     conn = _FakeConn()
-    monkeypatch.setattr(F, "_connect_to", lambda *a: conn)
+    monkeypatch.setattr(P, "_connect_to", lambda *a: conn)
 
-    F._open_url(F.Request("https://example.com/a?b=1"))
+    P._open_url(P.Request("https://example.com/a?b=1"))
 
     assert conn.sent["headers"]["Host"] == "example.com"
     assert conn.sent["target"] == "/a?b=1"
 
 
 def test_file_and_ftp_urls_are_blocked():
-    import FRIDAY as F
+    import PARTH as P
 
     for url in ("file:///etc/passwd", "ftp://example.com/x"):
-        ok, why, ips = F._resolve_public(url)
+        ok, why, ips = P._resolve_public(url)
         assert ok is False
         assert "http/https" in why
         assert ips == []
 
 
 def test_an_oversized_page_is_refused_before_download(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_resolve_public", _public_resolve)
-    monkeypatch.setattr(F, "_connect_to", lambda *a: _FakeConn(
+    monkeypatch.setattr(P, "_resolve_public", _public_resolve)
+    monkeypatch.setattr(P, "_connect_to", lambda *a: _FakeConn(
         headers={"Content-Length": "5000000"}))
 
-    out = F.read_webpage("https://example.com/big")
+    out = P.read_webpage("https://example.com/big")
 
     assert out.startswith("Blocked:")
     assert "900 KB" in out
 
 
 def test_a_dead_connection_reports_plainly(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_resolve_public", _public_resolve)
+    monkeypatch.setattr(P, "_resolve_public", _public_resolve)
 
     def explode(*_a):
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(F, "_connect_to", explode)
+    monkeypatch.setattr(P, "_connect_to", explode)
 
-    out = F.read_webpage("https://example.com/")
+    out = P.read_webpage("https://example.com/")
 
     assert out == "Could not read webpage: the connection failed or timed out."
 
 
 def test_a_redirect_loop_stops(monkeypatch):
-    import FRIDAY as F
+    import PARTH as P
 
-    monkeypatch.setattr(F, "_resolve_public", _public_resolve)
-    monkeypatch.setattr(F, "_connect_to", lambda *a: _FakeConn(
+    monkeypatch.setattr(P, "_resolve_public", _public_resolve)
+    monkeypatch.setattr(P, "_connect_to", lambda *a: _FakeConn(
         302, {"Location": "https://example.com/again"}))
 
-    out = F.read_webpage("https://example.com/")
+    out = P.read_webpage("https://example.com/")
 
     assert out.startswith("Blocked:")
     assert "too many redirects" in out

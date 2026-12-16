@@ -4,14 +4,14 @@ import pytest
 
 
 @pytest.fixture
-def gpu(jarvis, monkeypatch):
-    monkeypatch.setitem(jarvis.state, "num_gpu", None)
-    monkeypatch.setitem(jarvis.state, "gpu_checked", None)
+def gpu(nala, monkeypatch):
+    monkeypatch.setitem(nala.state, "num_gpu", None)
+    monkeypatch.setitem(nala.state, "gpu_checked", None)
     # ensure_gpu_plan() lowers state["ctx"] on OOM, so each test needs a clean slate.
-    monkeypatch.setitem(jarvis.state, "ctx", jarvis.NUM_CTX)
-    monkeypatch.setitem(jarvis.state, "model", jarvis.MODEL)
-    monkeypatch.setattr(jarvis, "_GPU_LAYERS", {})
-    return jarvis
+    monkeypatch.setitem(nala.state, "ctx", nala.NUM_CTX)
+    monkeypatch.setitem(nala.state, "model", nala.MODEL)
+    monkeypatch.setattr(nala, "_GPU_LAYERS", {})
+    return nala
 
 
 def _client(blocks=28, chat=None):
