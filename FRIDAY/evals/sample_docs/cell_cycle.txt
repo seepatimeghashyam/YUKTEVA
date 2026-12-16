@@ -1,0 +1,3 @@
+Mitosis is the part of the cell cycle in which chromosomes are copied and then
+separated into two identical nuclei. Cytokinesis follows it and divides the
+cytoplasm, leaving two daughter cells.

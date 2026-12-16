@@ -1,0 +1,5 @@
+# Development tooling. Pinned so `ruff check .` means the same thing on every
+# machine and in CI; an unpinned Ruff is how a Linux-only lint failure stayed
+# invisible on Windows.
+pytest==8.4.2
+ruff==0.17.7

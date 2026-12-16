@@ -1,0 +1,15 @@
+line-length = 120
+target-version = "py310"
+
+[lint]
+# Keep the useful correctness rules; the code intentionally catches broad
+# exceptions around hardware/sensors and optional features.
+select = ["E4", "E7", "E9", "F", "I"]
+
+[lint.isort]
+# Windows resolves `FRIDAY` to the `FRIDAY/` directory (case-insensitive) and
+# `JARVIS` to `JARVIS/`, so Ruff would call them first-party there and
+# third-party on Linux, demanding a different import order on each OS. `shared`
+# and `friday_ui` are nested under `FRIDAY/` and repo root respectively. Naming
+# them explicitly keeps Windows, Linux, and CI in agreement.
+known-first-party = ["FRIDAY", "JARVIS", "guard", "shared", "friday_ui"]

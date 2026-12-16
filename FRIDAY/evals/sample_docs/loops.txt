@@ -1,0 +1,3 @@
+A for loop repeats a block of code a fixed number of times. A while loop keeps
+going while a condition stays true, which is useful when the count is not known
+in advance.

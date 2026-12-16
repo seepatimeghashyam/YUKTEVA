@@ -1,0 +1,11 @@
+{"id": "limit-definition", "query": "value a function approaches", "expect_path_contains": "limits.txt", "expect_text_contains": "approaches"}
+{"id": "photosynthesis-energy", "query": "plants convert light into energy", "expect_path_contains": "photosynthesis.txt", "expect_text_contains": "light"}
+{"id": "derivative-tangent", "query": "slope of a tangent line", "expect_path_contains": "derivative.txt", "expect_text_contains": "tangent"}
+{"id": "mitosis-nuclei", "query": "chromosomes separated into two nuclei", "expect_path_contains": "cell_cycle.txt", "expect_text_contains": "nuclei"}
+{"id": "versailles-reparations", "query": "reparations set on Germany after the war", "expect_path_contains": "treaty_versailles.txt", "expect_text_contains": "reparations"}
+{"id": "macbeth-ambition", "query": "Shakespeare tragedy about ambition and guilt", "expect_path_contains": "shakespeare.txt", "expect_text_contains": "ambition"}
+{"id": "for-loop-repeat", "query": "repeat a block of code a fixed number of times", "expect_path_contains": "loops.txt", "expect_text_contains": "fixed number"}
+{"id": "greenhouse-heat", "query": "gases trap heat and warm the atmosphere", "expect_path_contains": "climate.txt", "expect_text_contains": "heat"}
+{"id": "recursion-base-case", "query": "function calls itself base case", "expect_path_contains": "recursion.txt", "expect_text_contains": "base case"}
+{"id": "entropy-disorder", "query": "disorder never decreases in a closed system", "expect_path_contains": "entropy.txt", "expect_text_contains": "disorder"}
+{"id": "no-answer", "query": "quantum chromodynamics lattice spacing", "expect_no_hits": true}

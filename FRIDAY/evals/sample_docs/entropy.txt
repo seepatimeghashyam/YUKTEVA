@@ -1,0 +1,3 @@
+Entropy measures disorder. The second law of thermodynamics says that entropy
+never decreases in a closed system, which is why heat flows from hot to cold
+and not the other way round.

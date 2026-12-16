@@ -1,0 +1,3 @@
+A derivative measures how fast a quantity changes. The slope of the tangent
+line to a curve at a point is the derivative of the curve at that point, so a
+steep tangent means a large rate of change.
