@@ -452,8 +452,8 @@ Don't edit your name into the code. Create `config.json` (it is gitignored):
 Or set `ASSISTANT_USER` / `ASSISTANT_USER_NOTE` environment variables.
 
 Runtime files created on first run: `memory.md` (readable memory mirror),
-`parth_log.txt` (activity log, rotated at 2 MB), `.parth/` (lessons,
-`memory.json`, `chats/`, `study/`, `docs.db`, `audit.jsonl`), `.parth_backups/`
+`parth_log.txt` (activity log, rotated at 2 MB), `.jarvis/` (lessons,
+`memory.json`, `chats/`, `study/`, `docs.db`, `audit.jsonl`), `.jarvis_backups/`
 (edit snapshots). They live in `PARTH/` for the conversational agent and in
 `NALA/` for the engineering agent. None of these are committed.
 
