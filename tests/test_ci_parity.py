@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IGNORED_DIRS = {
     ".git", ".jarvis", ".nala_backups", "__pycache__", ".ruff_cache",
     ".pytest_cache", ".venv", "venv", "env", "models", "tempmodels", "sandbox",
-    "node_modules",
+    "node_modules", "archive",
 }
 
 
