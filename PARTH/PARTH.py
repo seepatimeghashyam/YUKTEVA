@@ -478,7 +478,7 @@ def write_file(path, content):
 
 
 def shell_argv(command):
-    """Build the argv for the platform shell. Kept in sync with JARVIS.py by hand."""
+    """Build the argv for the platform shell. Kept in sync with NALA.py by hand."""
     if IS_WINDOWS:
         # PowerShell 5.1 has no && or ||. Prefer PowerShell 7 when installed;
         # otherwise let cmd.exe handle the common "cd x && python y" form.

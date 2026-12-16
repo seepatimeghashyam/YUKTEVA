@@ -18,8 +18,8 @@ import json
 import sys
 from pathlib import Path
 
-# Both `python -m evals.run_evals` (from friday/) and `python friday/evals/...`
-# must be able to import FRIDAY and guard.
+# Both `python -m evals.run_evals` (from parth/) and `python parth/evals/...`
+# must be able to import PARTH and guard.
 for _p in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2]):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))

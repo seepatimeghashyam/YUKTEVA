@@ -33,7 +33,7 @@ HIGH = "high"
 Decision = namedtuple("Decision", "allow ask deny reason risk")
 
 _RISK = {
-    # FRIDAY
+    # PARTH
     "list_files": READ, "read_file": READ, "search_docs": READ,
     "memory_search": READ, "search_chats": READ, "system_info": READ,
     "web_search": READ, "read_webpage": READ,

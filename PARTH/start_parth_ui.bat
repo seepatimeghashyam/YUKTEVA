@@ -18,7 +18,7 @@ if not defined PY (
 
 %PY% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
 if errorlevel 1 (
-  echo FRIDAY needs Python 3.10 or newer. Found:
+  echo PARTH needs Python 3.10 or newer. Found:
   %PY% --version
   pause
   exit /b 1
@@ -35,10 +35,10 @@ if errorlevel 1 (
 if errorlevel 1 echo [note] pyttsx3 is not installed - replies will be text only.
 
 echo.
-echo Starting FRIDAY orb UI at http://127.0.0.1:8765/
+echo Starting PARTH orb UI at http://127.0.0.1:8765/
 echo Leave this window open. Press Ctrl+C to stop.
 echo.
 %PY% friday_ui.py
 set "CODE=%ERRORLEVEL%"
-if not "%CODE%"=="0" echo FRIDAY stopped with exit code %CODE%.
+if not "%CODE%"=="0" echo PARTH stopped with exit code %CODE%.
 pause
