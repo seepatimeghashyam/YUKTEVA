@@ -10,15 +10,25 @@ The journal is append-only. ``begin`` writes a started record; ``complete``,
 ``operation_id``. Recovery scans the file and groups records by
 ``operation_id`` to find operations that started but never terminated.
 
-All writes are guarded by a threading lock and flushed to disk before
-returning. Persistence failures are caught and reported; they never break a
-tool call.
+All writes are guarded by an in-process threading lock *and* a cross-process
+file lock (``fcntl`` on POSIX, ``msvcrt`` on Windows). Writes are flushed
+to disk with ``os.fsync`` before returning. Persistence failures raise
+:class:`JournalPersistenceError` and are never silently swallowed.
+
+Execution policy (fail-closed):
+
+* Protected (non read-only) side effects: if ``begin`` cannot durably
+  persist (raises :class:`JournalPersistenceError`), the side effect MUST
+  not execute. Callers catch ``JournalPersistenceError`` and refuse the
+  operation. Read-only operations may proceed without a journal record;
+  they are side-effect free and idempotent by definition.
 
 Public contract (consumed by both agents)::
 
     from shared.operation_journal import (
         get_journal,
         begin, complete, fail, outcome_unknown, unfinished,
+        journal_guarded,
     )
 
     journal = get_journal("PARTH")
@@ -31,8 +41,7 @@ Public contract (consumed by both agents)::
                                          "detail": str(exc)})
         raise
 
-Module-level helpers mirror the method contract for callers that prefer
-functions::
+Module-level helpers mirror the method contract::
 
     handle = begin(record)
     complete(handle, record)
@@ -49,6 +58,7 @@ denied / cancelled), ``result`` summary or ``detail`` and ``finished_at``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -56,6 +66,55 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+
+# --------------------------------------------------------------------------- #
+# Cross-process file locking
+# --------------------------------------------------------------------------- #
+
+try:
+    import fcntl  # POSIX
+
+    _HAS_FCNTL = True
+except ImportError:  # pragma: no cover - Windows
+    _HAS_FCNTL = False
+
+try:
+    import msvcrt  # Windows
+
+    _HAS_MSVCRT = True
+except ImportError:  # pragma: no cover - POSIX
+    _HAS_MSVCRT = False
+
+
+@contextlib.contextmanager
+def _cross_process_file_lock(path: Path):
+    """Acquire an exclusive cross-process lock on ``path``.
+
+    The file is created if missing. The lock is held for the duration of
+    the context and released on exit. On platforms without ``fcntl`` or
+    ``msvcrt`` the lock degrades to a no-op (single-process only).
+    """
+    _ensure_dir(path.parent)
+    fh = path.open("a+")
+    try:
+        fh.seek(0)
+        if _HAS_FCNTL:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        elif _HAS_MSVCRT:
+            # Lock the first byte; sufficient for mutual exclusion between
+            # processes on the same machine.
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        yield fh
+    finally:
+        try:
+            fh.seek(0)
+            if _HAS_FCNTL:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            elif _HAS_MSVCRT:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            fh.close()
+
 
 # --------------------------------------------------------------------------- #
 # Location
@@ -88,29 +147,27 @@ def _ensure_dir(path: Path) -> None:
         pass
 
 
-def _append_record(record: dict[str, Any], journal_file: Path) -> None:
-    """Append one JSON line to the journal, crash-safe.
-
-    The line is built fully in memory, then written in a single ``write``
-    call followed by ``flush`` + ``os.fsync``. A crash mid-write can leave a
-    partial last line; recovery tolerates malformed lines.
-    """
-    _ensure_dir(journal_file.parent)
+def _append_record_locked(fh, record: dict[str, Any]) -> None:
+    """Write one JSON line to an already-locked file handle, crash-safe."""
     line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
-    data = line.encode("utf-8")
     try:
-        with journal_file.open("ab") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
     except OSError as exc:
-        # Persistence failure is reported but never breaks a tool call.
         raise JournalPersistenceError(
-            f"could not append to journal {journal_file}: {exc}") from exc
+            f"could not append to journal: {exc}") from exc
 
 
 class JournalPersistenceError(OSError):
     """Raised when the journal cannot be read or written."""
+
+    pass
+
+
+class DuplicateOperationError(JournalPersistenceError):
+    """Raised when ``begin`` is called with an ``operation_id`` that already
+    exists in the journal (started or terminal)."""
 
 
 # --------------------------------------------------------------------------- #
@@ -141,9 +198,22 @@ class OperationJournal:
     def begin(self, record: dict[str, Any]) -> str:
         """Persist a started operation record and return its handle.
 
+        Fail-closed: if the record cannot be durably persisted,
+        :class:`JournalPersistenceError` is raised and the caller must not
+        execute the side effect.
+
         The handle is the record's ``operation_id``; later terminal calls
         use it to match the started record. The record must carry
         ``operation_id``. A ``started_at`` stamp is added if absent.
+
+        Raises
+        ------
+        DuplicateOperationError
+            If ``operation_id`` already exists in the journal (started or
+            terminal). Prevents ambiguous operation histories across
+            processes.
+        JournalPersistenceError
+            If the record cannot be durably persisted.
         """
         record = dict(record)
         record.setdefault("agent", self.agent_id)
@@ -153,8 +223,22 @@ class OperationJournal:
         if not operation_id:
             operation_id = f"{self.agent_id}-{uuid.uuid4().hex[:12]}"
             record["operation_id"] = operation_id
+
         with self._lock:
-            _append_record(record, self._file)
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    # Duplicate check under the same lock that guards writes.
+                    for existing in _read_locked(fh):
+                        if existing.get("operation_id") == operation_id:
+                            raise DuplicateOperationError(
+                                f"operation_id {operation_id!r} already exists "
+                                f"in the journal; refusing duplicate begin.")
+                    _append_record_locked(fh, record)
+            except JournalPersistenceError:
+                raise  # DuplicateOperationError / JournalPersistenceError pass through
+            except OSError as exc:
+                raise JournalPersistenceError(
+                    f"could not write to journal {self._file}: {exc}") from exc
         return operation_id
 
     def complete(self, handle: str,
@@ -185,7 +269,14 @@ class OperationJournal:
         record["outcome"] = outcome
         record["finished_at"] = _iso_now()
         with self._lock:
-            _append_record(record, self._file)
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    _append_record_locked(fh, record)
+            except JournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise JournalPersistenceError(
+                    f"could not write to journal {self._file}: {exc}") from exc
 
     # -- query ----------------------------------------------------------- #
 
@@ -216,24 +307,15 @@ class OperationJournal:
     # -- persistence ---------------------------------------------------- #
 
     def _read_all(self) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        try:
-            with self._file.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rows.append(json.loads(line))
-                    except (json.JSONDecodeError, ValueError):
-                        # Partial line from a crash; skip and continue.
-                        continue
-        except FileNotFoundError:
-            return []
-        except OSError as exc:
-            raise JournalPersistenceError(
-                f"could not read journal {self._file}: {exc}") from exc
-        return rows
+        with self._lock:
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    return _read_locked(fh)
+            except JournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise JournalPersistenceError(
+                    f"could not read journal {self._file}: {exc}") from exc
 
     def compact(self) -> None:
         """Rewrite the journal keeping only the latest record per operation.
@@ -253,26 +335,29 @@ class OperationJournal:
                 order.append(op_id)
             latest[op_id] = row
         with self._lock:
-            _ensure_dir(self._file.parent)
-            tmp = self._file.with_name(self._file.name + ".tmp")
-            try:
-                with tmp.open("w", encoding="utf-8") as fh:
-                    for op_id in order:
-                        fh.write(json.dumps(latest[op_id],
-                                            ensure_ascii=False,
-                                            sort_keys=True) + "\n")
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, self._file)
-            except OSError as exc:
-                raise JournalPersistenceError(
-                    f"could not compact journal {self._file}: {exc}") from exc
-            finally:
-                try:
-                    if tmp.exists():
-                        tmp.unlink()
-                except OSError:
-                    pass
+            with _cross_process_file_lock(self._file) as fh:
+                fh.seek(0)
+                fh.truncate()
+                for op_id in order:
+                    _append_record_locked(fh, latest[op_id])
+                fh.flush()
+                os.fsync(fh.fileno())
+
+
+def _read_locked(fh) -> list[dict[str, Any]]:
+    """Read all valid JSON lines from an already-locked file handle."""
+    fh.seek(0)
+    rows: list[dict[str, Any]] = []
+    for line in fh:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except (json.JSONDecodeError, ValueError):
+            # Partial line from a crash; skip and continue.
+            continue
+    return rows
 
 
 # --------------------------------------------------------------------------- #
@@ -317,6 +402,45 @@ def unfinished(agent: Optional[str] = None) -> list[dict[str, Any]]:
     return get_journal().unfinished(agent)
 
 
+@contextlib.contextmanager
+def journal_guarded(journal: OperationJournal,
+                    record: dict[str, Any]):
+    """Fail-closed wrapper for protected side-effect execution.
+
+    Calls ``journal.begin(record)``. If ``begin`` raises
+    :class:`JournalPersistenceError` (the journal cannot be durably
+    persisted), the error propagates and the caller must not execute the
+    side effect.
+
+    On success, yields the handle. The caller is responsible for calling
+    ``journal.complete``, ``journal.fail`` or
+    ``journal.outcome_unknown`` when the side effect finishes.
+
+    Read-only operations (``kind == "read_only"``) should not use this;
+    they may proceed without a journal record because they are side-effect
+    free and idempotent by definition.
+
+    Example::
+
+        with journal_guarded(journal, record) as handle:
+            result = do_the_thing()
+        journal.complete(handle, {"outcome": "completed", ...})
+
+    Raises
+    ------
+    JournalPersistenceError
+        If the journal cannot durably persist the started record.
+    DuplicateOperationError
+        If ``operation_id`` already exists.
+    """
+    handle = journal.begin(record)  # raises if cannot persist (fail-closed)
+    try:
+        yield handle
+    except BaseException:
+        # Re-raise; the caller decides complete/fail/outcome_unknown.
+        raise
+
+
 def _iso_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -329,5 +453,7 @@ __all__ = [
     "fail",
     "outcome_unknown",
     "unfinished",
+    "journal_guarded",
     "JournalPersistenceError",
+    "DuplicateOperationError",
 ]

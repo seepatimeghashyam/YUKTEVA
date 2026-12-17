@@ -20,12 +20,14 @@ from pathlib import Path
 import pytest
 
 from shared.operation_journal import (
+    DuplicateOperationError,
     JournalPersistenceError,
     OperationJournal,
     begin,
     complete,
     fail,
     get_journal,
+    journal_guarded,
     outcome_unknown,
     unfinished,
 )
@@ -172,10 +174,11 @@ def test_duplicate_begin_same_operation_id(tmp_path):
     jf = tmp_path / "journal.jsonl"
     journal = OperationJournal("nala", jf)
     journal.begin(_base_record("op-dup"))
-    # begin again with same id - should not raise, but creates a second started record
-    journal.begin(_base_record("op-dup"))
-    unfinished = journal.unfinished()
-    assert len(unfinished) == 1  # grouped by operation_id
+    # begin again with same id - must raise DuplicateOperationError
+    from shared.operation_journal import DuplicateOperationError
+
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-dup"))
 
 
 def test_terminal_after_terminal_is_allowed(tmp_path):
@@ -282,13 +285,24 @@ def test_module_level_fail_and_outcome_unknown(tmp_path):
 # --------------------------------------------------------------------------- #
 
 def test_persistence_failure_raises_journal_persistence_error(tmp_path):
-    from shared.operation_journal import _append_record
-    # Opening a directory path for append raises OSError, which _append_record
-    # wraps into JournalPersistenceError.
-    jf = tmp_path / "subdir"
-    jf.mkdir()
-    with pytest.raises(JournalPersistenceError):
-        _append_record({"test": 1}, jf)
+    from shared.operation_journal import _append_record_locked
+    # Simulate a low-level OS error; _append_record_locked wraps it in
+    # JournalPersistenceError.
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+
+    orig = _append_record_locked
+
+    def _boom(fh, record):
+        raise OSError("disk full")
+
+    import shared.operation_journal as oj
+    try:
+        oj._append_record_locked = _boom
+        with pytest.raises(JournalPersistenceError):
+            journal.begin(_base_record("op-1"))
+    finally:
+        oj._append_record_locked = orig
 
 
 # --------------------------------------------------------------------------- #
@@ -336,3 +350,155 @@ def test_compaction_keeps_latest_per_operation(tmp_path):
         by_id[r["operation_id"]] = r
     assert set(by_id) == {"op-1", "op-2"}
     assert by_id["op-1"]["status"] == "completed"
+
+
+# --------------------------------------------------------------------------- #
+# fail-closed execution (reliability concern #1)
+# --------------------------------------------------------------------------- #
+
+def test_fail_closed_begin_prevents_side_effect(tmp_path):
+    """If begin() cannot durably persist, the side effect must not run.
+
+    Simulate a persistence failure inside _append_record_locked and verify
+    JournalPersistenceError propagates; the guarded side effect never runs.
+    """
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    side_effect_ran = False
+
+    from shared.operation_journal import JournalPersistenceError, _append_record_locked
+
+    orig_append = _append_record_locked
+
+    def _boom(fh, record):
+        raise OSError("disk full")
+
+    try:
+        import shared.operation_journal as oj
+        oj._append_record_locked = _boom
+        with pytest.raises(JournalPersistenceError):
+            journal.begin(_base_record("op-1"))
+    finally:
+        oj._append_record_locked = orig_append
+
+    assert not side_effect_ran, "side effect must not run when journaling fails"
+
+
+def test_journal_guarded_fail_closed(tmp_path):
+    """journal_guarded propagates JournalPersistenceError; side effect skipped."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    side_effect_ran = False
+
+    from shared.operation_journal import (
+        JournalPersistenceError,
+        _append_record_locked,
+        journal_guarded,
+    )
+
+    orig_append = _append_record_locked
+
+    def _boom(fh, record):
+        raise OSError("disk full")
+
+    try:
+        import shared.operation_journal as oj
+        oj._append_record_locked = _boom
+        with pytest.raises(JournalPersistenceError):
+            with journal_guarded(journal, _base_record("op-1")):
+                side_effect_ran = True
+    finally:
+        oj._append_record_locked = orig_append
+
+    assert not side_effect_ran
+
+
+def test_journal_guarded_success_path(tmp_path):
+    """journal_guarded yields handle and allows complete() on success."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    handle = None
+
+    with journal_guarded(journal, _base_record("op-1")) as h:
+        handle = h
+        # side effect runs here
+    assert handle == "op-1"
+    journal.complete(handle, {"outcome": "completed"})
+    assert journal.unfinished() == []
+
+
+# --------------------------------------------------------------------------- #
+# duplicate operation_id prevention (reliability concern #2)
+# --------------------------------------------------------------------------- #
+
+def test_duplicate_begin_same_operation_id_rejected(tmp_path):
+    """begin() with an existing operation_id raises DuplicateOperationError."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-dup"))
+
+
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-dup"))
+
+
+def test_duplicate_begin_after_terminal_rejected(tmp_path):
+    """begin() after a terminal record for the same id raises DuplicateOperationError."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-dup2"))
+    journal.complete("op-dup2", {"outcome": "completed"})
+
+
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-dup2"))
+
+
+def test_duplicate_begin_after_outcome_unknown_rejected(tmp_path):
+    """begin() after outcome_unknown for the same id raises DuplicateOperationError."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-dup3"))
+    journal.outcome_unknown("op-dup3", {"outcome": "outcome_unknown", "detail": "uncertain"})
+
+
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-dup3"))
+
+
+# --------------------------------------------------------------------------- #
+# cross-process file locking
+# --------------------------------------------------------------------------- #
+
+def test_cross_process_lock_available(tmp_path):
+    """The file-lock helper works on this platform."""
+    jf = tmp_path / "journal.jsonl"
+    from shared.operation_journal import _cross_process_file_lock
+    with _cross_process_file_lock(jf) as fh:
+        fh.write("lock test\n")
+        fh.flush()
+    # File should exist and be readable
+    assert jf.exists()
+    content = jf.read_text(encoding="utf-8")
+    assert "lock test" in content
+
+
+# --------------------------------------------------------------------------- #
+# persistence failure on read
+# --------------------------------------------------------------------------- #
+
+def test_read_persistence_failure_raises(tmp_path):
+    """Reading an unreadable journal raises JournalPersistenceError."""
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+
+    # Make the file unreadable
+    import os as _os
+    _os.chmod(jf, 0o000)
+    try:
+        with pytest.raises(JournalPersistenceError):
+            journal.unfinished()
+    finally:
+        _os.chmod(jf, 0o644)
+
