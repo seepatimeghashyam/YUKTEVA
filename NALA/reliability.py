@@ -8,10 +8,8 @@ infrastructure coordinated by Nemotron:
   ``turn_id`` and a per-turn ``data`` dict).
 * ``shared.operation_journal`` owns operation persistence and recovery.
 
-The shared operation journal is not present in this checkout yet.  NALA talks
-to this contract dynamically and degrades cleanly while it is missing:
+NALA uses the real ``shared.operation_journal.get_journal("nala")`` API:
 
-``shared.operation_journal``
     ``begin(record) -> handle``
     ``complete(handle, record)``
     ``fail(handle, record)``
@@ -24,9 +22,14 @@ non_idempotent), canonical ``arguments`` (large blobs redacted to a digest),
 ``argument_ref`` (sha256 of the full canonical arguments), ``approval``
 (required/state/identity) and ``started_at``.  Terminal records add
 ``outcome`` (completed / failed / outcome_unknown / denied / cancelled),
-``result`` summary or ``detail`` and ``finished_at``.  NALA never writes its
-own journal file or invents a persistence format; when the shared journal is
-absent journal calls are no-ops and ``journal_available()`` is false.
+``result`` summary or ``detail`` and ``finished_at``.
+
+Protected (non read-only) operations are fail-closed: if the shared journal is
+unavailable, cannot persist the started record, or rejects the operation id as
+a duplicate, the side effect is never executed.  Read-only operations remain
+side-effect free and may proceed without a journal record when persistence is
+unavailable, as allowed by the shared journal contract.  NALA never writes its
+own competing journal file or silently swallows journal persistence errors.
 
 Turn mutable state lives inside the shared ``RuntimeContext.data["nala_state"]``
 dict.  Each turn gets a deep copy, so concurrent turns cannot overwrite each
@@ -81,7 +84,6 @@ _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TURNS = 0
 _CONCURRENT_BATCH = False
 _TURN_IDS = itertools.count(1)
-_OPERATION_IDS = itertools.count(1)
 
 # Canonical operation keys currently executing in this process.  This is not a
 # journal: it is an in-flight duplicate guard.  Persistence belongs to
@@ -318,45 +320,82 @@ def run_in_context(func, *args, **kwargs):
 
 
 # --------------------------------------------------------------- journal glue
-def journal_available():
-    return _optional_module("shared.operation_journal") is not None
+class JournalUnavailableError(RuntimeError):
+    """Protected operation refused because the shared journal is unavailable."""
 
 
-def _journal():
-    mod = _optional_module("shared.operation_journal")
+_JOURNAL_METHODS = ("begin", "complete", "fail", "outcome_unknown", "unfinished")
+
+
+def _journal_module():
+    """Return the shared journal module/object, or None when it is absent."""
+    try:
+        return importlib.import_module("shared.operation_journal")
+    except ImportError:
+        return None
+
+
+def _journal_backend(required=False, operation=None):
+    """Resolve the shared journal through its real public contract.
+
+    With ``required=True``, missing modules and missing/invalid journal
+    interfaces raise :class:`JournalUnavailableError` instead of silently
+    degrading to a no-op.
+    """
+    mod = _journal_module()
     if mod is None:
+        if required:
+            raise JournalUnavailableError(
+                f"shared.operation_journal is unavailable; protected operation "
+                f"{operation or 'unknown'!r} was refused.")
         return None
     getter = getattr(mod, "get_journal", None)
-    if getter is not None:
+    if callable(getter):
         try:
-            return getter(JOURNAL_AGENT)
+            backend = getter(JOURNAL_AGENT)
         except TypeError:
-            try:
-                return getter()
-            except Exception:
-                return None
-        except Exception:
-            return None
-    return mod
+            backend = getter()
+    else:
+        backend = mod
+    missing = [name for name in _JOURNAL_METHODS
+               if not callable(getattr(backend, name, None))]
+    if missing:
+        if required:
+            raise JournalUnavailableError(
+                "shared.operation_journal does not implement the required "
+                f"interface ({', '.join(missing)} missing); protected operation "
+                f"{operation or 'unknown'!r} was refused.")
+        return None
+    return backend
 
 
-def _journal_call(name, *args, **kwargs):
-    backend = _journal()
-    if backend is None:
-        return None
-    fn = getattr(backend, name, None)
-    if fn is None:
-        return None
+def journal_available():
     try:
-        return fn(*args, **kwargs)
-    except TypeError:
-        # Tolerate keyword-based implementations of the same contract.
-        try:
-            return fn(**kwargs)
-        except Exception:
-            return None
+        return _journal_backend(required=False) is not None
     except Exception:
-        return None
+        return False
+
+
+def _is_duplicate_error(exc):
+    mod = _journal_module()
+    dup = getattr(mod, "DuplicateOperationError", None) if mod is not None else None
+    if isinstance(dup, type) and isinstance(exc, dup):
+        return True
+    return type(exc).__name__ == "DuplicateOperationError"
+
+
+def _is_persistence_error(exc):
+    mod = _journal_module()
+    cls = getattr(mod, "JournalPersistenceError", None) if mod is not None else None
+    if isinstance(cls, type) and isinstance(exc, cls):
+        return True
+    return type(exc).__name__ in (
+        "JournalPersistenceError", "DuplicateOperationError")
+
+
+def _new_operation_id():
+    # Unique across restarts: the shared journal rejects a repeated operation_id.
+    return f"{JOURNAL_AGENT}-{uuid.uuid4().hex}"
 
 
 def operation_kind(name):
@@ -400,7 +439,7 @@ def _record(operation, args, kind, approval=None, detail=None):
     ctx = current_context()
     record = {
         "operation": operation,
-        "operation_id": f"{JOURNAL_AGENT}-{next(_OPERATION_IDS)}",
+        "operation_id": _new_operation_id(),
         "conversation_id": (ctx.conversation_id if ctx
                             else _BASE_STATE.get("conversation_id") or "none"),
         "turn_id": (ctx.turn_id if ctx else _BASE_STATE.get("turn_id") or "none"),
@@ -429,25 +468,42 @@ def previously_completed(record):
     if record["kind"] == OPERATION_READ_ONLY:
         return False
     ledger = _ledger().setdefault("_operations", {})
-    return ledger.get(_ledger_key(record)) == "completed"
+    return ledger.get(_ledger_key(record)) in ("completed", "outcome_unknown")
 
 
 def mark_blocked(operation, args, kind, outcome, approval=None, detail=None):
-    """Record an operation that never reached execution (denied/cancelled)."""
-    if not journal_available():
+    """Record an operation that never reached execution (denied/cancelled).
+
+    Protected operations fail closed when the shared journal is unavailable.
+    """
+    backend = _journal_backend(
+        required=(kind != OPERATION_READ_ONLY), operation=operation)
+    if backend is None:
         return
     record = _record(operation, args, kind, approval=approval, detail=detail)
     record["outcome"] = outcome
     record["finished_at"] = _now()
-    handle = _journal_call("begin", record)
-    _journal_call("fail" if outcome != "completed" else "complete", handle, record)
+    try:
+        handle = backend.begin(record)
+    except Exception as exc:
+        if _is_duplicate_error(exc):
+            raise OperationBlocked(
+                f"{operation} was refused by the operation journal: duplicate "
+                "operation_id; the action was not executed.") from exc
+        if kind != OPERATION_READ_ONLY:
+            raise
+        return
+    if outcome == "completed":
+        backend.complete(handle, record)
+    else:
+        backend.fail(handle, record)
 
 
-def uncertain_operation(record):
+def uncertain_operation(record, required=False):
     """True when the shared journal already has this key in an unknown state."""
     if record["kind"] != OPERATION_NON_IDEMPOTENT:
         return False
-    rows = unfinished_operations()
+    rows = unfinished_operations(required=required)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -473,28 +529,40 @@ def _result_summary(result):
     }
 
 
+def _record_terminal(backend, handle, method_name, record):
+    """Write one terminal journal state using the shared public API."""
+    fn = getattr(backend, method_name)
+    fn(handle, record)
+
+
 def run_operation(operation, args, fn, approval=None, result_is_error=None):
     """Persist, execute and finish one tool operation.
 
-    ``fn`` is the real dispatch callable.  The record is written *before* the
-    side effect.  Non-idempotent operations are never automatically replayed:
-    an exact key that completed in this turn is refused, and one that the
-    shared journal reports as unknown/running is refused too.
+    ``fn`` is the real dispatch callable.  The started record is written
+    *before* the side effect.  Protected operations fail closed when the
+    journal is unavailable, cannot persist, or reports a duplicate id.
+    Non-idempotent operations are never automatically replayed: an exact key
+    that already completed or became uncertain in this turn is refused, and
+    one that the shared journal reports as unknown/running is refused too.
     """
     kind = operation_kind(operation)
     record = _record(operation, args, kind, approval=approval)
+    protected = kind != OPERATION_READ_ONLY
 
-    if kind != OPERATION_READ_ONLY and previously_completed(record):
-        raise OperationBlocked(
-            f"{operation} with these exact arguments already completed this turn; "
-            "its side effect must not be repeated.")
-    if uncertain_operation(record):
-        raise OperationBlocked(
-            f"{operation} has an outcome_unknown result in the recovery journal; "
-            "inspect it with /recovery before retrying this side effect.")
+    if protected:
+        if previously_completed(record):
+            raise OperationBlocked(
+                f"{operation} with these exact arguments already completed or "
+                "has an uncertain outcome this turn; its side effect must not "
+                "be repeated.")
+        if uncertain_operation(record, required=True):
+            raise OperationBlocked(
+                f"{operation} has an outcome_unknown result in the recovery "
+                "journal; inspect it with /recovery before retrying this "
+                "side effect.")
 
     key = _ledger_key(record)
-    if kind != OPERATION_READ_ONLY:
+    if protected:
         with _ACTIVE_LOCK:
             duplicate = key in _ACTIVE_OPERATIONS
             if not duplicate:
@@ -504,71 +572,99 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
                 f"{operation} with these exact arguments is already running; "
                 "the duplicate was not started.")
 
-    handle = _journal_call("begin", record)
     try:
-        result = fn()
-    except BaseException as exc:  # noqa: BLE001 - journal then re-raise
-        if kind == OPERATION_NON_IDEMPOTENT:
-            # A cancellation or unexpected exception can happen after a partial
-            # side effect.  Never claim failure when the outcome is unknown.
-            done = dict(record, outcome="outcome_unknown",
-                        detail=f"{type(exc).__name__}: {exc}",
-                        finished_at=_now())
-            _journal_call("outcome_unknown", handle, done)
+        backend = _journal_backend(required=protected, operation=operation)
+        if backend is None:
+            # Only read-only operations may run without the shared journal.
+            return fn()
+
+        handle = None
+        try:
+            handle = backend.begin(record)
+        except Exception as exc:
+            if _is_duplicate_error(exc):
+                raise OperationBlocked(
+                    f"{operation} was refused by the operation journal: "
+                    "duplicate operation_id; the action was not executed."
+                ) from exc
+            if protected or not _is_persistence_error(exc):
+                raise
+            # Read-only operations are side-effect free and may proceed even
+            # when the journal cannot persist a record.
+            handle = None
+
+        try:
+            result = fn()
+        except BaseException as exc:  # noqa: BLE001 - journal then re-raise
+            if handle is not None:
+                if kind == OPERATION_NON_IDEMPOTENT:
+                    # A cancellation or unexpected exception can happen after a
+                    # partial side effect.  Never claim failure when uncertain.
+                    done = dict(record, outcome="outcome_unknown",
+                                detail=f"{type(exc).__name__}: {exc}",
+                                finished_at=_now())
+                    _record_terminal(backend, handle, "outcome_unknown", done)
+                else:
+                    done = dict(record, outcome="failed",
+                                detail=f"{type(exc).__name__}: {exc}",
+                                finished_at=_now())
+                    _record_terminal(backend, handle, "fail", done)
+            raise
         else:
-            done = dict(record, outcome="failed",
-                        detail=f"{type(exc).__name__}: {exc}",
-                        finished_at=_now())
-            _journal_call("fail", handle, done)
-        raise
-    else:
-        failed = bool(result_is_error and result_is_error(result))
-        if failed:
-            outcome = "failed"
-        elif result is None or not str(result).strip():
-            outcome = ("outcome_unknown" if kind == OPERATION_NON_IDEMPOTENT
-                       else "failed")
-        else:
-            outcome = "completed"
-        done = dict(record, outcome=outcome, result=_result_summary(result),
-                    finished_at=_now())
-        if outcome == "completed":
-            _journal_call("complete", handle, done)
-        elif outcome == "outcome_unknown":
-            _journal_call("outcome_unknown", handle, done)
-        else:
-            _journal_call("fail", handle, done)
-        if kind != OPERATION_READ_ONLY:
-            ledger = _ledger().setdefault("_operations", {})
-            ledger[key] = outcome
-        return result
+            failed = bool(result_is_error and result_is_error(result))
+            if failed:
+                outcome = "failed"
+            elif result is None or not str(result).strip():
+                outcome = ("outcome_unknown" if kind == OPERATION_NON_IDEMPOTENT
+                           else "failed")
+            else:
+                outcome = "completed"
+            if handle is not None:
+                done = dict(record, outcome=outcome,
+                            result=_result_summary(result),
+                            finished_at=_now())
+                if outcome == "completed":
+                    _record_terminal(backend, handle, "complete", done)
+                elif outcome == "outcome_unknown":
+                    _record_terminal(backend, handle, "outcome_unknown", done)
+                else:
+                    _record_terminal(backend, handle, "fail", done)
+            if protected:
+                ledger = _ledger().setdefault("_operations", {})
+                ledger[key] = outcome
+            return result
     finally:
-        if kind != OPERATION_READ_ONLY:
+        if protected:
             with _ACTIVE_LOCK:
                 _ACTIVE_OPERATIONS.discard(key)
 
 
-def unfinished_operations():
-    rows = _journal_call("unfinished", agent=JOURNAL_AGENT)
-    if rows is None:
-        rows = _journal_call("unfinished")
-    if rows is None:
+def unfinished_operations(required=False):
+    backend = _journal_backend(required=required, operation="recovery")
+    if backend is None:
         return []
-    try:
-        return list(rows)
-    except TypeError:
-        return []
+    rows = backend.unfinished(agent=JOURNAL_AGENT)
+    return list(rows)
 
 
 def recovery_info():
     """Recovery view NALA exposes to the person (never an automatic replay)."""
     available = journal_available()
-    rows = unfinished_operations() if available else []
+    rows = []
+    error = None
+    if available:
+        try:
+            rows = unfinished_operations(required=True)
+        except Exception as exc:  # report read failures explicitly, never replay
+            error = f"{type(exc).__name__}: {exc}"
     unknown = [r for r in rows if isinstance(r, dict)
                and str(r.get("outcome") or r.get("status") or "").lower()
                in ("outcome_unknown", "unknown")]
     if not available:
-        message = "No shared operation journal is installed; recovery is unavailable."
+        message = ("No shared operation journal is installed; recovery is "
+                   "unavailable and protected operations are refused.")
+    elif error:
+        message = f"Operation journal recovery failed: {error}"
     elif rows:
         message = (f"{len(rows)} unfinished operation(s), {len(unknown)} with an "
                    "outcome_unknown side effect. Inspect them before retrying.")
@@ -578,5 +674,6 @@ def recovery_info():
         "journal_available": available,
         "unfinished": rows,
         "outcome_unknown": unknown,
+        "error": error,
         "message": message,
     }

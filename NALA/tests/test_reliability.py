@@ -463,12 +463,8 @@ def test_recovery_interface_exposes_unfinished_and_missing_journal(nala, journal
 
     # Without the shared journal, degradation is explicit and safe.
     import sys
-    saved = sys.modules.pop("shared.operation_journal", None)
-    import shared
-    had_attr = hasattr(shared, "operation_journal")
-    saved_attr = getattr(shared, "operation_journal", None)
-    if had_attr:
-        delattr(shared, "operation_journal")
+    saved = sys.modules.get("shared.operation_journal")
+    sys.modules["shared.operation_journal"] = None
     try:
         assert reliability.journal_available() is False
         offline = reliability.recovery_info()
@@ -477,8 +473,8 @@ def test_recovery_interface_exposes_unfinished_and_missing_journal(nala, journal
     finally:
         if saved is not None:
             sys.modules["shared.operation_journal"] = saved
-        if had_attr:
-            shared.operation_journal = saved_attr
+        else:
+            sys.modules.pop("shared.operation_journal", None)
 
 
 def test_guard_security_behavior_is_preserved_for_workspace_escape(nala, journal, tmp_path):
