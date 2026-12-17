@@ -9,12 +9,16 @@ Both are deliberately single-file; shared tests and CI live at the root.
 - Lint: `python -m ruff check .`
 - Score: `python NALA/scorecard/run_agent_evals.py`
 - NALA: `python NALA/NALA.py`
-- PARTH UI: `python PARTH/parth_ui.py`
+- PARTH UI: `python PARTH/parth_ui.py` (legacy; kept until desktop parity)
+- Runtime sidecar: `python -m runtime.server` (`tests/test_runtime_server.py`)
+- Desktop: from `desktop/` run `npm ci`, `npm run check`, `npm test`, `npm run build`
 
 ## Layout
 
 - `NALA/NALA.py` — engineering agent + tools. `PARTH/PARTH.py` — conversational core.
-- `PARTH/parth_ui.py` + `*.html` — stdlib server and UI.
+- `PARTH/parth_ui.py` + `*.html` — legacy stdlib server and browser UI.
+- `desktop/` — Tauri 2 + React shell; `runtime/` — local HTTP/SSE sidecar.
+- `docs/DESKTOP_INTEGRATION_PLAN.md` — phased integration plan.
 - `tests/` — covers both agents. `.github/workflows/ci.yml` runs Windows + Linux.
 
 ## Conventions

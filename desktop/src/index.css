@@ -1,0 +1,823 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   YUKTEVA design tokens (Tailwind v4 theme)
+   Dark "Obsidian" is the default; `.light` switches to "Ivory".
+--------------------------------------------------------------------------- */
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+    BlinkMacSystemFont, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui,
+    -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace,
+    monospace;
+
+  --color-bg: #0d0d10;
+  --color-surface: #131317;
+  --color-surface-2: #19191f;
+  --color-surface-3: #22222b;
+  --color-line: #22222b;
+  --color-line-strong: #343440;
+  --color-ink: #f2ede3;
+  --color-ink-2: #b0a99e;
+  --color-ink-3: #7f786f;
+  --color-gold: #e2a355;
+  --color-gold-2: #c98532;
+  --color-teal: #58b8b1;
+  --color-teal-2: #36918b;
+  --color-danger: #e28383;
+  --color-ok: #6cc493;
+}
+
+html.light {
+  --color-bg: #f7f7f4;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f4f0;
+  --color-surface-3: #eae9e4;
+  --color-line: #e9e8e3;
+  --color-line-strong: #d3d1ca;
+  --color-ink: #191918;
+  --color-ink-2: #53524d;
+  --color-ink-3: #7c7a73;
+  --color-gold: #a45d0d;
+  --color-gold-2: #854a07;
+  --color-teal: #0e706a;
+  --color-teal-2: #0a5954;
+  --color-danger: #b23f3f;
+  --color-ok: #257a4b;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
+  html.light {
+    color-scheme: light;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* App chrome behaves like a native desktop shell: labels are not selectable,
+     while conversation content stays fully selectable for copying. */
+  nav,
+  aside,
+  header {
+    user-select: none;
+  }
+
+  .markdown-body,
+  .allow-select {
+    user-select: text;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+
+  input,
+  textarea {
+    font-family: inherit;
+  }
+
+  textarea:focus-visible {
+    outline: none;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-gold) 28%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--color-gold) 65%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+/* Keep the scrollbar gutter reserved so content does not jump sideways when a
+   conversation crosses from a few lines to a scrollable one. */
+.scroll-stable {
+  scrollbar-gutter: stable;
+}
+
+/* ---------------------------------------------------------------------------
+   Scrollbars
+--------------------------------------------------------------------------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-3);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* ---------------------------------------------------------------------------
+   Surfaces with a subtle agent-tinted ambient glow
+--------------------------------------------------------------------------- */
+.chat-canvas-parth {
+  background:
+    radial-gradient(
+      820px 380px at 78% -12%,
+      color-mix(in srgb, var(--color-gold) 7%, transparent),
+      transparent 65%
+    ),
+    var(--color-bg);
+}
+
+.chat-canvas-nala {
+  background:
+    radial-gradient(
+      820px 380px at 78% -12%,
+      color-mix(in srgb, var(--color-teal) 7%, transparent),
+      transparent 65%
+    ),
+    var(--color-bg);
+}
+
+/* Ivory: a bright porcelain canvas with airy accent washes and a soft top light. */
+html.light .chat-canvas-parth {
+  background:
+    radial-gradient(1100px 520px at 88% -18%, rgba(236, 176, 92, 0.26), transparent 60%),
+    radial-gradient(760px 520px at -12% 112%, rgba(88, 184, 177, 0.14), transparent 62%),
+    radial-gradient(620px 420px at 50% 28%, rgba(255, 255, 255, 0.9), transparent 72%),
+    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f0f0ec 100%);
+}
+
+html.light .chat-canvas-nala {
+  background:
+    radial-gradient(1100px 520px at 88% -18%, rgba(88, 184, 177, 0.24), transparent 60%),
+    radial-gradient(760px 520px at -12% 112%, rgba(236, 176, 92, 0.14), transparent 62%),
+    radial-gradient(620px 420px at 50% 28%, rgba(255, 255, 255, 0.9), transparent 72%),
+    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f0f0ec 100%);
+}
+
+/* Agent-tinted glow blobs read as warm light in Ivory instead of brown smudges. */
+html.light .ambient-glow-gold {
+  background: #eab066;
+}
+
+html.light .ambient-glow-teal {
+  background: #78c9c3;
+}
+
+.composer-shell {
+  border: 1px solid var(--color-line-strong);
+  background: color-mix(in srgb, var(--color-surface-2) 90%, transparent);
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.9);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.composer-parth:focus-within {
+  border-color: color-mix(in srgb, var(--color-gold) 55%, var(--color-line-strong));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--color-gold) 10%, transparent),
+    0 18px 40px -24px rgba(0, 0, 0, 0.9);
+}
+
+.composer-nala:focus-within {
+  border-color: color-mix(in srgb, var(--color-teal) 55%, var(--color-line-strong));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--color-teal) 10%, transparent),
+    0 18px 40px -24px rgba(0, 0, 0, 0.9);
+}
+
+html.light .composer-shell {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 18px 40px -28px rgba(48, 42, 32, 0.34),
+    0 2px 8px rgba(48, 42, 32, 0.05);
+}
+
+html.light .composer-parth:focus-within {
+  border-color: color-mix(in srgb, var(--color-gold) 36%, var(--color-line-strong));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--color-gold) 8%, transparent),
+    0 16px 36px -28px rgba(48, 42, 32, 0.34);
+}
+
+html.light .composer-nala:focus-within {
+  border-color: color-mix(in srgb, var(--color-teal) 36%, var(--color-line-strong));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--color-teal) 8%, transparent),
+    0 16px 36px -28px rgba(48, 42, 32, 0.34);
+}
+
+.ambient-glow-gold {
+  background: var(--color-gold);
+}
+
+.ambient-glow-teal {
+  background: var(--color-teal);
+}
+
+/* ---------------------------------------------------------------------------
+   Markdown body
+--------------------------------------------------------------------------- */
+.markdown-body {
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body p {
+  margin: 0 0 0.8rem;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-ink);
+}
+
+.markdown-body h1 {
+  font-size: 1.3rem;
+  line-height: 1.3;
+  margin: 1.25rem 0 0.55rem;
+}
+
+.markdown-body h2 {
+  font-size: 1.12rem;
+  line-height: 1.35;
+  margin: 1.2rem 0 0.5rem;
+}
+
+.markdown-body h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.4rem;
+}
+
+.markdown-body h4 {
+  font-size: 0.92rem;
+  margin: 0.9rem 0 0.35rem;
+}
+
+.markdown-body strong {
+  font-weight: 650;
+  color: var(--color-ink);
+}
+
+.markdown-body em {
+  font-style: italic;
+}
+
+.markdown-body a {
+  color: var(--color-gold);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-gold) 45%, transparent);
+  text-underline-offset: 3px;
+  transition: color 0.15s ease;
+}
+
+.markdown-body a:hover {
+  color: var(--color-gold-2);
+}
+
+.markdown-body ul {
+  list-style: disc;
+  margin: 0.45rem 0 0.85rem;
+  padding-left: 1.15rem;
+}
+
+.markdown-body ol {
+  list-style: decimal;
+  margin: 0.45rem 0 0.85rem;
+  padding-left: 1.3rem;
+}
+
+.markdown-body li {
+  margin: 0.3rem 0;
+  padding-left: 0.2rem;
+}
+
+.markdown-body li::marker {
+  color: var(--color-ink-3);
+}
+
+.markdown-body li > p {
+  margin-bottom: 0.4rem;
+}
+
+.markdown-body li > ul,
+.markdown-body li > ol {
+  margin-top: 0.3rem;
+  margin-bottom: 0.3rem;
+}
+
+.markdown-body blockquote {
+  margin: 0.8rem 0;
+  padding: 0.55rem 0.9rem;
+  border-left: 2px solid color-mix(in srgb, var(--color-gold) 65%, transparent);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  color: var(--color-ink-2);
+}
+
+.markdown-body blockquote p {
+  margin: 0;
+}
+
+.markdown-body hr {
+  border: 0;
+  border-top: 1px solid var(--color-line);
+  margin: 1.2rem 0;
+}
+
+.markdown-body :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 0.14em 0.4em;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-gold) 18%, var(--color-line));
+  background: color-mix(in srgb, var(--color-gold) 8%, transparent);
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.markdown-body th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--color-ink-2);
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-line-strong);
+  white-space: nowrap;
+}
+
+.markdown-body td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: top;
+}
+
+.markdown-body tr:last-child td {
+  border-bottom: 0;
+}
+
+.markdown-body img {
+  max-width: 100%;
+  border-radius: 12px;
+}
+
+/* ---------------------------------------------------------------------------
+   Code blocks (always dark for consistent syntax contrast)
+--------------------------------------------------------------------------- */
+.code-shell {
+  margin: 0.85rem 0;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid #262631;
+  background: #0a0a0d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px 7px 14px;
+  border-bottom: 1px solid #1c1c25;
+  background: #0f0f13;
+}
+
+.code-lang {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #8a8490;
+}
+
+.code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: #a8a2ad;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.code-copy:hover {
+  background: #1c1c24;
+  color: #f2ede3;
+}
+
+.code-copy[data-state="copied"] {
+  color: #6cc493;
+}
+
+.code-copy[data-state="failed"] {
+  color: #e28383;
+}
+
+.code-pre {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.code-pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  color: #e6e1d6;
+  white-space: pre;
+}
+
+/* highlight.js tokens — tuned to the YUKTEVA palette */
+.hljs {
+  color: #e6e1d6;
+  background: transparent;
+}
+.hljs-comment,
+.hljs-quote {
+  color: #7e7a86;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-type {
+  color: #e2a355;
+}
+.hljs-string,
+.hljs-attr,
+.hljs-addition,
+.hljs-regexp {
+  color: #8fd3b6;
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+  color: #d99b7c;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: #8fc7e8;
+}
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params {
+  color: #e6e1d6;
+}
+.hljs-built_in,
+.hljs-builtin-name {
+  color: #c6a8f0;
+}
+.hljs-meta,
+.hljs-punctuation {
+  color: #8a8490;
+}
+.hljs-deletion {
+  color: #e28383;
+}
+
+/* Ivory code blocks use a soft paper surface with light-tuned syntax colors. */
+html.light .code-shell {
+  border-color: #e3e1da;
+  background: #fbfaf7;
+  box-shadow:
+    0 1px 2px rgba(31, 28, 22, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+html.light .code-head {
+  border-bottom-color: #eae8e1;
+  background: #f4f3ef;
+}
+
+html.light .code-lang {
+  color: #7c7a73;
+}
+
+html.light .code-copy {
+  color: #5f5d56;
+}
+
+html.light .code-copy:hover {
+  background: #e8e6e0;
+  color: #191918;
+}
+
+html.light .code-copy[data-state="copied"] {
+  color: #257a4b;
+}
+
+html.light .code-copy[data-state="failed"] {
+  color: #b23f3f;
+}
+
+html.light .code-pre code,
+html.light .hljs {
+  color: #2a2926;
+}
+
+html.light .hljs-comment,
+html.light .hljs-quote {
+  color: #8b887f;
+}
+
+html.light .hljs-keyword,
+html.light .hljs-selector-tag,
+html.light .hljs-literal,
+html.light .hljs-type {
+  color: #9a5308;
+}
+
+html.light .hljs-string,
+html.light .hljs-attr,
+html.light .hljs-addition,
+html.light .hljs-regexp {
+  color: #1c7a56;
+}
+
+html.light .hljs-number,
+html.light .hljs-symbol,
+html.light .hljs-bullet {
+  color: #b0562a;
+}
+
+html.light .hljs-title,
+html.light .hljs-title.function_,
+html.light .hljs-section {
+  color: #1f6ea8;
+}
+
+html.light .hljs-variable,
+html.light .hljs-template-variable,
+html.light .hljs-params {
+  color: #2a2926;
+}
+
+html.light .hljs-built_in,
+html.light .hljs-builtin-name {
+  color: #6f4bb0;
+}
+
+html.light .hljs-meta,
+html.light .hljs-punctuation {
+  color: #8b887f;
+}
+
+html.light .hljs-deletion {
+  color: #b23f3f;
+}
+
+/* ---------------------------------------------------------------------------
+   Motion
+--------------------------------------------------------------------------- */
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.msg-enter {
+  animation: msg-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-enter {
+  animation: view-in 0.25s ease both;
+}
+
+@keyframes caret-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  95% {
+    opacity: 0.15;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  animation: caret-blink 1s steps(1) infinite;
+}
+
+.stream-caret-gold {
+  background: var(--color-gold);
+}
+
+.stream-caret-teal {
+  background: var(--color-teal);
+}
+
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.typing-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.35;
+  animation: typing-bounce 1.1s ease-in-out infinite;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.3;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.soft-pulse {
+  animation: soft-pulse 2s ease-in-out infinite;
+}
+
+@keyframes spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Keep the empty state usable on short windows (600px tall is the minimum). */
+@media (max-height: 690px) {
+  .empty-compact {
+    padding-top: 0.9rem;
+    padding-bottom: 0.9rem;
+  }
+
+  .empty-compact .empty-orb {
+    margin-bottom: 0.7rem;
+  }
+
+  .empty-compact .empty-orb > div:first-child {
+    width: 3.5rem;
+    height: 3.5rem;
+    margin: 0;
+  }
+
+  .empty-compact .empty-orb > div:last-child {
+    width: 3.25rem;
+    height: 3.25rem;
+    border-radius: 1rem;
+    font-size: 1.3rem;
+  }
+
+  .empty-compact .empty-sub {
+    display: none;
+  }
+
+  .empty-compact .empty-suggestions {
+    margin-top: 1rem;
+  }
+
+  .empty-compact .empty-note {
+    margin-top: 0.65rem;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Small shared pieces
+--------------------------------------------------------------------------- */
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface-2);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+}

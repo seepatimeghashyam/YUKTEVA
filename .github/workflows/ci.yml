@@ -29,9 +29,30 @@ jobs:
           python -m ruff check --output-format=github .
       - name: Compile
         run: |
-          python -m py_compile NALA/NALA.py PARTH/PARTH.py PARTH/parth_ui.py PARTH/tts_speak.py PARTH/stt.py PARTH/docs.py shared/guard.py
-          python -m compileall -q PARTH/evals
+          python -m py_compile NALA/NALA.py PARTH/PARTH.py PARTH/parth_ui.py PARTH/tts_speak.py PARTH/stt.py PARTH/docs.py shared/guard.py runtime/server.py runtime/__init__.py
+          python -m compileall -q PARTH/evals runtime
       - name: Test
         run: python -m pytest -q tests
         env:
           PARTH_NO_TTS: "1"
+
+  desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run check
+      - name: Test
+        run: npm test
+      - name: Build frontend
+        run: npm run build

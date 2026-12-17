@@ -21,12 +21,26 @@ associated with engineering and constructing Rama Setu in the Ramayana.
 
 ```
 python NALA/NALA.py         # engineering agent, in the terminal
-python PARTH/parth_ui.py    # PARTH's chat + voice in your browser
+python PARTH/parth_ui.py    # PARTH's chat + voice in your browser (legacy UI)
+python -m runtime.server    # local runtime sidecar for the desktop shell
 ```
 
 The workspace is split by agent: `NALA/` holds the engineering agent (its memory
 and log live there), `PARTH/` holds the conversational agent, UI, voice stack,
 docs index, evals and models, and the tests/CI at the root cover both.
+
+### Desktop app (integration in progress)
+
+`desktop/` holds the Tauri 2 + React desktop shell (PARTH and NALA workspaces,
+streaming markdown, Obsidian/Ivory themes). `runtime/` is the loopback-only
+HTTP/SSE sidecar the shell launches; Phase 1 currently exposes an authenticated
+`/health` endpoint and imports PARTH/NALA lazily. Turn wiring, approvals and
+packaging land in the following phases — see
+[`docs/DESKTOP_INTEGRATION_PLAN.md`](docs/DESKTOP_INTEGRATION_PLAN.md).
+
+The legacy browser UI (`PARTH/parth_ui.py` + `PARTH/chat.html`) stays until its
+voice, upload, screen-capture and approval features reach parity in the desktop
+app.
 
 ---
 

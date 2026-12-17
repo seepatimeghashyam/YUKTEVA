@@ -1,0 +1,35 @@
+[package]
+name = "yukteva"
+version = "1.0.0"
+description = "YUKTEVA - PARTH & NALA desktop assistant"
+authors = ["YUKTEVA"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "yukteva_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5.4", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.10.0", features = [] }
+tauri-plugin-log = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri = { version = "2.10.0" }
+tokio = { version = "1", features = ["sync", "time"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+tauri-plugin-window-state = "2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -37,6 +37,13 @@ parth/evals/ctx_bench_results.json
 # Agent scorecard artifacts
 NALA/scorecard/last_run.json
 
+# Desktop (Tauri) build artifacts and dependencies
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/*.log
+
 # Salvaged archive (external material, not part of YUKTEVA source)
 archive/
 

@@ -1,0 +1,452 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Keyboard,
+  Palette,
+  Radio,
+  RotateCw,
+} from 'lucide-react';
+import { AGENTS, AGENT_ORDER, type AgentId } from '../lib/agents';
+import type { ConnectionStatus } from '../lib/backend';
+import type { Theme } from '../lib/theme';
+import { AgentAvatar, YuktevaMark } from './Logo';
+
+interface SettingsViewProps {
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
+  activeAgent: AgentId;
+  onSelectAgent: (agent: AgentId) => void;
+  connectionStatus: ConnectionStatus;
+  connectionError: string | null;
+  onRetryConnection: () => void;
+  onBack: () => void;
+  transportLabel: string;
+}
+
+const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
+  { label: 'New conversation', keys: ['Ctrl', 'N'] },
+  { label: 'Switch to PARTH', keys: ['Ctrl', '1'] },
+  { label: 'Switch to NALA', keys: ['Ctrl', '2'] },
+  { label: 'Open or close settings', keys: ['Ctrl', ','] },
+  { label: 'Send message', keys: ['Enter'] },
+  { label: 'New line in message', keys: ['Shift', 'Enter'] },
+  { label: 'Close settings', keys: ['Esc'] },
+];
+
+export function SettingsView({
+  theme,
+  onThemeChange,
+  activeAgent,
+  onSelectAgent,
+  connectionStatus,
+  connectionError,
+  onRetryConnection,
+  onBack,
+  transportLabel,
+}: SettingsViewProps) {
+  const runtimeBadge =
+    connectionStatus === 'error'
+      ? { label: 'Offline', classes: 'border-danger/25 bg-danger/10 text-danger' }
+      : connectionStatus === 'loading'
+        ? { label: 'Connecting', classes: 'border-line-strong bg-surface-2 text-ink-2' }
+        : { label: 'Active · simulated', classes: 'border-gold/25 bg-gold/10 text-gold' };
+
+  return (
+    <main className="chat-canvas-parth flex h-full min-w-0 flex-1 flex-col">
+      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-line bg-bg px-6">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to chats"
+          className="grid h-8 w-8 place-items-center rounded-lg text-ink-2 transition-colors duration-200 hover:bg-surface-2 hover:text-ink active:scale-95"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <h1 className="font-display text-[14.5px] font-medium tracking-[-0.01em] text-ink">
+          Settings
+        </h1>
+        <span className="ml-auto text-[11px] text-ink-3">Changes apply immediately</span>
+      </header>
+
+      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
+        <div className="view-enter mx-auto w-full max-w-[720px] space-y-9 px-6 py-8">
+          {/* Appearance */}
+          <section aria-labelledby="settings-appearance">
+            <div className="mb-3 flex items-start gap-2.5">
+              <Palette className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+              <div>
+                <h2
+                  id="settings-appearance"
+                  className="font-display text-[13px] font-semibold text-ink"
+                >
+                  Appearance
+                </h2>
+                <p className="mt-0.5 text-[12px] text-ink-3">
+                  Pick the palette that feels right on this device.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-line bg-surface/70 p-4">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-ink">Theme</div>
+                  <div className="mt-0.5 text-[11.5px] text-ink-3">
+                    Obsidian is made for long sessions in the dark; Ivory is softer in daylight.
+                  </div>
+                </div>
+                <span className="hidden shrink-0 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10.5px] font-medium text-ink-2 sm:inline-flex">
+                  {theme === 'dark' ? 'Obsidian' : 'Ivory'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <ThemeTile
+                  name="Obsidian"
+                  hint="Deep dark · default"
+                  selected={theme === 'dark'}
+                  onSelect={() => onThemeChange('dark')}
+                  variant="dark"
+                />
+                <ThemeTile
+                  name="Ivory"
+                  hint="Clean daylight"
+                  selected={theme === 'light'}
+                  onSelect={() => onThemeChange('light')}
+                  variant="light"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Agents */}
+          <section aria-labelledby="settings-agents">
+            <div className="mb-3">
+              <h2 id="settings-agents" className="font-display text-[13px] font-semibold text-ink">
+                Agents
+              </h2>
+              <p className="mt-0.5 text-[12px] text-ink-3">
+                PARTH reasons and researches; NALA builds and works with tools. The active agent
+                owns the workspace on the left.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {AGENT_ORDER.map((agent) => {
+                const meta = AGENTS[agent];
+                const selected = agent === activeAgent;
+                const isParth = agent === 'parth';
+                const selectedClasses = isParth
+                  ? 'border-gold/45 bg-gold/[0.06] shadow-[0_0_0_1px_rgba(226,163,85,0.12)]'
+                  : 'border-teal/45 bg-teal/[0.06] shadow-[0_0_0_1px_rgba(88,184,177,0.12)]';
+                const checkClasses = isParth
+                  ? 'border-gold bg-gold text-bg'
+                  : 'border-teal bg-teal text-bg';
+
+                return (
+                  <button
+                    key={agent}
+                    type="button"
+                    onClick={() => onSelectAgent(agent)}
+                    aria-pressed={selected}
+                    className={`flex flex-col rounded-2xl border p-4 text-left transition-all duration-200 active:scale-[0.995] ${
+                      selected
+                        ? selectedClasses
+                        : 'border-line bg-surface/70 hover:border-line-strong hover:bg-surface-2/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <AgentAvatar agent={agent} size="lg" />
+                      <span
+                        className={`grid h-5 w-5 place-items-center rounded-full border transition-colors ${
+                          selected ? checkClasses : 'border-line-strong text-transparent'
+                        }`}
+                      >
+                        {selected && <Check className="h-3 w-3" strokeWidth={3} />}
+                      </span>
+                    </div>
+                    <div className="mt-3 flex items-center gap-2">
+                      <span className="font-display text-[14px] font-semibold tracking-[0.06em] text-ink">
+                        {meta.name}
+                      </span>
+                      <span className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                        {meta.tagline}
+                      </span>
+                    </div>
+                    <p className="mt-2 flex-1 text-[12px] leading-relaxed text-ink-2">
+                      {meta.description}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between text-[11px] text-ink-3">
+                      <span className={selected ? (isParth ? 'text-gold' : 'text-teal') : ''}>
+                        {selected ? 'Active agent' : 'Set as active'}
+                      </span>
+                      <span className="kbd">{meta.shortcut}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex items-start gap-3 rounded-xl border border-line bg-surface/50 px-4 py-3">
+              <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-ink-3" />
+              <p className="text-[12px] leading-relaxed text-ink-2">
+                <span className="font-medium text-ink">Models are not configured.</span> Agent
+                models stay unset until a real PARTH or NALA runtime is connected — the development
+                mock generates its own placeholder replies and says so.
+              </p>
+            </div>
+          </section>
+
+          {/* Runtime */}
+          <section aria-labelledby="settings-runtime">
+            <div className="mb-3 flex items-start gap-2.5">
+              <Radio className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+              <div>
+                <h2 id="settings-runtime" className="font-display text-[13px] font-semibold text-ink">
+                  Runtime
+                </h2>
+                <p className="mt-0.5 text-[12px] text-ink-3">
+                  What is answering right now, and what is not.
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-2xl border border-line bg-surface/70">
+              <div className="flex items-start gap-3.5 px-4 py-4">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-gold/25 bg-gold/10 text-gold">
+                  <Radio className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-medium text-ink">
+                      Development mock adapter
+                    </span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${runtimeBadge.classes}`}
+                    >
+                      {runtimeBadge.label}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
+                    No PARTH or NALA backend is connected yet. Replies, streaming, and errors are
+                    simulated inside the app so the interface can be tested end to end. Mock output
+                    is labeled everywhere and never presented as real model output.
+                  </p>
+                </div>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-px border-t border-line bg-line sm:grid-cols-3">
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Transport
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">{transportLabel}</dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Mode
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">Development mock</dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Real backend
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink-2">Not connected</dd>
+                </div>
+              </dl>
+
+              {connectionStatus === 'error' && (
+                <div className="flex flex-wrap items-center gap-3 border-t border-danger/20 bg-danger/10 px-4 py-3">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-danger" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12px] font-medium text-danger">Runtime offline</p>
+                    <p className="mt-0.5 break-words text-[11.5px] text-danger/85">
+                      {connectionError || 'The backend boundary did not answer.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onRetryConnection}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-danger/30 bg-danger/10 px-3 text-[11.5px] font-medium text-danger transition-colors hover:bg-danger/20 active:scale-95"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Shortcuts */}
+          <section aria-labelledby="settings-shortcuts">
+            <div className="mb-3 flex items-start gap-2.5">
+              <Keyboard className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+              <div>
+                <h2
+                  id="settings-shortcuts"
+                  className="font-display text-[13px] font-semibold text-ink"
+                >
+                  Keyboard shortcuts
+                </h2>
+                <p className="mt-0.5 text-[12px] text-ink-3">
+                  Stay on the keyboard while you work.
+                </p>
+              </div>
+            </div>
+
+            <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface/70">
+              {SHORTCUTS.map((shortcut) => (
+                <div
+                  key={shortcut.label}
+                  className="flex items-center justify-between gap-4 px-4 py-2.5"
+                >
+                  <span className="text-[12.5px] text-ink-2">{shortcut.label}</span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {shortcut.keys.map((key) => (
+                      <span key={key} className="kbd">
+                        {key}
+                      </span>
+                    ))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* About */}
+          <section aria-labelledby="settings-about">
+            <div className="mb-3">
+              <h2 id="settings-about" className="font-display text-[13px] font-semibold text-ink">
+                About
+              </h2>
+              <p className="mt-0.5 text-[12px] text-ink-3">
+                A standalone desktop workspace for reasoning and engineering.
+              </p>
+            </div>
+
+            <div className="overflow-hidden rounded-2xl border border-line bg-surface/70">
+              <div className="flex items-center gap-3.5 px-4 py-4">
+                <YuktevaMark className="h-11 w-11" />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-display text-[14px] font-semibold tracking-[0.12em] text-ink">
+                      YUKTEVA
+                    </span>
+                    <span className="rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-ink-3">
+                      v1.0.0
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] text-ink-3">
+                    PARTH reasons · NALA builds · One calm workspace
+                  </p>
+                </div>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-px border-t border-line bg-line sm:grid-cols-2">
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Stack
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">Tauri 2 · Rust · React 19 · Vite</dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Runtime
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">{transportLabel}</dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Data
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">Local development state only</dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Agents
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">PARTH · NALA</dd>
+                </div>
+              </dl>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function ThemeTile({
+  name,
+  hint,
+  selected,
+  onSelect,
+  variant,
+}: {
+  name: string;
+  hint: string;
+  selected: boolean;
+  onSelect: () => void;
+  variant: Theme;
+}) {
+  const isDark = variant === 'dark';
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={selected}
+      className={`group rounded-xl border p-2 text-left transition-all duration-200 active:scale-[0.99] ${
+        selected
+          ? 'border-gold/50 bg-surface-2/80'
+          : 'border-line bg-surface/50 hover:border-line-strong hover:bg-surface-2/40'
+      }`}
+    >
+      <div
+        className={`relative h-[76px] overflow-hidden rounded-lg border ${
+          isDark ? 'border-[#22222b] bg-[#0d0d10]' : 'border-[#e4ded2] bg-[#f6f3ec]'
+        }`}
+      >
+        <div
+          className={`absolute inset-y-0 left-0 w-[30px] border-r ${
+            isDark ? 'border-[#22222b] bg-[#131317]' : 'border-[#e4ded2] bg-[#fbf9f5]'
+          }`}
+        />
+        <div
+          className={`absolute left-[42px] right-3 top-3 h-2 rounded-full ${
+            isDark ? 'bg-[#2a2a33]' : 'bg-[#d6cfc2]'
+          }`}
+        />
+        <div
+          className={`absolute left-[42px] top-7 h-1.5 w-12 rounded-full ${
+            isDark ? 'bg-[#e2a355]' : 'bg-[#a8631a]'
+          }`}
+        />
+        <div
+          className={`absolute left-[42px] right-3 top-10 h-6 rounded-md border ${
+            isDark ? 'border-[#22222b] bg-[#19191f]' : 'border-[#e4ded2] bg-[#ffffff]'
+          }`}
+        />
+        <div
+          className={`absolute bottom-2 left-[42px] h-3 w-16 rounded-md ${
+            isDark ? 'bg-[#58b8b1]' : 'bg-[#17756f]'
+          }`}
+        />
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2 px-1">
+        <div className="min-w-0">
+          <div className="truncate text-[12px] font-medium text-ink">{name}</div>
+          <div className="truncate text-[10.5px] text-ink-3">{hint}</div>
+        </div>
+        {selected && (
+          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-gold text-bg">
+            <Check className="h-3 w-3" strokeWidth={3} />
+          </span>
+        )}
+      </div>
+    </button>
+  );
+}
