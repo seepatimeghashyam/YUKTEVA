@@ -62,6 +62,7 @@ if str(_ROOT) not in sys.path:
 _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
+import process_runner  # noqa: E402  (reliable command process-tree lifecycle)
 import reliability  # noqa: E402  (NALA-side shared context/journal integration)
 
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
@@ -2432,32 +2433,23 @@ def shell_argv(command):
     return ["bash", "-lc", command]
 
 
-def _run_process(cmd, timeout, cwd=None):
-    """Run a command and kill its whole process tree on timeout (LOOP-8)."""
-    kwargs = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        kwargs["start_new_session"] = True
-    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", **kwargs)
-    try:
-        out, err = p.communicate(timeout=timeout)
-        return p.returncode, out, err
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
-                           capture_output=True, check=False)
-        else:
-            try:
-                os.killpg(os.getpgid(p.pid), 9)
-            except Exception:
-                p.kill()
-        try:
-            p.communicate(timeout=5)
-        except Exception:
-            pass
-        raise
+def _run_process(cmd, timeout, cwd=None, cancel_event=None, force_event=None):
+    """Run a command with reliable process-tree lifecycle management.
+
+    Backwards-compatible adapter around ``process_runner.run_process``:
+    normal completion returns ``(returncode, stdout, stderr)``; timeout raises
+    ``subprocess.TimeoutExpired``; cancellation/forced termination raises
+    ``process_runner.CommandTerminated`` carrying the structured result.
+    """
+    result = process_runner.run_process(
+        cmd, cwd=cwd, timeout=timeout,
+        cancel_event=cancel_event, force_event=force_event)
+    if result.status == process_runner.CommandStatus.COMPLETED:
+        return result.returncode, result.stdout, result.stderr
+    if result.status == process_runner.CommandStatus.TIMEOUT:
+        raise subprocess.TimeoutExpired(
+            cmd, timeout, output=result.stdout, stderr=result.stderr)
+    raise process_runner.CommandTerminated(result)
 
 
 def is_elevated():
@@ -2531,7 +2523,7 @@ def _check_shell_test_changes(before):
             + ". Global --yes/auto-approve does not authorize test edits.")
 
 
-def run_command(command, timeout=None, force=False):
+def run_command(command, timeout=None, force=False, cancel_event=None, force_event=None):
     print(f"\n  $ {command}")
     if not force and not ask_ok(f"Run command?\n{command}"):
         return "Cancelled by user."
@@ -2540,14 +2532,29 @@ def run_command(command, timeout=None, force=False):
     _invalidate_verification()
     snapshot = _verification_snapshot()
     log(f"CMD {command}")
+    run_kwargs = {}
+    if cancel_event is not None:
+        run_kwargs["cancel_event"] = cancel_event
+    if force_event is not None:
+        run_kwargs["force_event"] = force_event
     try:
         code, out, err = _run_process(shell_argv(command), _int(timeout, CMD_TIMEOUT),
-                                      cwd=str(state["root"]))
+                                      cwd=str(state["root"]), **run_kwargs)
         out = ((out or "") + (("\n" + err) if err else "")).strip() or "(no output)"
         result = cap(out, tail=True) + f"\n[exit {code}]"
     except subprocess.TimeoutExpired:
         result = ("ERROR: command timed out (the whole process tree was killed). "
                   "For servers or GUI apps use Start-Process so the command returns.")
+    except process_runner.CommandTerminated as stopped:
+        status = stopped.result.status
+        if status == process_runner.CommandStatus.CANCELLED:
+            result = "Cancelled: command and its child processes were terminated."
+        elif status == process_runner.CommandStatus.FORCED:
+            result = ("ERROR: command was force-terminated "
+                      "(the whole process tree was killed).")
+        else:
+            result = ("ERROR: " + (stopped.result.message or
+                                   "could not confirm the command process tree stopped."))
     except Exception as e:
         result = f"ERROR: command failed: {e}"
     denied = _check_shell_test_changes(snapshot)
