@@ -1,0 +1,360 @@
+"""Focused tests for the shared durable turn lifecycle and event log.
+
+Covered:
+- begin_turn / append_event / complete_turn lifecycle
+- Turn state derivation (started, completed, interrupted, failed, uncertain)
+- Unfinished turn recovery across new journal instances (simulated restart)
+- Event replay after a given event ID (SSE reconnect)
+- Duplicate turn_id rejection on begin_turn
+- Cross-conversation isolation
+- Agent-scoped unfinished turns
+- Persistence across journal instances (same file)
+- Malformed line tolerance
+- session_info events
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from shared.turn_journal import (
+    DuplicateTurnError,
+    TurnJournal,
+    TurnJournalPersistenceError,
+    get_turn_journal,
+)
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+
+def _read_journal_file(path: Path) -> list[dict]:
+    rows = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    return rows
+
+
+def _base_event_id(conversation_id: str, seq: int) -> str:
+    return f"{conversation_id}:{seq}"
+
+
+# --------------------------------------------------------------------------- #
+# lifecycle
+# --------------------------------------------------------------------------- #
+
+def test_begin_turn_append_complete(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("PARTH", jf)
+
+    start_id = journal.begin_turn("conv-1", "turn-1")
+    assert start_id == "conv-1:1"
+
+    delta_id = journal.append_event("turn-1", "turn.delta",
+                                    {"text": "hello", "index": 1})
+    assert delta_id == "conv-1:2"
+
+    done_id = journal.complete_turn("turn-1", {"reply": "hi"})
+    assert done_id == "conv-1:3"
+
+    # After completion, no unfinished turns remain.
+    assert journal.get_unfinished_turns() == []
+
+
+def test_begin_turn_returns_event_id(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    handle = journal.begin_turn("conv-1", "turn-custom")
+    assert handle == "conv-1:1"
+
+
+def test_turn_state_derived_from_last_event(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("PARTH", jf)
+
+    journal.begin_turn("conv-1", "turn-1")
+    state = journal.get_turn_state("turn-1")
+    assert state is not None
+    assert state["turn_id"] == "turn-1"
+    assert state["status"] == "started"
+    assert state["agent_id"] == "PARTH"
+    assert state["conversation_id"] == "conv-1"
+    assert state["last_event_id"] == "conv-1:1"
+
+    journal.complete_turn("turn-1", {"reply": "done"})
+    state = journal.get_turn_state("turn-1")
+    assert state["status"] == "completed"
+    assert state["finished_at"] is not None
+
+
+def test_turn_state_interrupted_failed_uncertain(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("NALA", jf)
+
+    journal.begin_turn("conv-1", "turn-int")
+    journal.interrupt_turn("turn-int", "user_stop")
+    assert journal.get_turn_state("turn-int")["status"] == "interrupted"
+
+    journal.begin_turn("conv-1", "turn-fail")
+    journal.fail_turn("turn-fail", "model_timeout")
+    assert journal.get_turn_state("turn-fail")["status"] == "failed"
+
+    journal.begin_turn("conv-1", "turn-unc")
+    journal.uncertain_turn("turn-unc", "partial write possible")
+    assert journal.get_turn_state("turn-unc")["status"] == "uncertain"
+
+
+def test_get_turn_state_unknown_turn_returns_none(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    assert journal.get_turn_state("no-such-turn") is None
+
+
+def test_unfinished_turns(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-unfinished")
+    journal.begin_turn("conv-1", "turn-completed")
+    journal.complete_turn("turn-completed", {"reply": "hi"})
+
+    unfinished = journal.get_unfinished_turns()
+    assert len(unfinished) == 1
+    assert unfinished[0]["turn_id"] == "turn-unfinished"
+    assert unfinished[0]["status"] == "started"
+
+
+def test_unfinished_turns_scoped_by_agent(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-nala")
+    journal.begin_turn("conv-2", "turn-parth")
+    # turn-parth belongs to NALA agent_id in this journal; to test agent
+    # scoping we use a second journal instance for PARTH.
+    parth_journal = TurnJournal("PARTH", jf)
+    parth_journal.begin_turn("conv-3", "turn-parth2")
+
+    nala_unfinished = journal.get_unfinished_turns(agent_id="nala")
+    assert len(nala_unfinished) == 2
+    assert all(u["agent_id"] == "nala" for u in nala_unfinished)
+
+    parth_unfinished = parth_journal.get_unfinished_turns(agent_id="PARTH")
+    assert len(parth_unfinished) == 1
+    assert parth_unfinished[0]["agent_id"] == "PARTH"
+    assert parth_unfinished[0]["turn_id"] == "turn-parth2"
+
+
+# --------------------------------------------------------------------------- #
+# replay
+# --------------------------------------------------------------------------- #
+
+def test_replay_events_after_id(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-1")
+    journal.append_event("turn-1", "turn.delta", {"text": "a", "index": 1})
+    journal.append_event("turn-1", "turn.delta", {"text": "b", "index": 2})
+    journal.append_event("turn-1", "turn.delta", {"text": "c", "index": 3})
+    journal.complete_turn("turn-1", {"reply": "abc"})
+
+    # Replay after the second event. complete_turn also creates an event
+    # (seq 5), so we expect three events after conv-1:2.
+    events = journal.replay_events("conv-1", after_event_id="conv-1:2")
+    ids = [e["event_id"] for e in events]
+    assert ids == ["conv-1:3", "conv-1:4", "conv-1:5"]
+
+
+def test_replay_events_from_beginning(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-1")
+    journal.append_event("turn-1", "turn.delta", {"text": "a", "index": 1})
+
+    events = journal.replay_events("conv-1")
+    ids = [e["event_id"] for e in events]
+    assert ids == ["conv-1:1", "conv-1:2"]
+
+
+def test_replay_events_empty_conversation(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    assert journal.replay_events("conv-empty") == []
+
+
+def test_replay_events_no_duplicates(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-1")
+    first = journal.replay_events("conv-1")
+    second = journal.replay_events("conv-1", after_event_id="conv-1:1")
+    assert len(second) == len(first) - 1
+    assert all(e["event_id"] != "conv-1:1" for e in second)
+
+
+# --------------------------------------------------------------------------- #
+# duplicate turn rejection
+# --------------------------------------------------------------------------- #
+
+def test_begin_turn_duplicate_rejected(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    journal.begin_turn("conv-1", "turn-dup")
+
+    with pytest.raises(DuplicateTurnError):
+        journal.begin_turn("conv-1", "turn-dup")
+
+
+def test_begin_turn_different_turn_ids_allowed(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    journal.begin_turn("conv-1", "turn-a")
+    journal.begin_turn("conv-1", "turn-b")  # different turn_id, same conv
+    assert journal.get_turn_state("turn-a")["status"] == "started"
+    assert journal.get_turn_state("turn-b")["status"] == "started"
+
+
+# --------------------------------------------------------------------------- #
+# cross-conversation isolation
+# --------------------------------------------------------------------------- #
+
+def test_events_isolated_by_conversation(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-a", "turn-a1")
+    journal.begin_turn("conv-b", "turn-b1")
+
+    events_a = journal.replay_events("conv-a")
+    assert len(events_a) == 1
+    assert events_a[0]["turn_id"] == "turn-a1"
+
+    events_b = journal.replay_events("conv-b")
+    assert len(events_b) == 1
+    assert events_b[0]["turn_id"] == "turn-b1"
+
+
+# --------------------------------------------------------------------------- #
+# persistence across instances (simulated restart)
+# --------------------------------------------------------------------------- #
+
+def test_recovery_across_instances(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal1 = TurnJournal("nala", jf)
+    journal1.begin_turn("conv-1", "turn-1")
+    journal1.append_event("turn-1", "turn.delta", {"text": "x", "index": 1})
+
+    # Simulate restart: new instance reading the same file.
+    journal2 = TurnJournal("nala", jf)
+    state = journal2.get_turn_state("turn-1")
+    assert state is not None
+    assert state["status"] == "started"
+    assert state["last_event_id"] == "conv-1:2"
+
+    unfinished = journal2.get_unfinished_turns()
+    assert len(unfinished) == 1
+    assert unfinished[0]["turn_id"] == "turn-1"
+
+
+def test_replay_after_restart(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal1 = TurnJournal("nala", jf)
+    journal1.begin_turn("conv-1", "turn-1")
+    journal1.append_event("turn-1", "turn.delta", {"text": "first", "index": 1})
+    journal1.complete_turn("turn-1", {"reply": "done"})
+
+    journal2 = TurnJournal("nala", jf)
+    events = journal2.replay_events("conv-1", after_event_id="conv-1:1")
+    ids = [e["event_id"] for e in events]
+    assert ids == ["conv-1:2", "conv-1:3"]
+
+
+# --------------------------------------------------------------------------- #
+# malformed line tolerance
+# --------------------------------------------------------------------------- #
+
+def test_replay_ignores_malformed_lines(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    with jf.open("w", encoding="utf-8") as fh:
+        rec = {
+            "event_id": "conv-1:1",
+            "turn_id": "turn-1",
+            "conversation_id": "conv-1",
+            "agent_id": "nala",
+            "event_type": "turn.start",
+            "timestamp": "2026-12-17T00:00:00Z",
+            "seq": 1,
+            "data": {},
+        }
+        fh.write(json.dumps(rec) + "\n")
+        fh.write('{"event_id": "conv-1:2", "status": "started", "')  # truncated
+
+    journal = TurnJournal("nala", jf)
+    unfinished = journal.get_unfinished_turns()
+    assert len(unfinished) == 1
+    assert unfinished[0]["turn_id"] == "turn-1"
+
+
+# --------------------------------------------------------------------------- #
+# session_info
+# --------------------------------------------------------------------------- #
+
+def test_session_info_event(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    event_id = journal.session_info("conv-1", "history_expired",
+                                    "history no longer available")
+    assert event_id == "conv-1:1"
+
+    events = journal.replay_events("conv-1")
+    assert len(events) == 1
+    assert events[0]["event_type"] == "session.info"
+    assert events[0]["data"]["status"] == "history_expired"
+    assert events[0]["data"]["message"] == "history no longer available"
+
+
+# --------------------------------------------------------------------------- #
+# module-level contract
+# --------------------------------------------------------------------------- #
+
+def test_module_level_begin_turn(tmp_path):
+    jf = tmp_path / "module.jsonl"
+    journal = get_turn_journal("nala", jf)
+    handle = journal.begin_turn("conv-mod", "turn-mod")
+    assert handle == "conv-mod:1"
+    state = journal.get_turn_state("turn-mod")
+    assert state["status"] == "started"
+
+
+# --------------------------------------------------------------------------- #
+# persistence failure handling
+# --------------------------------------------------------------------------- #
+
+def test_persistence_failure_raises_turn_journal_persistence_error(tmp_path):
+    from shared.turn_journal import _append_event_locked
+
+    jf = tmp_path / "journal.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    orig = _append_event_locked
+
+    def _boom(fh, event):
+        raise OSError("disk full")
+
+    import shared.turn_journal as oj
+    try:
+        oj._append_event_locked = _boom
+        with pytest.raises(TurnJournalPersistenceError):
+            journal.begin_turn("conv-1", "turn-1")
+    finally:
+        oj._append_event_locked = orig
