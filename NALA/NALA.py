@@ -62,6 +62,9 @@ if str(_ROOT) not in sys.path:
 _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
+import process_runner  # noqa: E402  (reliable command process-tree lifecycle)
+import reliability  # noqa: E402  (NALA-side shared context/journal integration)
+
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
 # ---------------------------------------------------------------- config
@@ -123,19 +126,21 @@ USER_NAME = (os.environ.get("ASSISTANT_USER") or _cfg.get("user_name")
              or os.environ.get("USERNAME") or os.environ.get("USER") or "the user")
 USER_NOTE = os.environ.get("ASSISTANT_USER_NOTE") or _cfg.get("user_note") or ""
 
-state = {"root": Path.cwd(), "confirm": True, "speak": False, "model": MODEL, "ctx": NUM_CTX,
-         "task": "", "task_criteria": "", "task_verified": False, "log": [], "edited": [],
-         "test_edited": [], "task_baselines": {}, "task_history": [],
-         "allow_test_edits": False,
-         "verification": {"status": "NOT_RUN", "detail": "", "tests_changed": False},
-         "completion": None,
-         "undo": [], "tools": [], "edit_mode": False, "web_on": False, "sys_on": False,
-         "last_user": "", "last_urls": [], "best_of_n": BEST_OF_N,
-         "auto_commit": AUTO_COMMIT, "dirty_before": set(), "tainted": False, "test_on": True,
-         "debug": False, "prompt_tokens": 0, "eval_tokens": 0, "study": None,
-         "num_gpu": NUM_GPU, "gpu_checked": None, "headless": False, "read_only": False,
-         "auto_approve": False, "calls": 0, "last_error": None, "turn_seconds": 0.0,
-         "turn": 0, "untrusted": []}
+state = reliability.install_state({
+    "root": Path.cwd(), "confirm": True, "speak": False, "model": MODEL, "ctx": NUM_CTX,
+    "task": "", "task_criteria": "", "task_verified": False, "log": [], "edited": [],
+    "test_edited": [], "task_baselines": {}, "task_history": [],
+    "allow_test_edits": False,
+    "verification": {"status": "NOT_RUN", "detail": "", "tests_changed": False},
+    "completion": None,
+    "undo": [], "tools": [], "edit_mode": False, "web_on": False, "sys_on": False,
+    "last_user": "", "last_urls": [], "best_of_n": BEST_OF_N,
+    "auto_commit": AUTO_COMMIT, "dirty_before": set(), "tainted": False, "test_on": True,
+    "debug": False, "prompt_tokens": 0, "eval_tokens": 0, "study": None,
+    "num_gpu": NUM_GPU, "gpu_checked": None, "headless": False, "read_only": False,
+    "auto_approve": False, "calls": 0, "last_error": None, "turn_seconds": 0.0,
+    "turn": 0, "untrusted": [], "_operations": {},
+    "conversation_id": None, "turn_id": None, "agent": "nala"})
 
 # Phase 3: track whether iter_files hit its traversal limit, so callers can warn.
 _ITER_FILES_TRUNCATED = False
@@ -2428,32 +2433,23 @@ def shell_argv(command):
     return ["bash", "-lc", command]
 
 
-def _run_process(cmd, timeout, cwd=None):
-    """Run a command and kill its whole process tree on timeout (LOOP-8)."""
-    kwargs = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        kwargs["start_new_session"] = True
-    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", **kwargs)
-    try:
-        out, err = p.communicate(timeout=timeout)
-        return p.returncode, out, err
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
-                           capture_output=True, check=False)
-        else:
-            try:
-                os.killpg(os.getpgid(p.pid), 9)
-            except Exception:
-                p.kill()
-        try:
-            p.communicate(timeout=5)
-        except Exception:
-            pass
-        raise
+def _run_process(cmd, timeout, cwd=None, cancel_event=None, force_event=None):
+    """Run a command with reliable process-tree lifecycle management.
+
+    Backwards-compatible adapter around ``process_runner.run_process``:
+    normal completion returns ``(returncode, stdout, stderr)``; timeout raises
+    ``subprocess.TimeoutExpired``; cancellation/forced termination raises
+    ``process_runner.CommandTerminated`` carrying the structured result.
+    """
+    result = process_runner.run_process(
+        cmd, cwd=cwd, timeout=timeout,
+        cancel_event=cancel_event, force_event=force_event)
+    if result.status == process_runner.CommandStatus.COMPLETED:
+        return result.returncode, result.stdout, result.stderr
+    if result.status == process_runner.CommandStatus.TIMEOUT:
+        raise subprocess.TimeoutExpired(
+            cmd, timeout, output=result.stdout, stderr=result.stderr)
+    raise process_runner.CommandTerminated(result)
 
 
 def is_elevated():
@@ -2527,7 +2523,7 @@ def _check_shell_test_changes(before):
             + ". Global --yes/auto-approve does not authorize test edits.")
 
 
-def run_command(command, timeout=None, force=False):
+def run_command(command, timeout=None, force=False, cancel_event=None, force_event=None):
     print(f"\n  $ {command}")
     if not force and not ask_ok(f"Run command?\n{command}"):
         return "Cancelled by user."
@@ -2536,14 +2532,29 @@ def run_command(command, timeout=None, force=False):
     _invalidate_verification()
     snapshot = _verification_snapshot()
     log(f"CMD {command}")
+    run_kwargs = {}
+    if cancel_event is not None:
+        run_kwargs["cancel_event"] = cancel_event
+    if force_event is not None:
+        run_kwargs["force_event"] = force_event
     try:
         code, out, err = _run_process(shell_argv(command), _int(timeout, CMD_TIMEOUT),
-                                      cwd=str(state["root"]))
+                                      cwd=str(state["root"]), **run_kwargs)
         out = ((out or "") + (("\n" + err) if err else "")).strip() or "(no output)"
         result = cap(out, tail=True) + f"\n[exit {code}]"
     except subprocess.TimeoutExpired:
         result = ("ERROR: command timed out (the whole process tree was killed). "
                   "For servers or GUI apps use Start-Process so the command returns.")
+    except process_runner.CommandTerminated as stopped:
+        status = stopped.result.status
+        if status == process_runner.CommandStatus.CANCELLED:
+            result = "Cancelled: command and its child processes were terminated."
+        elif status == process_runner.CommandStatus.FORCED:
+            result = ("ERROR: command was force-terminated "
+                      "(the whole process tree was killed).")
+        else:
+            result = ("ERROR: " + (stopped.result.message or
+                                   "could not confirm the command process tree stopped."))
     except Exception as e:
         result = f"ERROR: command failed: {e}"
     denied = _check_shell_test_changes(snapshot)
@@ -3190,6 +3201,7 @@ def new_turn():
     """Count the turn and re-derive the coarse flag from the live records."""
     state["turn"] = int(state.get("turn") or 0) + 1
     state["tainted"] = bool(guard.pending(state))
+    state["_operations"] = {}
     return state["turn"]
 
 
@@ -3250,7 +3262,7 @@ def _arg_hint(name, args):
     return ""
 
 
-def call_tool(name, args):
+def call_tool(name, args, cancel_event=None, force_event=None):
     state["calls"] = state.get("calls", 0) + 1
     fn = DISPATCH.get(name)
     if not fn:
@@ -3258,12 +3270,17 @@ def call_tool(name, args):
     if state.get("read_only") and (name in DANGEROUS_TOOLS or name == "run_command"):
         return f"ERROR: read-only mode: {name} is disabled this run."
     args = alias_args(norm_args(args))
+    kind = reliability.operation_kind(name)
+    approval = {"required": False, "state": "not_required", "identity": "auto"}
     pending = guard.pending(state)
     decision = guard.check("nala", name, args, state["root"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
                            audit_dir=jdir())
     if decision.deny:
+        reliability.mark_blocked(name, args, kind, "denied", approval={
+            "required": True, "state": "denied", "identity": "guard",
+            "reason": decision.reason})
         return f"ERROR: denied - {decision.reason}"
     # Defense in depth: never let edit tools write outside the active project,
     # independently of the guard's confirm setting (SEC-01).
@@ -3277,6 +3294,8 @@ def call_tool(name, args):
                     targets.append(edit["path"])
         for raw in targets:
             if _is_external(raw):
+                reliability.mark_blocked(name, args, kind, "denied", approval={
+                    "required": True, "state": "denied", "identity": "workspace"})
                 return f"ERROR: denied - target is outside the workspace: {raw}"
     # SEC-01: a shell command that names an absolute path outside the active
     # project could read or write outside the workspace. Deny those targets.
@@ -3284,6 +3303,8 @@ def call_tool(name, args):
         for m in _PATH_RX.finditer(str(args.get("command", ""))):
             raw = m.group(1) or m.group(2)
             if raw and _is_external(raw):
+                reliability.mark_blocked(name, args, kind, "denied", approval={
+                    "required": True, "state": "denied", "identity": "workspace"})
                 return f"ERROR: denied - command targets outside the workspace: {raw}"
     missing = [k for k in _REQUIRED.get(name, []) if not _real_arg(args.get(k), k)]
     if missing:
@@ -3298,18 +3319,37 @@ def call_tool(name, args):
             prompt = f"Untrusted web/file content entered this turn. Still run {name}?"
         else:
             prompt = f"{name}: {decision.reason}. Allow it?"
+        approval = {
+            "required": True,
+            "state": "pending",
+            "identity": ("headless-auto" if state.get("headless")
+                         and state.get("auto_approve") else
+                         "headless" if state.get("headless") else "interactive"),
+        }
         if not ask_ok(prompt, force=True):
+            approval["state"] = "cancelled"
+            reliability.mark_blocked(name, args, kind, "cancelled", approval=approval)
             if tainted:
                 where = guard.describe(pending) if pending else "untrusted content"
                 return ("Cancelled: confirmation required because untrusted content "
                         f"({where}) is in this conversation.")
             return f"Cancelled: {decision.reason}. The action was not run."
+        approval["state"] = "approved"
         if pending:
             guard.review(state, pending)
         else:
             state["tainted"] = False
+    operation_kwargs = {}
+    if cancel_event is not None:
+        operation_kwargs["cancel_event"] = cancel_event
+    if force_event is not None:
+        operation_kwargs["force_event"] = force_event
     try:
-        raw = fn(args)
+        raw = reliability.run_operation(
+            name, args, lambda: fn(args), approval=approval,
+            result_is_error=is_error, **operation_kwargs)
+    except reliability.OperationBlocked as e:
+        return f"ERROR: {e}"
     except KeyError as e:
         return f"ERROR: missing argument {e}"
     except Exception as e:
@@ -4388,6 +4428,24 @@ def study_command(arg):
     print("Say what you want to learn, or /study next to advance. /study off to stop.")
 
 
+def recovery_info():
+    """Human-readable recovery view; never replays a side effect."""
+    info = reliability.recovery_info()
+    lines = [info["message"]]
+    for row in info["unfinished"][:10]:
+        if not isinstance(row, dict):
+            lines.append(f"  {row}")
+            continue
+        lines.append(
+            f"  {row.get('operation', '?')} [{row.get('kind', '?')}] "
+            f"turn={row.get('turn_id', '?')} "
+            f"outcome={row.get('outcome') or row.get('status') or 'unfinished'} "
+            f"ref={row.get('argument_ref', '?')}")
+    if len(info["unfinished"]) > 10:
+        lines.append(f"  ... {len(info['unfinished']) - 10} more")
+    return "\n".join(lines)
+
+
 def handle_slash(cmd):
     parts = cmd.split(maxsplit=1)
     c, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
@@ -4416,6 +4474,8 @@ def handle_slash(cmd):
         print(f"Best-of-N: {state['best_of_n']} (1 = off)")
     elif c == "/undo":
         undo()
+    elif c == "/recovery":
+        print(recovery_info())
     elif c == "/test":
         if arg.lower() in ("on", "off"):
             state["test_on"] = arg.lower() == "on"
@@ -4924,7 +4984,7 @@ def _assess_completion(user_text, final_text, wants_edit, failed_calls, stopped_
     return result
 
 
-def run_turn(user_text, messages):
+def _run_turn(user_text, messages):
     """One user turn: auto-actions, the model/tool loop, verification.
 
     The answer is streamed as it arrives. Returns the final text so a headless
@@ -5211,6 +5271,14 @@ def run_turn(user_text, messages):
     # Phase 5: persist task state so it survives project switches and sessions.
     save_turn_state()
     return final_text
+
+
+def run_turn(user_text, messages, conversation_id=None):
+    """Run one turn inside its own shared context and isolated state."""
+    with reliability.turn_scope(agent="nala", conversation_id=conversation_id) as ctx:
+        state["conversation_id"] = ctx.conversation_id
+        state["turn_id"] = ctx.turn_id
+        return _run_turn(user_text, messages)
 
 
 def main():

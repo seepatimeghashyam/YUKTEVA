@@ -375,6 +375,23 @@ def _extend_answer(text, msgs, summary, emit, on_status, is_cancelled, rounds=2,
 
 def run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="",
              is_cancelled=None):
+    """One browser turn inside its own isolated turn context.
+
+    The context carries PARTH's agent/turn/conversation identity plus a private
+    copy of ``state`` for this turn, and it is torn down on success, on an
+    exception and on cancellation (the early returns below), so a stopped turn
+    leaves nothing behind for the next one. The body itself lives in _run_turn.
+    """
+    with P.reliability.turn_scope(agent="parth",
+                                  conversation_id=STATE.get("chat_id") or None) as ctx:
+        P.state["conversation_id"] = ctx.conversation_id
+        P.state["turn_id"] = ctx.turn_id
+        return _run_turn(user_text, on_delta, on_status, image, image_label,
+                         is_cancelled)
+
+
+def _run_turn(user_text, on_delta=None, on_status=None, image=None, image_label="",
+              is_cancelled=None):
     """One full agent turn, reusing PARTH's tools + prompt. Returns (reply, trace).
 
     on_delta, when given, receives text as the model produces it (used by the
@@ -568,6 +585,10 @@ def open_chat(cid=None):
     STATE["chat_id"] = chat["id"]
     STATE["messages"] = list(chat.get("messages") or [])
     STATE["summary"] = chat.get("summary") or ""
+    # This conversation replaces the committed state. A turn that is still
+    # running on the old copy must not write it back over these records, or the
+    # previous chat's untrusted sources would leak into this one.
+    P.reliability.mark_state_reseeded()
     P.state["summary"] = STATE["summary"]
     # Provenance travels with the chat: a reopened conversation still knows
     # which untrusted sources are in its context window.

@@ -24,6 +24,7 @@ Slash commands:
   /cd <path>        change working directory
   /memory           show memory.md        /clear     wipe conversation
   /debug [on|off]   trace tool + model calls      /debug tail [n]   last trace lines
+  /recovery         show operations that never finished (never replays them)
   exit              quit
 
 Layout: one file by design, so the banners below are the module map. Read them
@@ -46,6 +47,7 @@ import base64
 import difflib
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -76,6 +78,35 @@ _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
+
+
+def _load_reliability():
+    """Import this folder's reliability adapter under a private module name.
+
+    NALA ships a different ``reliability`` module and both agents are imported
+    in the same process (the test suite imports PARTH and NALA side by side),
+    so the plain name belongs to whoever imports first.  Loading this copy from
+    its own file keeps PARTH's adapter independent of import order.
+    """
+    name = "parth_reliability"
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    path = Path(__file__).resolve().parent / "reliability.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load PARTH reliability adapter from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+reliability = _load_reliability()
 
 try:
     import docs
@@ -127,11 +158,16 @@ USER_NAME = (os.environ.get("ASSISTANT_USER") or _cfg.get("user_name")
              or os.environ.get("USERNAME") or os.environ.get("USER") or "the user")
 USER_NOTE = os.environ.get("ASSISTANT_USER_NOTE") or _cfg.get("user_note") or ""
 
-state = {"cwd": Path.home(), "confirm": False, "speak": False,
-         "model": MODEL, "ctx": NUM_CTX, "summary": "",
-         "think": False, "think_ok": True, "prompt_tokens": 0, "eval_tokens": 0,
-         "study": None, "study_subject": None, "tainted": False, "ui": False,
-         "confirm_ui": None, "turn": 0, "untrusted": [], "tools": True}
+state = reliability.install_state({
+    "cwd": Path.home(), "confirm": False, "speak": False,
+    "model": MODEL, "ctx": NUM_CTX, "summary": "",
+    "think": False, "think_ok": True, "prompt_tokens": 0, "eval_tokens": 0,
+    "study": None, "study_subject": None, "tainted": False, "ui": False,
+    "confirm_ui": None, "turn": 0, "untrusted": [], "tools": True,
+    # Reliability keys: one journal ledger per turn plus the identity of the
+    # turn that owns the state below.
+    "_operations": {}, "conversation_id": None, "turn_id": None,
+    "agent": "parth"})
 
 
 class _LazyClient:
@@ -262,7 +298,10 @@ def speak(text):
                 except Exception:
                     pass
 
-    threading.Thread(target=worker, daemon=True).start()
+    # The worker runs after this turn may already be over, and contextvars do
+    # not cross threading.Thread on their own: bind the turn's context to it so
+    # the thread still sees PARTH's own state and identity.
+    threading.Thread(target=reliability.bind_context(worker), daemon=True).start()
 
 
 # ---------------------------------------------------------------- debugging
@@ -1225,6 +1264,9 @@ def new_turn():
     """
     state["turn"] = int(state.get("turn") or 0) + 1
     state["tainted"] = bool(guard.pending(state))
+    # The duplicate/uncertain-operation ledger belongs to one turn: a new
+    # message may legitimately repeat a write the model already made.
+    state["_operations"] = {}
     return state["turn"]
 
 
@@ -1685,12 +1727,19 @@ def call_tool(name, args):
     if not fn:
         return f"Unknown tool: {name}"
     args = norm_args(args)
+    kind = reliability.operation_kind(name)
+    approval = {"required": False, "state": "not_required", "identity": "auto"}
     pending = guard.pending(state)
     decision = guard.check("parth", name, args, state["cwd"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
                            audit_dir=DATA_DIR)
     if decision.deny:
+        # Denied work is journaled too: the record must show that this side
+        # effect was refused, with the reason, before anything could run.
+        reliability.mark_blocked(name, args, kind, "denied", approval={
+            "required": True, "state": "denied", "identity": "guard",
+            "reason": decision.reason})
         return f"Tool error: denied - {decision.reason}"
     missing = [k for k in _REQUIRED.get(name, []) if not _real_arg(args.get(k), k)]
     if missing:
@@ -1704,19 +1753,33 @@ def call_tool(name, args):
             prompt = f"Untrusted web or file content entered this turn. Still run {name}?"
         else:
             prompt = f"{name}: {decision.reason}. Allow it?"
+        approval = {
+            "required": True,
+            "state": "pending",
+            "identity": "browser" if state.get("ui") else "console",
+        }
         if not ask_ok(prompt, force=True):
+            approval["state"] = "cancelled"
+            reliability.mark_blocked(name, args, kind, "cancelled", approval=approval)
             if tainted:
                 where = guard.describe(pending) if pending else "untrusted content"
                 return ("Confirmation needed: untrusted content entered this conversation "
                         f"({where}). Tell the user what you want to run and why, then wait "
                         "for their next message.")
             return f"Confirmation needed: {decision.reason}. The action was not run."
+        approval["state"] = "approved"
         if pending:
             guard.review(state, pending)
         else:
             state["tainted"] = False
     try:
-        out = str(fn(args))
+        # Identity and approval are persisted before the side effect runs, and
+        # an uncertain outcome is never reported as a clean failure.
+        out = str(reliability.run_operation(
+            name, args, lambda: fn(args), approval=approval,
+            result_is_error=reliability.result_is_error))
+    except reliability.OperationBlocked as e:
+        return f"Tool error: {e}"
     except KeyError as e:
         return f"Tool error: missing argument {e}"
     except Exception as e:
@@ -5242,6 +5305,32 @@ def _slash_unload(arg):
     print(unload_model())
 
 
+def recovery_info():
+    """Human-readable recovery view; it never replays a side effect."""
+    info = reliability.recovery_info()
+    lines = [info["message"]]
+    for row in info["unfinished"][:10]:
+        if not isinstance(row, dict):
+            lines.append(f"  {row}")
+            continue
+        lines.append(
+            f"  {row.get('operation', '?')} [{row.get('kind', '?')}] "
+            f"turn={row.get('turn_id', '?')} "
+            f"outcome={row.get('outcome') or row.get('status') or 'unfinished'} "
+            f"ref={row.get('argument_ref', '?')}")
+    if len(info["unfinished"]) > 10:
+        lines.append(f"  ... {len(info['unfinished']) - 10} more")
+    for key in info["uncertain_this_process"][:10]:
+        lines.append(f"  outcome_unknown in this process: {key}")
+    if len(info["uncertain_this_process"]) > 10:
+        lines.append(f"  ... {len(info['uncertain_this_process']) - 10} more")
+    return "\n".join(lines)
+
+
+def _slash_recovery(arg):
+    print(recovery_info())
+
+
 _SLASH = {
     "/confirm": _slash_confirm,
     "/speak": _slash_speak,
@@ -5259,6 +5348,7 @@ _SLASH = {
     "/body": _slash_body,
     "/vibe": _slash_vibe,
     "/unload": _slash_unload,
+    "/recovery": _slash_recovery,
 }
 
 
@@ -5327,7 +5417,35 @@ def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None):
     return turn_chars
 
 
+# One console session is one conversation. /clear starts the next one, so the
+# journal can tell which turn belonged to which thread of the discussion.
+_CONSOLE_CONVERSATION = {"id": None}
+
+
+def _console_conversation_id():
+    cid = _CONSOLE_CONVERSATION.get("id")
+    if not cid:
+        cid = reliability.new_conversation_id()
+        _CONSOLE_CONVERSATION["id"] = cid
+    return cid
+
+
 def console_turn(messages, user_text, image_name="", image_label=""):
+    """Run one console exchange inside its own isolated turn context.
+
+    The context carries PARTH's agent/turn/conversation identity and the turn's
+    working copy of ``state``; it is torn down on success, on an exception and
+    when the caller unwinds, so nothing from this message can leak into the
+    next one. The body itself lives in _console_turn.
+    """
+    with reliability.turn_scope(agent="parth",
+                                conversation_id=_console_conversation_id()) as ctx:
+        state["conversation_id"] = ctx.conversation_id
+        state["turn_id"] = ctx.turn_id
+        return _console_turn(messages, user_text, image_name, image_label)
+
+
+def _console_turn(messages, user_text, image_name="", image_label=""):
     """One console exchange: context, retries, tools. Returns the new history.
 
     The console owns its own printing (the answer streams from inside
@@ -5417,10 +5535,25 @@ def main():
             break
         if user_text == "/clear":
             messages, state["summary"] = [], ""
+            _CONSOLE_CONVERSATION["id"] = None
             print("Conversation cleared.")
             continue
         if user_text.startswith("!"):
-            print(run_command(user_text[1:].strip(), force=True))
+            command = user_text[1:].strip()
+            try:
+                # A direct shell command is a side effect like any other: its
+                # identity is journaled before it runs, never replayed after.
+                out = reliability.run_operation(
+                    "run_command", {"command": command},
+                    lambda: run_command(command, force=True),
+                    approval={"required": False, "state": "forced",
+                              "identity": "console"},
+                    result_is_error=reliability.result_is_error)
+            except reliability.OperationBlocked as e:
+                out = f"Tool error: {e}"
+            except Exception as e:  # journal failure: refused, session survives
+                out = f"Tool error: {e}"
+            print(out)
             continue
 
         user_text, image_name, image_label, handled = _console_attachment(user_text)

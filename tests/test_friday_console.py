@@ -668,7 +668,7 @@ def test_slash_table_keeps_every_console_command():
     assert list(P._SLASH) == [
         "/confirm", "/speak", "/cd", "/model", "/ctx", "/think", "/bench",
         "/memory", "/study", "/docs", "/tokens", "/chats", "/persona",
-        "/body", "/vibe", "/unload"]
+        "/body", "/vibe", "/unload", "/recovery"]
     assert all(callable(handler) for handler in P._SLASH.values())
 
 
