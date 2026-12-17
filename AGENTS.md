@@ -18,7 +18,7 @@ Both are deliberately single-file; shared tests and CI live at the root.
 - `NALA/NALA.py` — engineering agent + tools. `PARTH/PARTH.py` — conversational core.
 - `PARTH/parth_ui.py` + `*.html` — legacy stdlib server and browser UI.
 - `desktop/` — Tauri 2 + React shell; `runtime/` — local HTTP/SSE sidecar.
-- `docs/DESKTOP_INTEGRATION_PLAN.md` — phased integration plan.
+- `docs/RUNTIME_PROTOCOL.md` — frozen v1 runtime wire protocol; `docs/DESKTOP_INTEGRATION_PLAN.md` — phased integration plan.
 - `tests/` — covers both agents. `.github/workflows/ci.yml` runs Windows + Linux.
 
 ## Conventions

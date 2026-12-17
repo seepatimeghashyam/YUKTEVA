@@ -32,6 +32,12 @@ Design principles:
   server reports incomplete history (``session.info`` with
   ``history_expired``) rather than pretending the stream is complete.
 
+Performance: each instance keeps an incremental in-memory index of the
+log. Every operation takes the cross-process file lock and first ingests
+only bytes appended since the last look, so appends and queries stay O(1)
+amortized instead of re-reading and re-parsing the whole file on every
+event. The cache resets automatically if the file shrinks or is replaced.
+
 Public contract::
 
     from shared.turn_journal import (
@@ -69,7 +75,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # --------------------------------------------------------------------------- #
 # Cross-process file locking
@@ -90,34 +96,57 @@ except ImportError:  # pragma: no cover - POSIX
     _HAS_MSVCRT = False
 
 
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.RLock:
+    """Return the in-process lock guarding one journal path.
+
+    Multiple ``TurnJournal`` instances (one per agent) can share the same
+    file inside one process; serializing them here prevents self-deadlock
+    on platforms where byte-range locks are handle-scoped.
+    """
+    key = os.path.normcase(os.path.abspath(str(path)))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
 @contextlib.contextmanager
 def _cross_process_file_lock(path: Path):
     """Acquire an exclusive cross-process lock on ``path``.
 
-    The file is created if missing. The lock is held for the duration of
-    the context and released on exit. On platforms without ``fcntl`` or
-    ``msvcrt`` the lock degrades to a no-op (single-process only).
+    The file is created if missing and opened in binary append/read mode so
+    byte offsets stay exact and UTF-8 payloads survive on every locale. The
+    lock is held for the duration of the context and released on exit. On
+    platforms without ``fcntl`` or ``msvcrt`` the lock degrades to an
+    in-process lock only (single-process).
     """
-    _ensure_dir(path.parent)
-    fh = path.open("a+")
-    try:
-        fh.seek(0)
-        if _HAS_FCNTL:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        elif _HAS_MSVCRT:
-            # Lock the first byte; sufficient for mutual exclusion between
-            # processes on the same machine.
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-        yield fh
-    finally:
+    with _path_lock(path):
+        _ensure_dir(path.parent)
+        fh = path.open("a+b")
         try:
-            fh.seek(0)
             if _HAS_FCNTL:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             elif _HAS_MSVCRT:
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                # Lock the first byte; sufficient for mutual exclusion between
+                # processes on the same machine.
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            yield fh
         finally:
-            fh.close()
+            try:
+                if _HAS_FCNTL:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                elif _HAS_MSVCRT:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                fh.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -154,6 +183,13 @@ EVENT_TURN_INTERRUPTED = "turn.interrupted"
 EVENT_TURN_UNCERTAIN = "turn.uncertain"
 EVENT_SESSION_INFO = "session.info"
 
+_TERMINAL_EVENT_TYPES = {
+    EVENT_TURN_DONE,
+    EVENT_TURN_ERROR,
+    EVENT_TURN_INTERRUPTED,
+    EVENT_TURN_UNCERTAIN,
+}
+
 
 class TurnJournalPersistenceError(OSError):
     """Raised when the turn journal cannot be read or written."""
@@ -164,6 +200,8 @@ class TurnJournalPersistenceError(OSError):
 class DuplicateTurnError(TurnJournalPersistenceError):
     """Raised when ``begin_turn`` is called with a ``turn_id`` that already
     exists in the journal (started or terminal)."""
+
+    pass
 
 
 # --------------------------------------------------------------------------- #
@@ -177,11 +215,21 @@ def _ensure_dir(path: Path) -> None:
         pass
 
 
+def _encode_event(event: dict[str, Any]) -> bytes:
+    """Serialize an event to one UTF-8 JSON line."""
+    return (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _append_event_locked(fh, event: dict[str, Any]) -> None:
-    """Write one JSON line to an already-locked file handle, crash-safe."""
+    """Write one JSON line to an already-locked file handle, crash-safe.
+
+    ``fh`` may be binary (preferred) or a text handle for backwards
+    compatibility with tests that supply their own handle.
+    """
     line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
+    payload: Any = line.encode("utf-8") if "b" in getattr(fh, "mode", "b") else line
     try:
-        fh.write(line)
+        fh.write(payload)
         fh.flush()
         os.fsync(fh.fileno())
     except OSError as exc:
@@ -191,6 +239,31 @@ def _append_event_locked(fh, event: dict[str, Any]) -> None:
 
 def _iso_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _read_all_locked(fh) -> list[dict[str, Any]]:
+    """Read all valid JSON lines from an already-locked file handle.
+
+    Kept for compatibility with callers that used the original helper. New
+    code uses the incremental cache in :class:`TurnJournal`.
+    """
+    fh.seek(0)
+    raw = fh.read()
+    if isinstance(raw, str):
+        text = raw
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except (json.JSONDecodeError, ValueError):
+            # Partial line from a crash; skip and continue.
+            continue
+    return rows
 
 
 # --------------------------------------------------------------------------- #
@@ -213,8 +286,149 @@ class TurnJournal:
         if not agent_id or not isinstance(agent_id, str):
             raise ValueError("agent_id must be a non-empty string")
         self.agent_id = agent_id
-        self._file = journal_file or _TURN_EVENTS_FILE
+        self._file = Path(journal_file) if journal_file is not None else _TURN_EVENTS_FILE
         self._lock = threading.Lock()
+
+        # Incremental index over the journal file. Guarded by self._lock and
+        # only mutated while the cross-process file lock is held.
+        self._cache_ready = False
+        self._offset = 0
+        self._by_conv: dict[str, list[dict[str, Any]]] = {}
+        self._last_by_turn: dict[str, dict[str, Any]] = {}
+        self._first_ts_by_turn: dict[str, str] = {}
+        self._turn_conv: dict[str, str] = {}
+        self._last_seq_by_conv: dict[str, int] = {}
+        self._last_event_id_by_conv: dict[str, str] = {}
+
+    # -- cache ----------------------------------------------------------- #
+
+    def _reset_cache(self) -> None:
+        self._cache_ready = False
+        self._offset = 0
+        self._by_conv.clear()
+        self._last_by_turn.clear()
+        self._first_ts_by_turn.clear()
+        self._turn_conv.clear()
+        self._last_seq_by_conv.clear()
+        self._last_event_id_by_conv.clear()
+
+    def _ingest_line(self, raw_line: bytes) -> None:
+        line = raw_line.strip()
+        if not line:
+            return
+        try:
+            event = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            # Partial or corrupt line from a crash; skip and continue.
+            return
+        if not isinstance(event, dict):
+            return
+        self._ingest_event(event)
+
+    def _ingest_event(self, event: dict[str, Any]) -> None:
+        conv = str(event.get("conversation_id", ""))
+        turn = event.get("turn_id")
+        seq = event.get("seq", 0)
+        if not isinstance(seq, int):
+            seq = 0
+        event_id = event.get("event_id")
+        if conv:
+            self._by_conv.setdefault(conv, []).append(event)
+            if seq >= self._last_seq_by_conv.get(conv, 0):
+                self._last_seq_by_conv[conv] = seq
+                if event_id:
+                    self._last_event_id_by_conv[conv] = event_id
+        if turn:
+            turn = str(turn)
+            self._turn_conv[turn] = conv
+            previous = self._last_by_turn.get(turn)
+            if previous is None:
+                self._first_ts_by_turn[turn] = str(event.get("timestamp", ""))
+            if previous is None or seq >= previous.get("seq", 0):
+                self._last_by_turn[turn] = event
+
+    def _refresh_cache_locked(self, fh) -> None:
+        """Ingest any bytes appended to the journal since the last look.
+
+        The caller must hold both ``self._lock`` and the cross-process lock.
+        Incomplete trailing lines are left unconsumed until a newline arrives.
+        """
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        if not self._cache_ready or size < self._offset:
+            self._reset_cache()
+            self._cache_ready = True
+        if size == self._offset:
+            return
+        fh.seek(self._offset)
+        chunk = fh.read()
+        if not chunk:
+            return
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        consumed = 0
+        while True:
+            newline = chunk.find(b"\n", consumed)
+            if newline == -1:
+                break
+            self._ingest_line(chunk[consumed:newline])
+            consumed = newline + 1
+        self._offset += consumed
+
+    def _with_read(self, reader: Callable[[], Any]) -> Any:
+        with self._lock:
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    self._refresh_cache_locked(fh)
+                    return reader()
+            except TurnJournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise TurnJournalPersistenceError(
+                    f"could not read turn journal {self._file}: {exc}"
+                ) from exc
+
+    def _append_locked(self, builder: Callable[[], dict[str, Any]]) -> str:
+        with self._lock:
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    self._refresh_cache_locked(fh)
+                    event = builder()
+                    _append_event_locked(fh, event)
+                    # Pick up the just-written line (and anything another
+                    # process wrote) so the cache stays exact.
+                    self._refresh_cache_locked(fh)
+                    return str(event["event_id"])
+            except TurnJournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise TurnJournalPersistenceError(
+                    f"could not write to turn journal {self._file}: {exc}"
+                ) from exc
+
+    # -- event construction (called with cache fresh, under locks) ------- #
+
+    def _build_event(
+        self,
+        *,
+        event_type: str,
+        conversation_id: str,
+        turn_id: str,
+        data: dict[str, Any],
+        prev_event_id: Optional[str],
+    ) -> dict[str, Any]:
+        seq = self._last_seq_by_conv.get(conversation_id, 0) + 1
+        return {
+            "event_id": f"{conversation_id}:{seq}",
+            "seq": seq,
+            "turn_id": turn_id,
+            "conversation_id": conversation_id,
+            "agent_id": self.agent_id,
+            "event_type": event_type,
+            "timestamp": _iso_now(),
+            "data": data,
+            "prev_event_id": prev_event_id,
+        }
 
     # -- lifecycle -------------------------------------------------------- #
 
@@ -225,19 +439,6 @@ class TurnJournal:
         :class:`TurnJournalPersistenceError` is raised and the caller must
         not proceed with the turn.
 
-        Parameters
-        ----------
-        conversation_id : str
-            Conversation identifier; all turns in one chat share this.
-        turn_id : str
-            Runtime turn identity (e.g. ``"PARTH:42"``). Must be unique
-            within the journal.
-
-        Returns
-        -------
-        str
-            The event ID of the ``turn.start`` record.
-
         Raises
         ------
         DuplicateTurnError
@@ -247,37 +448,21 @@ class TurnJournal:
         """
         conversation_id = str(conversation_id)
         turn_id = str(turn_id)
-        seq = self._next_seq(conversation_id)
-        event_id = f"{conversation_id}:{seq}"
-        event = {
-            "event_id": event_id,
-            "seq": seq,
-            "turn_id": turn_id,
-            "conversation_id": conversation_id,
-            "agent_id": self.agent_id,
-            "event_type": EVENT_TURN_START,
-            "timestamp": _iso_now(),
-            "data": {},
-            "prev_event_id": self._last_event_id_for_conversation(
-                conversation_id),
-        }
-        with self._lock:
-            try:
-                with _cross_process_file_lock(self._file) as fh:
-                    # Duplicate check under the same lock that guards writes.
-                    for existing in _read_all_locked(fh):
-                        if existing.get("turn_id") == turn_id:
-                            raise DuplicateTurnError(
-                                f"turn_id {turn_id!r} already exists in the "
-                                f"turn journal; refusing duplicate begin_turn.")
-                    _append_event_locked(fh, event)
-            except TurnJournalPersistenceError:
-                raise
-            except OSError as exc:
-                raise TurnJournalPersistenceError(
-                    f"could not write to turn journal {self._file}: {exc}"
-                ) from exc
-        return event_id
+
+        def build() -> dict[str, Any]:
+            if turn_id in self._last_by_turn or turn_id in self._turn_conv:
+                raise DuplicateTurnError(
+                    f"turn_id {turn_id!r} already exists in the "
+                    f"turn journal; refusing duplicate begin_turn.")
+            return self._build_event(
+                event_type=EVENT_TURN_START,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                data={},
+                prev_event_id=self._last_event_id_by_conv.get(conversation_id),
+            )
+
+        return self._append_locked(build)
 
     def append_event(self, turn_id: str,
                      event_type: str,
@@ -286,390 +471,104 @@ class TurnJournal:
 
         Fail-closed: if the record cannot be durably persisted,
         :class:`TurnJournalPersistenceError` is raised.
-
-        Parameters
-        ----------
-        turn_id : str
-            Runtime turn identity.
-        event_type : str
-            One of the ``turn.*`` or ``session.info`` event type names.
-        data : dict, optional
-            Event-type-specific payload.
-
-        Returns
-        -------
-        str
-            The event ID of the appended record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
         """
         turn_id = str(turn_id)
-        data = dict(data or {})
-        conversation_id = self._conversation_id_for_turn(turn_id)
-        seq = self._next_seq(conversation_id)
-        event_id = f"{conversation_id}:{seq}"
-        event = {
-            "event_id": event_id,
-            "seq": seq,
-            "turn_id": turn_id,
-            "conversation_id": conversation_id,
-            "agent_id": self.agent_id,
-            "event_type": event_type,
-            "timestamp": _iso_now(),
-            "data": data,
-            "prev_event_id": self._last_event_id_for_turn(turn_id),
-        }
-        with self._lock:
-            try:
-                with _cross_process_file_lock(self._file) as fh:
-                    _append_event_locked(fh, event)
-            except TurnJournalPersistenceError:
-                raise
-            except OSError as exc:
+        payload = dict(data or {})
+
+        def build() -> dict[str, Any]:
+            conversation_id = self._turn_conv.get(turn_id)
+            if conversation_id is None:
                 raise TurnJournalPersistenceError(
-                    f"could not write to turn journal {self._file}: {exc}"
-                ) from exc
-        return event_id
+                    f"turn_id {turn_id!r} not found in the turn journal")
+            previous = self._last_by_turn.get(turn_id)
+            return self._build_event(
+                event_type=event_type,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                data=payload,
+                prev_event_id=previous.get("event_id") if previous else None,
+            )
+
+        return self._append_locked(build)
+
+    def _terminal_event(self, turn_id: str, event_type: str,
+                        data: dict[str, Any]) -> str:
+        turn_id = str(turn_id)
+
+        def build() -> dict[str, Any]:
+            conversation_id = self._turn_conv.get(turn_id)
+            if conversation_id is None:
+                raise TurnJournalPersistenceError(
+                    f"turn_id {turn_id!r} not found in the turn journal")
+            previous = self._last_by_turn.get(turn_id)
+            return self._build_event(
+                event_type=event_type,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                data=data,
+                prev_event_id=previous.get("event_id") if previous else None,
+            )
+
+        return self._append_locked(build)
+
+    def _terminal(self, turn_id: str,
+                  event_type: str,
+                  data: dict[str, Any]) -> str:
+        """Persist a terminal event for ``turn_id``."""
+        return self._terminal_event(turn_id, event_type, data)
 
     def complete_turn(self, turn_id: str,
                       result_summary: Optional[dict[str, Any]] = None) -> str:
-        """Persist a ``turn.done`` terminal event for ``turn_id``.
-
-        The completed state is persisted before this method returns; the
-        caller may emit the SSE ``done`` event only after this returns.
-
-        Returns
-        -------
-        str
-            The event ID of the ``turn.done`` record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
-        """
+        """Persist a ``turn.done`` terminal event for ``turn_id``."""
         return self._terminal(turn_id, EVENT_TURN_DONE,
                               {"result": result_summary or {}})
 
     def interrupt_turn(self, turn_id: str,
                        reason: Optional[str] = None) -> str:
-        """Persist a ``turn.interrupted`` terminal event.
-
-        Used when the person pressed Stop, the turn timed out, or the
-        connection was cancelled.
-
-        Returns
-        -------
-        str
-            The event ID of the ``turn.interrupted`` record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
-        """
+        """Persist a ``turn.interrupted`` terminal event."""
         return self._terminal(turn_id, EVENT_TURN_INTERRUPTED,
                               {"reason": reason or "interrupted"})
 
     def fail_turn(self, turn_id: str,
                   detail: Optional[str] = None) -> str:
-        """Persist a ``turn.failed`` terminal event.
-
-        Returns
-        -------
-        str
-            The event ID of the ``turn.failed`` record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
-        """
+        """Persist a ``turn.failed`` terminal event."""
         return self._terminal(turn_id, EVENT_TURN_ERROR,
                               {"detail": detail or "turn failed"})
 
     def uncertain_turn(self, turn_id: str,
                        detail: Optional[str] = None) -> str:
-        """Persist a ``turn.uncertain`` terminal event.
-
-        Used when an exception or cancellation may have happened after a
-        partial side effect. The turn is never automatically replayed;
-        recovery requires human inspection.
-
-        Returns
-        -------
-        str
-            The event ID of the ``turn.uncertain`` record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
-        """
+        """Persist a ``turn.uncertain`` terminal event."""
         return self._terminal(turn_id, EVENT_TURN_UNCERTAIN,
                               {"detail": detail or "uncertain outcome"})
 
     def session_info(self, conversation_id: str,
                      status: str,
                      message: str) -> str:
-        """Persist a ``session.info`` event.
-
-        Used to report session lifecycle status such as
-        ``history_expired``, ``replay_available``, or ``interrupted``.
-
-        Returns
-        -------
-        str
-            The event ID of the ``session.info`` record.
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the record cannot be durably persisted.
-        """
+        """Persist a ``session.info`` event."""
         conversation_id = str(conversation_id)
         turn_id = f"{self.agent_id}:session:{conversation_id}"
-        seq = self._next_seq(conversation_id)
-        event_id = f"{conversation_id}:{seq}"
-        event = {
-            "event_id": event_id,
-            "seq": seq,
-            "turn_id": turn_id,
-            "conversation_id": conversation_id,
-            "agent_id": self.agent_id,
-            "event_type": EVENT_SESSION_INFO,
-            "timestamp": _iso_now(),
-            "data": {"status": status, "message": message},
-            "prev_event_id": self._last_event_id_for_conversation(
-                conversation_id),
-        }
-        with self._lock:
-            try:
-                with _cross_process_file_lock(self._file) as fh:
-                    _append_event_locked(fh, event)
-            except TurnJournalPersistenceError:
-                raise
-            except OSError as exc:
-                raise TurnJournalPersistenceError(
-                    f"could not write to turn journal {self._file}: {exc}"
-                ) from exc
-        return event_id
 
-    def _terminal(self, turn_id: str,
-                  event_type: str,
-                  data: dict[str, Any]) -> str:
-        """Persist a terminal event for ``turn_id``."""
-        turn_id = str(turn_id)
-        data = dict(data or {})
-        conversation_id = self._conversation_id_for_turn(turn_id)
-        seq = self._next_seq(conversation_id)
-        event_id = f"{conversation_id}:{seq}"
-        event = {
-            "event_id": event_id,
-            "seq": seq,
-            "turn_id": turn_id,
-            "conversation_id": conversation_id,
-            "agent_id": self.agent_id,
-            "event_type": event_type,
-            "timestamp": _iso_now(),
-            "data": data,
-            "prev_event_id": self._last_event_id_for_turn(turn_id),
-        }
-        with self._lock:
-            try:
-                with _cross_process_file_lock(self._file) as fh:
-                    _append_event_locked(fh, event)
-            except TurnJournalPersistenceError:
-                raise
-            except OSError as exc:
-                raise TurnJournalPersistenceError(
-                    f"could not write to turn journal {self._file}: {exc}"
-                ) from exc
-        return event_id
+        def build() -> dict[str, Any]:
+            return self._build_event(
+                event_type=EVENT_SESSION_INFO,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                data={"status": status, "message": message},
+                prev_event_id=self._last_event_id_by_conv.get(conversation_id),
+            )
+
+        return self._append_locked(build)
 
     # -- query ----------------------------------------------------------- #
 
     def get_turn_state(self, turn_id: str) -> Optional[dict[str, Any]]:
-        """Return the current state of a turn, or ``None`` if unknown.
-
-        The state is derived from the last event for ``turn_id``. Returns
-        a dict with keys ``turn_id``, ``conversation_id``, ``agent_id``,
-        ``status`` (one of ``started``/``interrupted``/``failed``/
-        ``completed``/``uncertain``), ``last_event_id``, ``last_event_type``,
-        ``started_at`` and ``finished_at``.
-        """
+        """Return the current state of a turn, or ``None`` if unknown."""
         turn_id = str(turn_id)
-        events = [e for e in self._read_all() if e.get("turn_id") == turn_id]
-        if not events:
-            return None
-        events.sort(key=lambda e: e.get("seq", 0))
-        first = events[0]
-        last = events[-1]
-        return {
-            "turn_id": turn_id,
-            "conversation_id": last.get("conversation_id"),
-            "agent_id": last.get("agent_id"),
-            "status": self._status_from_event(last),
-            "last_event_id": last.get("event_id"),
-            "last_event_type": last.get("event_type"),
-            "started_at": first.get("timestamp"),
-            "finished_at": (last.get("timestamp")
-                            if last.get("event_type")
-                            in {EVENT_TURN_DONE, EVENT_TURN_ERROR,
-                                EVENT_TURN_INTERRUPTED, EVENT_TURN_UNCERTAIN}
-                            else None),
-        }
 
-    def get_unfinished_turns(self,
-                             agent_id: Optional[str] = None
-                             ) -> list[dict[str, Any]]:
-        """Return turns that started but never terminated.
+        def read() -> Optional[dict[str, Any]]:
+            return self._turn_state_from_cache(turn_id)
 
-        A turn is unfinished if its last event is not a terminal event
-        (``turn.done``, ``turn.failed``, ``turn.interrupted``,
-        ``turn.uncertain``). If ``agent_id`` is given, only that agent's
-        turns are included.
-        """
-        events = self._read_all()
-        if agent_id is not None:
-            events = [e for e in events if e.get("agent_id") == agent_id]
-
-        # Group by turn_id, keeping the last event per turn.
-        by_turn: dict[str, dict[str, Any]] = {}
-        for e in events:
-            tid = e.get("turn_id")
-            if not tid:
-                continue
-            seq = e.get("seq", 0)
-            existing = by_turn.get(tid)
-            if existing is None or seq > existing.get("seq", 0):
-                by_turn[tid] = e
-
-        unfinished: list[dict[str, Any]] = []
-        for tid, last in by_turn.items():
-            if last.get("event_type") not in {
-                EVENT_TURN_DONE, EVENT_TURN_ERROR,
-                EVENT_TURN_INTERRUPTED, EVENT_TURN_UNCERTAIN,
-            }:
-                unfinished.append(self.get_turn_state(tid))
-        return unfinished
-
-    def replay_events(self,
-                      conversation_id: str,
-                      after_event_id: Optional[str] = None
-                      ) -> list[dict[str, Any]]:
-        """Return events for ``conversation_id`` after ``after_event_id``.
-
-        Used for SSE reconnect/replay. Events are returned in sequence
-        order. If ``after_event_id`` is ``None``, all events for the
-        conversation are returned. Events whose ``event_id`` is at or
-        before ``after_event_id`` are excluded (no duplicate delivery).
-
-        Raises
-        ------
-        TurnJournalPersistenceError
-            If the journal cannot be read.
-        """
-        conversation_id = str(conversation_id)
-        events = [e for e in self._read_all()
-                  if e.get("conversation_id") == conversation_id]
-        events.sort(key=lambda e: e.get("seq", 0))
-
-        if after_event_id is not None:
-            after_seq = self._seq_for_event_id(after_event_id,
-                                               conversation_id)
-            if after_seq is not None:
-                events = [e for e in events if e.get("seq", 0) > after_seq]
-        return events
-
-    def get_last_event_id(self,
-                          conversation_id: str
-                          ) -> Optional[str]:
-        """Return the last event ID for ``conversation_id``, or ``None``."""
-        conversation_id = str(conversation_id)
-        events = [e for e in self._read_all()
-                  if e.get("conversation_id") == conversation_id]
-        if not events:
-            return None
-        events.sort(key=lambda e: e.get("seq", 0))
-        return events[-1].get("event_id")
-
-    # -- persistence ---------------------------------------------------- #
-
-    def _read_all(self) -> list[dict[str, Any]]:
-        with self._lock:
-            try:
-                with _cross_process_file_lock(self._file) as fh:
-                    return _read_all_locked(fh)
-            except TurnJournalPersistenceError:
-                raise
-            except OSError as exc:
-                raise TurnJournalPersistenceError(
-                    f"could not read turn journal {self._file}: {exc}"
-                ) from exc
-
-    # -- internal helpers ------------------------------------------------- #
-
-    def _next_seq(self, conversation_id: str) -> int:
-        """Return the next sequence number for ``conversation_id``."""
-        best = 0
-        for e in self._read_all():
-            if e.get("conversation_id") == conversation_id:
-                seq = e.get("seq", 0)
-                if isinstance(seq, int) and seq > best:
-                    best = seq
-        return best + 1
-
-    def _conversation_id_for_turn(self, turn_id: str) -> str:
-        """Return the conversation ID for a turn, scanning the journal."""
-        turn_id = str(turn_id)
-        for e in self._read_all():
-            if e.get("turn_id") == turn_id:
-                return e.get("conversation_id", "")
-        # Turn not yet in the journal; the caller must have begun it.
-        raise TurnJournalPersistenceError(
-            f"turn_id {turn_id!r} not found in the turn journal")
-
-    def _last_event_id_for_turn(self, turn_id: str) -> Optional[str]:
-        """Return the last event ID for ``turn_id``, or ``None``."""
-        turn_id = str(turn_id)
-        best_event = None
-        best_seq = -1
-        for e in self._read_all():
-            if e.get("turn_id") == turn_id:
-                seq = e.get("seq", 0)
-                if isinstance(seq, int) and seq > best_seq:
-                    best_seq = seq
-                    best_event = e
-        return best_event.get("event_id") if best_event else None
-
-    def _last_event_id_for_conversation(self,
-                                        conversation_id: str
-                                        ) -> Optional[str]:
-        """Return the last event ID for ``conversation_id``, or ``None``."""
-        conversation_id = str(conversation_id)
-        best_event = None
-        best_seq = -1
-        for e in self._read_all():
-            if e.get("conversation_id") == conversation_id:
-                seq = e.get("seq", 0)
-                if isinstance(seq, int) and seq > best_seq:
-                    best_seq = seq
-                    best_event = e
-        return best_event.get("event_id") if best_event else None
-
-    def _seq_for_event_id(self, event_id: str,
-                          conversation_id: str) -> Optional[int]:
-        """Return the sequence number for ``event_id`` in ``conversation_id``,
-        or ``None`` if not found."""
-        for e in self._read_all():
-            if (e.get("conversation_id") == conversation_id
-                    and e.get("event_id") == event_id):
-                return e.get("seq")
-        return None
+        return self._with_read(read)
 
     @staticmethod
     def _status_from_event(event: dict[str, Any]) -> str:
@@ -685,21 +584,74 @@ class TurnJournal:
             return TURN_UNCERTAIN
         return TURN_STARTED
 
+    def _turn_state_from_cache(self, turn_id: str) -> Optional[dict[str, Any]]:
+        last = self._last_by_turn.get(turn_id)
+        if last is None:
+            return None
+        event_type = last.get("event_type")
+        return {
+            "turn_id": turn_id,
+            "conversation_id": last.get("conversation_id"),
+            "agent_id": last.get("agent_id"),
+            "status": self._status_from_event(last),
+            "last_event_id": last.get("event_id"),
+            "last_event_type": event_type,
+            "started_at": self._first_ts_by_turn.get(turn_id),
+            "finished_at": (last.get("timestamp")
+                            if event_type in _TERMINAL_EVENT_TYPES
+                            else None),
+        }
 
-def _read_all_locked(fh) -> list[dict[str, Any]]:
-    """Read all valid JSON lines from an already-locked file handle."""
-    fh.seek(0)
-    rows: list[dict[str, Any]] = []
-    for line in fh:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except (json.JSONDecodeError, ValueError):
-            # Partial line from a crash; skip and continue.
-            continue
-    return rows
+    def get_unfinished_turns(self,
+                             agent_id: Optional[str] = None
+                             ) -> list[dict[str, Any]]:
+        """Return turns that started but never terminated."""
+        def read() -> list[dict[str, Any]]:
+            unfinished: list[dict[str, Any]] = []
+            for tid, last in self._last_by_turn.items():
+                if agent_id is not None and last.get("agent_id") != agent_id:
+                    continue
+                if last.get("event_type") in _TERMINAL_EVENT_TYPES:
+                    continue
+                state = self._turn_state_from_cache(tid)
+                if state is not None:
+                    unfinished.append(state)
+            return unfinished
+
+        return self._with_read(read)
+
+    def replay_events(self,
+                      conversation_id: str,
+                      after_event_id: Optional[str] = None
+                      ) -> list[dict[str, Any]]:
+        """Return events for ``conversation_id`` after ``after_event_id``."""
+        conversation_id = str(conversation_id)
+
+        def read() -> list[dict[str, Any]]:
+            events = self._by_conv.get(conversation_id, [])
+            events = sorted(events, key=lambda e: e.get("seq", 0))
+            if after_event_id is not None:
+                after_seq = None
+                for event in events:
+                    if event.get("event_id") == after_event_id:
+                        after_seq = event.get("seq")
+                        break
+                if after_seq is not None:
+                    events = [e for e in events if e.get("seq", 0) > after_seq]
+            return [dict(e) for e in events]
+
+        return self._with_read(read)
+
+    def get_last_event_id(self,
+                          conversation_id: str
+                          ) -> Optional[str]:
+        """Return the last event ID for ``conversation_id``, or ``None``."""
+        conversation_id = str(conversation_id)
+
+        def read() -> Optional[str]:
+            return self._last_event_id_by_conv.get(conversation_id)
+
+        return self._with_read(read)
 
 
 # --------------------------------------------------------------------------- #
@@ -708,20 +660,31 @@ def _read_all_locked(fh) -> list[dict[str, Any]]:
 
 _default_journal: Optional[TurnJournal] = None
 _default_lock = threading.Lock()
+_default_journals: dict[tuple[str, str], TurnJournal] = {}
 
 
 def get_turn_journal(agent_id: str = "nala",
                      journal_file: Optional[Path] = None) -> TurnJournal:
     """Return the shared turn journal for ``agent_id`` (default ``"nala"``).
 
-    A single default instance is cached per process. Tests can pass
+    A single default instance is cached per process and per
+    ``(agent_id, journal_file)`` pair so both agents can use the shared
+    log without fighting over one agent label. Tests can pass
     ``journal_file`` to use a throwaway path.
     """
     global _default_journal
     with _default_lock:
-        if _default_journal is None or journal_file is not None:
-            _default_journal = TurnJournal(agent_id, journal_file)
-        return _default_journal
+        if journal_file is None:
+            if _default_journal is not None and _default_journal.agent_id == agent_id:
+                return _default_journal
+            _default_journal = TurnJournal(agent_id)
+            return _default_journal
+        key = (str(agent_id), str(Path(journal_file).resolve()))
+        journal = _default_journals.get(key)
+        if journal is None:
+            journal = TurnJournal(agent_id, journal_file)
+            _default_journals[key] = journal
+        return journal
 
 
 __all__ = [

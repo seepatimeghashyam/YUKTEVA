@@ -358,3 +358,43 @@ def test_persistence_failure_raises_turn_journal_persistence_error(tmp_path):
             journal.begin_turn("conv-1", "turn-1")
     finally:
         oj._append_event_locked = orig
+
+
+# --------------------------------------------------------------------------- #
+# incremental cache across agent instances sharing one file
+# --------------------------------------------------------------------------- #
+
+def test_two_agent_journals_share_one_file_incrementally(tmp_path):
+    jf = tmp_path / "shared.jsonl"
+    parth = TurnJournal("PARTH", jf)
+    nala = TurnJournal("NALA", jf)
+
+    assert parth.begin_turn("conv-shared", "turn-p") == "conv-shared:1"
+    # The second instance must pick up the first instance's append without a
+    # stale sequence number and without deadlocking on the file lock.
+    assert nala.begin_turn("conv-shared", "turn-n") == "conv-shared:2"
+    assert parth.append_event("turn-p", "turn.delta", {"text": "hi", "index": 1}) == "conv-shared:3"
+    assert nala.complete_turn("turn-n", {"reply": "done"}) == "conv-shared:4"
+
+    events = parth.replay_events("conv-shared")
+    assert [e["event_id"] for e in events] == [
+        "conv-shared:1",
+        "conv-shared:2",
+        "conv-shared:3",
+        "conv-shared:4",
+    ]
+    assert [e["agent_id"] for e in events] == ["PARTH", "NALA", "PARTH", "NALA"]
+    assert parth.get_turn_state("turn-n")["status"] == "completed"
+    assert nala.get_turn_state("turn-p")["status"] == "started"
+    assert nala.get_unfinished_turns(agent_id="PARTH") == [
+        {
+            "turn_id": "turn-p",
+            "conversation_id": "conv-shared",
+            "agent_id": "PARTH",
+            "status": "started",
+            "last_event_id": "conv-shared:3",
+            "last_event_type": "turn.delta",
+            "started_at": events[0]["timestamp"],
+            "finished_at": None,
+        }
+    ]

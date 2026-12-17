@@ -1,7 +1,8 @@
-"""Phase 1 tests for the YUKTEVA runtime sidecar scaffold."""
+"""Phase 2 tests for the YUKTEVA runtime sidecar transport."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import subprocess
 import sys
@@ -22,8 +23,12 @@ TOKEN = "test-runtime-token"
 
 
 @pytest.fixture
-def runtime_server_instance():
-    srv = runtime_server.create_server(token=TOKEN, port=0)
+def runtime_server_instance(tmp_path):
+    srv = runtime_server.create_server(
+        token=TOKEN,
+        port=0,
+        journal_file=tmp_path / "turn_events.jsonl",
+    )
     thread = threading.Thread(
         target=srv.serve_forever,
         kwargs={"poll_interval": 0.01},
@@ -58,36 +63,47 @@ def test_health_requires_token(runtime_server_instance):
     port = runtime_server_instance.server_port
     status, payload = _request(port, "/health", token=None)
     assert status == 401
-    assert payload == {"error": "unauthorized"}
+    assert payload["error"]["code"] == "unauthorized"
 
     status, payload = _request(port, "/health", token="wrong-token")
     assert status == 401
-    assert payload == {"error": "unauthorized"}
+    assert payload["error"]["code"] == "unauthorized"
+
+    # The alternate header is accepted too.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", "/health", headers={"X-Yukteva-Token": TOKEN})
+        resp = conn.getresponse()
+        assert resp.status == 200
+        resp.read()
+    finally:
+        conn.close()
 
 
-def test_health_reports_honest_phase1_capabilities(runtime_server_instance):
+def test_health_reports_honest_phase2_capabilities(runtime_server_instance):
     port = runtime_server_instance.server_port
     status, payload = _request(port, "/health")
     assert status == 200
     assert payload["status"] == "ok"
     assert payload["service"] == "yukteva-runtime"
-    assert payload["version"] == runtime_server.RUNTIME_VERSION
-    assert payload["protocol_version"] == runtime_server.PROTOCOL_VERSION
-    assert payload["phase"] == 1
+    assert payload["version"] == runtime_server.RUNTIME_VERSION == "0.2.0"
+    assert payload["protocol_version"] == runtime_server.PROTOCOL_VERSION == 1
+    assert payload["phase"] == 2
+    assert payload["mock"] is False
     assert payload["turns_available"] is False
-    assert set(payload["agents"]) == {"PARTH", "NALA"}
+    assert set(payload["agents"]) == {"parth", "nala"}
     for info in payload["agents"].values():
         assert info == {"available": False, "reason": "not_wired"}
 
 
-def test_unknown_route_and_post_return_404_with_auth(runtime_server_instance):
+def test_unknown_routes_and_method_mismatches(runtime_server_instance):
     port = runtime_server_instance.server_port
-    status, payload = _request(port, "/v1/conversations")
+    status, payload = _request(port, "/v1/unknown")
     assert status == 404
-    assert payload == {"error": "not_found"}
+    assert payload["error"]["code"] == "not_found"
 
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/messages",
+        f"http://127.0.0.1:{port}/v1/not-a-route",
         data=b"{}",
         method="POST",
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
@@ -95,7 +111,45 @@ def test_unknown_route_and_post_return_404_with_auth(runtime_server_instance):
     with pytest.raises(urllib.error.HTTPError) as info:
         urllib.request.urlopen(req, timeout=3)
     assert info.value.code == 404
+    assert json.loads(info.value.read().decode("utf-8"))["error"]["code"] == "not_found"
     info.value.close()
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/health",
+        data=b"{}",
+        method="POST",
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as info:
+        urllib.request.urlopen(req, timeout=3)
+    assert info.value.code == 405
+    assert info.value.headers.get("Allow") == "GET, HEAD"
+    assert json.loads(info.value.read().decode("utf-8"))["error"]["code"] == "method_not_allowed"
+    info.value.close()
+
+
+def test_unwired_backend_is_honestly_503(runtime_server_instance):
+    port = runtime_server_instance.server_port
+    status, payload = _request(port, "/v1/conversations")
+    assert status == 503
+    assert payload["error"]["code"] == "backend_unavailable"
+    assert payload["error"]["details"] == {"reason": "not_wired"}
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/conversations",
+        data=json.dumps({"agent": "parth", "title": "Hello"}).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as info:
+        urllib.request.urlopen(req, timeout=3)
+    assert info.value.code == 503
+    assert json.loads(info.value.read().decode("utf-8"))["error"]["code"] == "backend_unavailable"
+    info.value.close()
+
+    status, payload = _request(port, "/v1/conversations/conv-x/events")
+    assert status == 503
+    assert payload["error"]["code"] == "backend_unavailable"
 
 
 def test_create_server_enforces_loopback_and_token():
@@ -107,9 +161,19 @@ def test_create_server_enforces_loopback_and_token():
         runtime_server.create_server(token=TOKEN, port=70000)
 
 
-def test_cli_ready_line_and_health_roundtrip():
+def test_cli_ready_line_and_health_roundtrip(tmp_path):
     proc = subprocess.Popen(
-        [sys.executable, "-m", "runtime.server", "--port", "0", "--token", TOKEN],
+        [
+            sys.executable,
+            "-m",
+            "runtime.server",
+            "--port",
+            "0",
+            "--token",
+            TOKEN,
+            "--journal-file",
+            str(tmp_path / "turn_events.jsonl"),
+        ],
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -123,11 +187,13 @@ def test_cli_ready_line_and_health_roundtrip():
         assert ready["event"] == "ready"
         assert ready["host"] == "127.0.0.1"
         assert ready["version"] == runtime_server.RUNTIME_VERSION
+        assert ready["protocol_version"] == runtime_server.PROTOCOL_VERSION
         assert "token" not in ready  # parent-supplied token is not echoed
 
         status, payload = _request(ready["port"], "/health")
         assert status == 200
         assert payload["status"] == "ok"
+        assert payload["phase"] == 2
 
         status, _ = _request(ready["port"], "/health", token=None)
         assert status == 401
@@ -142,3 +208,58 @@ def test_cli_ready_line_and_health_roundtrip():
             proc.stdout.close()
         if proc.stderr is not None:
             proc.stderr.close()
+
+
+def test_cors_preflight_and_origin_allowlist(runtime_server_instance):
+    port = runtime_server_instance.server_port
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request(
+            "OPTIONS",
+            "/v1/conversations",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization, content-type",
+            },
+        )
+        resp = conn.getresponse()
+        assert resp.status == 204
+        headers = {k.lower(): v for k, v in resp.getheaders()}
+        assert headers["access-control-allow-origin"] == "http://tauri.localhost"
+        assert "POST" in headers["access-control-allow-methods"]
+        assert "Authorization" in headers["access-control-allow-headers"]
+        assert "Last-Event-ID" in headers["access-control-allow-headers"]
+        resp.read()
+    finally:
+        conn.close()
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request(
+            "OPTIONS",
+            "/v1/conversations",
+            headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 403
+        assert "access-control-allow-origin" not in {k.lower() for k, _ in resp.getheaders()}
+        resp.read()
+    finally:
+        conn.close()
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request(
+            "GET",
+            "/health",
+            headers={"Origin": "http://tauri.localhost", "Authorization": f"Bearer {TOKEN}"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        headers = {k.lower(): v for k, v in resp.getheaders()}
+        assert headers["access-control-allow-origin"] == "http://tauri.localhost"
+        resp.read()
+    finally:
+        conn.close()

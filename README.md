@@ -33,9 +33,11 @@ docs index, evals and models, and the tests/CI at the root cover both.
 
 `desktop/` holds the Tauri 2 + React desktop shell (PARTH and NALA workspaces,
 streaming markdown, Obsidian/Ivory themes). `runtime/` is the loopback-only
-HTTP/SSE sidecar the shell launches; Phase 1 currently exposes an authenticated
-`/health` endpoint and imports PARTH/NALA lazily. Turn wiring, approvals and
-packaging land in the following phases — see
+HTTP/SSE sidecar the shell launches. Phase 2 freezes the v1 protocol
+(conversations, SSE replay/live turn events, approvals, cancellation, batched
+delta journaling); the default backend reports itself honestly unwired until
+PARTH/NALA are connected in Phase 4. See
+[`docs/RUNTIME_PROTOCOL.md`](docs/RUNTIME_PROTOCOL.md) and
 [`docs/DESKTOP_INTEGRATION_PLAN.md`](docs/DESKTOP_INTEGRATION_PLAN.md).
 
 The legacy browser UI (`PARTH/parth_ui.py` + `PARTH/chat.html`) stays until its

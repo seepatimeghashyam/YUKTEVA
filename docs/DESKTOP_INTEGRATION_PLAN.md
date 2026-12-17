@@ -35,14 +35,17 @@ Measured Phase 0 release desktop shell (1920x1200 @ 125%, 12 logical CPUs):
 | Desktop close time | 37 ms |
 | `yukteva.exe` / NSIS installer | 3.33 MB / 3.12 MB |
 
-Measured Phase 1 runtime scaffold (`python -m runtime.server`, no agents imported):
+Measured runtime scaffold (`python -m runtime.server`, no agents imported):
 
-| Metric | Measured |
-| --- | --- |
-| Time to ready line | ~130 ms |
-| Idle private memory / working set | 13.1 MB / 22.6 MB |
-| Idle CPU | 0% |
-| Import cost of PARTH + NALA modules | ~200 ms, +~18 MB private |
+| Metric | Phase 1 / baseline | Phase 2 (protocol + service) |
+| --- | --- | --- |
+| Time to ready line | ~130 ms | ~150 ms |
+| Idle private memory / working set | 13.1 MB / 22.6 MB | 14.7 MB / 24.5 MB |
+| Idle CPU | 0% | 0–0.3% of one core (5 s sample) |
+| Threads at idle | 4 | 4 |
+| Import cost of PARTH + NALA modules | ~200 ms, +~18 MB private | same (still lazy) |
+| 150 single-event journal appends | 0.93 s (full-file re-read + fsync) | 0.73 s (incremental cache + fsync; ~5 ms/fsync dominates) |
+| 20 streamed tokens → journal events | 20 events (would be 20 fsyncs) | 1 coalesced `turn.delta` event |
 
 **Estimated whole-app footprint (measured once the runtime is wired):**
 
@@ -98,41 +101,60 @@ Also stale today: `PARTH/start_parth_ui.bat` launches a missing `friday_ui.py`;
 CI `py_compile`, README and AGENTS reference the legacy UI. Update those in the
 PR that removes the legacy UI.
 
-## Phase 2 — Runtime protocol (next)
+## Phase 2 — Runtime protocol (completed on `desktop-integration`)
 
-Freeze before parallel work. Bind `127.0.0.1` on an OS-assigned port, per-launch
-bearer token, single SSE stream per conversation, replay via `Last-Event-ID`.
-Use the existing `shared/turn_journal.py` envelope (`turn.start`, `turn.delta`,
-`turn.status`, `turn.confirm`, `turn.done`, `turn.error`, `turn.interrupted`,
-`turn.uncertain`, `session.info`) and map it onto the desktop's
-`BackendAdapter` events.
+Frozen contract: [`docs/RUNTIME_PROTOCOL.md`](RUNTIME_PROTOCOL.md). Code:
+`runtime/protocol.py` (validation, wire mapping, SSE framing),
+`runtime/backend.py` (driver boundary + default unwired backend),
+`runtime/service.py` (journals, turns, approvals, cancel, replay, delta
+flusher), `runtime/server.py` (auth, routing, CORS, SSE transport).
 
-- `GET /health` → `{ status, version, agents, mock: false }`
-- `GET /conversations` / `GET /conversations/{id}/messages` → read-only views
-  derived from the backend journals (no desktop-side journal copy).
-- `POST /conversations/{id}/messages`
-  `{ agent, text, user_message_id, assistant_message_id }` → accepted; streams:
-  - `message.delta { messageId, text }`
-  - `message.done { messageId, reply }`
-  - `message.error { messageId, error }`
-  - `tool.call { callId, name, args, status }`
-  - `tool.result { callId, status, summary }`
-  - `approval.request { approvalId, callId, command, risk, expiresAt }`
-  - `approval.resolved { approvalId, decision }`
-  - `turn.cancelled { messageId }`
-- `POST /approvals/{id}` → `{ decision: "allow" | "deny" }`
-- `POST /turns/{id}/cancel`
+- [x] Versioned endpoints under `/v1`: `GET /health`, `GET/POST
+      /v1/conversations`, `GET /v1/conversations/{id}`, `GET/POST
+      /v1/conversations/{id}/messages`, `GET /v1/conversations/{id}/events`
+      (SSE replay + live tail), `POST /v1/approvals/{id}`, `POST
+      /v1/turns/{id}/cancel`.
+- [x] `POST .../messages` returns `202 {accepted, turn_id, stream_url, ...}` and
+      runs the turn on a worker; events are read from the durable journal over
+      a single SSE stream per conversation. Reconnect uses `Last-Event-ID`
+      (or `?after_event_id=`), never re-delivers `seq <= cursor`, and reports
+      `session.info {status: "history_expired"}` for unknown cursors.
+- [x] Wire events: `turn.start`, `message.delta`, `message.status`,
+      `message.done`, `message.error`, `turn.cancelled`, `turn.uncertain`,
+      `tool.call`, `tool.result`, `approval.request`, `approval.resolved`,
+      `session.info` — mapped 1:1 from `shared/turn_journal.py` events and
+      documented against desktop `BackendAdapter` events.
+- [x] Structured error envelope (`{error: {code, message, details?}}`), request
+      limits, exact-origin CORS allowlist for Tauri/dev origins, loopback-only
+      bind, per-launch bearer token.
+- [x] **Journal optimized:** `shared/turn_journal.py` now uses an incremental
+      per-instance tail cache under the cross-process lock (O(1) amortized
+      appends/queries, two agent instances in one process share a path RLock)
+      instead of re-reading the whole JSONL file on every event.
+- [x] **Deltas batched:** streamed tokens are coalesced into one `turn.delta`
+      journal event per 80 ms window (background flusher, idle when no turn is
+      streaming); status/tool/approval/terminal events flush pending deltas
+      first. Fast turns collapse to a single delta event.
+- [x] Approvals: persisted `turn.confirm` before resolvable; only explicit
+      `allow` returns `True`; deny/timeout/cancelled all return `False` and
+      persist `approval.resolved` (`deny` / `expired` / `cancelled`). Never
+      auto-approve, never auto-retry, never fake success.
+- [x] Cancellation: cooperative `cancel_event` + `is_cancelled()`; flushes
+      partial text and persists `turn.interrupted` → `turn.cancelled`; wakes
+      pending approvals as `cancelled`.
+- [x] Tests: `tests/test_runtime_protocol.py` (contract/HTTP/SSE/approval/
+      cancel/batching/error paths), extended `tests/test_runtime_server.py`
+      (transport, auth, CORS, honest 503/health, CLI handshake) and
+      `test_turn_journal.py` (two instances sharing one file incrementally).
+- [x] Desktop shell still uses its development adapter until Phase 4; no
+      desktop journal copy exists. Default backend remains honestly unwired
+      (`turns_available: false`, 503 on data routes) until PARTH/NALA are
+      wired in Phase 4.
 
-**Performance caveat:** `shared/turn_journal.py` currently re-reads the whole
-JSONL log on each append (`_read_all()` inside `_next_seq` /
-`_conversation_id_for_turn`) and fsyncs every event. Do **not** call
-`append_event` per token — batch deltas (for example persist `turn.done` plus a
-final reply, or coalesce deltas every 250 ms) or optimize the journal first,
-otherwise streaming turns become O(n²) on disk I/O.
-
-Approvals never auto-approve; denied actions report denial; failures surface as
-errors, never fake success. Keep frontend-generated message IDs so optimistic
-UI matches streamed events without races.
+Remaining known limits for Phase 4: backend driver cancellation is cooperative
+(a driver that ignores `is_cancelled()` delays its terminal event), and the
+runtime does not delete conversations yet (no delete endpoint in v1).
+Build/size measurements for this phase are in the Phase 2 report.
 
 ## Phase 3 — Packaging and lifecycle
 
@@ -149,10 +171,11 @@ UI matches streamed events without races.
 
 ## Phase 4 — Parallel development workflow
 
-- Freeze the Phase 2 protocol and keep a contract test suite (Rust mock and/or
-  small Python mock server implementing it).
-- **Backend:** wire PARTH/NALA turn loops into `runtime/server.py`, replace
-  `ask_ok`/`run_command` prompts with approval events, add cancel + cleanup.
+- Phase 2 protocol is frozen in `docs/RUNTIME_PROTOCOL.md`; keep its contract
+  suite green (Python tests now; add Rust/desktop adapter tests when wired).
+- **Backend:** implement `RuntimeBackend` with lazy PARTH/NALA imports, wire
+  their turn loops into `runtime/backend.py`, replace `ask_ok`/`run_command`
+  prompts with approval events, add cancel + cleanup.
 - **Desktop:** tool activity + approval cards, cancel/stop button, model/runtime
   settings, reconnection, error states, voice/uploads port.
 - Contract tests in CI: Python protocol tests, Rust tests, TypeScript checks,
