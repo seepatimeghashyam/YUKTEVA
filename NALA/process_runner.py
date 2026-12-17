@@ -20,6 +20,8 @@ explicit ``taskkill /T /F`` tree kill if creating or assigning the job fails.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ctypes
 import os
 import signal
@@ -65,6 +67,36 @@ class CommandTerminated(RuntimeError):
     def __init__(self, result: CommandResult):
         self.result = result
         super().__init__(result.message or f"command {result.status}")
+
+
+# Operation-scoped cancellation/force controls.  ``reliability.run_operation``
+# installs these around the real tool callable so a command started through
+# ``call_tool("run_command", ...)`` receives the same controls as a direct
+# ``run_command(...)`` / ``process_runner.run_process(...)`` call.
+_COMMAND_CANCEL = contextvars.ContextVar("nala_command_cancel_event", default=None)
+_COMMAND_FORCE = contextvars.ContextVar("nala_command_force_event", default=None)
+
+
+@contextlib.contextmanager
+def command_scope(*, cancel_event=None, force_event=None):
+    tokens = []
+    if cancel_event is not None:
+        tokens.append((_COMMAND_CANCEL, _COMMAND_CANCEL.set(cancel_event)))
+    if force_event is not None:
+        tokens.append((_COMMAND_FORCE, _COMMAND_FORCE.set(force_event)))
+    try:
+        yield
+    finally:
+        for variable, token in reversed(tokens):
+            variable.reset(token)
+
+
+def active_cancel_event():
+    return _COMMAND_CANCEL.get()
+
+
+def active_force_event():
+    return _COMMAND_FORCE.get()
 
 
 # ------------------------------------------------------------- Windows Job
@@ -401,6 +433,10 @@ def run_process(cmd, *, cwd=None, timeout=None, cancel_event=None,
     propagate, after the command tree has been stopped and cleaned up.
     """
     del grace_seconds  # reserved; termination is immediate and deterministic
+    if cancel_event is None:
+        cancel_event = active_cancel_event()
+    if force_event is None:
+        force_event = active_force_event()
     is_windows = os.name == "nt"
     job = None
     p = None

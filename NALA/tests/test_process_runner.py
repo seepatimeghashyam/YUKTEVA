@@ -7,12 +7,14 @@ failure fallback; the rest run on any platform.
 """
 
 import os
+import subprocess
 import sys
 import threading
 import time
 
 import process_runner
 import pytest
+import reliability
 
 
 # ----------------------------------------------------------------- helpers
@@ -320,6 +322,157 @@ def test_nala_run_command_cancellation_returns_clear_result_and_keeps_backend(
     # The NALA/Python backend itself is still alive after command cancellation.
     assert os.getpid() > 0
     assert nala.state["root"] == tmp_path
+
+
+def test_run_process_compatibility_adapter_normal_and_timeout(nala, tmp_path):
+    code = "import sys; print('compat-out'); print('compat-err', file=sys.stderr)"
+    rc, out, err = nala._run_process([sys.executable, "-c", code], 10)
+    assert rc == 0 and "compat-out" in out and "compat-err" in err
+
+    cmd, paths = _write_tree_scripts(tmp_path)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        nala._run_process(cmd, 3.0)
+    assert "parent-ready" in (exc.value.output or "")
+    for path in paths:
+        pid = _read_pid(path)
+        assert pid is not None
+        assert not _pid_alive(pid)
+    assert not _nala_reader_threads()
+
+
+def test_call_tool_run_command_normal_path_uses_process_runner(
+        nala, journal, monkeypatch):
+    calls = []
+    real_run = process_runner.run_process
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(process_runner, "run_process", spy)
+    code = (
+        "import sys; print('tool-out'); print('tool-err', file=sys.stderr)"
+    )
+    monkeypatch.setattr(
+        nala, "shell_argv",
+        lambda _command: [sys.executable, "-c", code])
+    with reliability.turn_scope():
+        out = nala.call_tool(
+            "run_command", {"command": "ignored", "timeout": 10})
+
+    assert "tool-out" in out and "tool-err" in out
+    assert out.strip().endswith("[exit 0]")
+    assert len(calls) == 1
+    assert calls[0][1]["cwd"] == str(nala.state["root"])
+    assert journal.outcomes() == ["begin", "complete"]
+
+
+def test_call_tool_run_command_cancellation_stops_tree_and_keeps_backend(
+        nala, journal, monkeypatch, tmp_path):
+    cmd, paths = _write_tree_scripts(tmp_path)
+    monkeypatch.setattr(nala, "shell_argv", lambda _command: cmd)
+    cancel_event = threading.Event()
+
+    def trigger():
+        _wait_for_pids(paths)
+        cancel_event.set()
+
+    thread = threading.Thread(target=trigger)
+    thread.start()
+    try:
+        with reliability.turn_scope(conversation_id="conv-tool-cancel"):
+            out = nala.call_tool(
+                "run_command", {"command": "tree", "timeout": 20},
+                cancel_event=cancel_event)
+    finally:
+        thread.join(timeout=5)
+
+    assert out.startswith("Cancelled")
+    assert nala.is_error(out) is True
+    for path in paths:
+        pid = _read_pid(path)
+        assert pid is not None
+        assert not _pid_alive(pid)
+    assert os.getpid() > 0
+    assert nala.state["root"] == tmp_path
+    assert journal.outcomes() == ["begin", "fail"]
+    assert not _nala_reader_threads()
+
+
+def test_call_tool_run_command_forced_termination_is_clear_and_cleans_tree(
+        nala, journal, monkeypatch, tmp_path):
+    cmd, paths = _write_tree_scripts(tmp_path)
+    monkeypatch.setattr(nala, "shell_argv", lambda _command: cmd)
+    force_event = threading.Event()
+
+    def trigger():
+        _wait_for_pids(paths)
+        force_event.set()
+
+    thread = threading.Thread(target=trigger)
+    thread.start()
+    try:
+        with reliability.turn_scope(conversation_id="conv-tool-force"):
+            out = nala.call_tool(
+                "run_command", {"command": "tree", "timeout": 20},
+                force_event=force_event)
+    finally:
+        thread.join(timeout=5)
+
+    assert out.startswith("ERROR: command was force-terminated")
+    for path in paths:
+        pid = _read_pid(path)
+        assert pid is not None
+        assert not _pid_alive(pid)
+    assert journal.outcomes() == ["begin", "fail"]
+    assert not _nala_reader_threads()
+
+
+def test_call_tool_run_command_timeout_cleans_tree_on_real_path(
+        nala, journal, monkeypatch, tmp_path):
+    cmd, paths = _write_tree_scripts(tmp_path)
+    monkeypatch.setattr(nala, "shell_argv", lambda _command: cmd)
+    with reliability.turn_scope(conversation_id="conv-tool-timeout"):
+        out = nala.call_tool(
+            "run_command", {"command": "tree", "timeout": 3})
+
+    assert out.startswith("ERROR: command timed out")
+    for path in paths:
+        pid = _read_pid(path)
+        assert pid is not None
+        assert not _pid_alive(pid)
+    assert journal.outcomes() == ["begin", "fail"]
+    assert not _nala_reader_threads()
+
+
+def test_run_operation_scope_forwards_controls_to_process_runner(
+        nala, journal, tmp_path):
+    cmd, paths = _write_tree_scripts(tmp_path)
+    cancel_event = threading.Event()
+
+    def trigger():
+        _wait_for_pids(paths)
+        cancel_event.set()
+
+    thread = threading.Thread(target=trigger)
+    thread.start()
+    try:
+        with reliability.turn_scope(conversation_id="conv-run-op-scope"):
+            result = reliability.run_operation(
+                "run_command", {"command": "tree"},
+                lambda: process_runner.run_process(cmd, timeout=20),
+                result_is_error=lambda r: r.status != "completed",
+                cancel_event=cancel_event)
+    finally:
+        thread.join(timeout=5)
+
+    assert result.status == process_runner.CommandStatus.CANCELLED
+    for path in paths:
+        pid = _read_pid(path)
+        assert pid is not None
+        assert not _pid_alive(pid)
+    assert journal.outcomes() == ["begin", "fail"]
+    assert not _nala_reader_threads()
 
 
 # ------------------------------------------------------ Windows Job Objects

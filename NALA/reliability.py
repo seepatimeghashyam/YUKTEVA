@@ -51,6 +51,8 @@ import uuid
 from collections.abc import MutableMapping
 from datetime import datetime, timezone
 
+import process_runner
+
 # Shared runtime-context identity.  The guard uses the lowercase agent name;
 # the shared runtime context convention is uppercase (PARTH / NALA).
 AGENT_ID = "NALA"
@@ -535,15 +537,19 @@ def _record_terminal(backend, handle, method_name, record):
     fn(handle, record)
 
 
-def run_operation(operation, args, fn, approval=None, result_is_error=None):
+def run_operation(operation, args, fn, approval=None, result_is_error=None,
+                  cancel_event=None, force_event=None):
     """Persist, execute and finish one tool operation.
 
-    ``fn`` is the real dispatch callable.  The started record is written
-    *before* the side effect.  Protected operations fail closed when the
-    journal is unavailable, cannot persist, or reports a duplicate id.
-    Non-idempotent operations are never automatically replayed: an exact key
-    that already completed or became uncertain in this turn is refused, and
-    one that the shared journal reports as unknown/running is refused too.
+    ``fn`` is the real dispatch callable, invoked inside
+    ``process_runner.command_scope`` so subprocess tools such as
+    ``run_command`` receive operation cancellation/forced-termination controls
+    on the real execution path.  The started record is written *before* the
+    side effect.  Protected operations fail closed when the journal is
+    unavailable, cannot persist, or reports a duplicate id.  Non-idempotent
+    operations are not automatically replayed by NALA: an exact key that
+    already completed or became uncertain in this turn is refused, and one
+    that the shared journal reports as unknown/running is refused too.
     """
     kind = operation_kind(operation)
     record = _record(operation, args, kind, approval=approval)
@@ -576,7 +582,9 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
         backend = _journal_backend(required=protected, operation=operation)
         if backend is None:
             # Only read-only operations may run without the shared journal.
-            return fn()
+            with process_runner.command_scope(
+                    cancel_event=cancel_event, force_event=force_event):
+                return fn()
 
         handle = None
         try:
@@ -594,7 +602,9 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
             handle = None
 
         try:
-            result = fn()
+            with process_runner.command_scope(
+                    cancel_event=cancel_event, force_event=force_event):
+                result = fn()
         except BaseException as exc:  # noqa: BLE001 - journal then re-raise
             if handle is not None:
                 if kind == OPERATION_NON_IDEMPOTENT:

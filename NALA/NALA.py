@@ -3262,7 +3262,7 @@ def _arg_hint(name, args):
     return ""
 
 
-def call_tool(name, args):
+def call_tool(name, args, cancel_event=None, force_event=None):
     state["calls"] = state.get("calls", 0) + 1
     fn = DISPATCH.get(name)
     if not fn:
@@ -3339,10 +3339,15 @@ def call_tool(name, args):
             guard.review(state, pending)
         else:
             state["tainted"] = False
+    operation_kwargs = {}
+    if cancel_event is not None:
+        operation_kwargs["cancel_event"] = cancel_event
+    if force_event is not None:
+        operation_kwargs["force_event"] = force_event
     try:
         raw = reliability.run_operation(
             name, args, lambda: fn(args), approval=approval,
-            result_is_error=is_error)
+            result_is_error=is_error, **operation_kwargs)
     except reliability.OperationBlocked as e:
         return f"ERROR: {e}"
     except KeyError as e:
