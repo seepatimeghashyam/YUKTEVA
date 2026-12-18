@@ -22,10 +22,13 @@ tauri-plugin-log = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-tauri = { version = "2.10.0" }
+tauri = { version = "2.10.0", features = [] }
 tokio = { version = "1", features = ["sync", "time"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 tauri-plugin-window-state = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [profile.release]
 codegen-units = 1

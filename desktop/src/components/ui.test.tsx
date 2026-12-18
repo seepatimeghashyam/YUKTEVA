@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NavRail } from './NavRail';
 import { Composer } from './Composer';
+import { SettingsView } from './SettingsView';
+import type { RuntimeStatus } from '../lib/runtime';
 
 afterEach(cleanup);
 
@@ -66,5 +68,86 @@ describe('Composer', () => {
     expect(
       (screen.getByRole('button', { name: /NALA is replying/i }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+});
+
+function readyRuntime(overrides: Partial<RuntimeStatus> = {}): RuntimeStatus {
+  return {
+    status: 'ready',
+    endpoint: 'http://127.0.0.1:51234',
+    port: 51234,
+    pid: 4242,
+    version: '0.2.0',
+    protocolVersion: 1,
+    phase: 2,
+    mock: false,
+    turnsAvailable: false,
+    restartCount: 0,
+    error: null,
+    ...overrides,
+  };
+}
+
+describe('SettingsView runtime sidecar', () => {
+  it('shows the sidecar as healthy but honestly not wired to agents yet', () => {
+    const onRestartRuntime = vi.fn();
+    render(
+      <SettingsView
+        theme="dark"
+        onThemeChange={() => {}}
+        activeAgent="parth"
+        onSelectAgent={() => {}}
+        connectionStatus="ready"
+        connectionError={null}
+        onRetryConnection={() => {}}
+        onBack={() => {}}
+        transportLabel="Tauri command bridge"
+        runtime={readyRuntime()}
+        runtimeError={null}
+        runtimeRestarting={false}
+        runtimeSupported
+        onRestartRuntime={onRestartRuntime}
+      />,
+    );
+
+    expect(screen.getByText('Runtime sidecar')).toBeTruthy();
+    expect(screen.getByText('http://127.0.0.1:51234')).toBeTruthy();
+    expect(screen.getByText('v0.2.0')).toBeTruthy();
+    expect(screen.getByText('Not wired yet')).toBeTruthy();
+    expect(screen.getByText(/not wired yet, so chat still uses the development mock/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Restart runtime sidecar/i }));
+    expect(onRestartRuntime).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a supervisor error with a restart action', () => {
+    render(
+      <SettingsView
+        theme="dark"
+        onThemeChange={() => {}}
+        activeAgent="parth"
+        onSelectAgent={() => {}}
+        connectionStatus="ready"
+        connectionError={null}
+        onRetryConnection={() => {}}
+        onBack={() => {}}
+        transportLabel="Tauri command bridge"
+        runtime={readyRuntime({
+          status: 'error',
+          endpoint: null,
+          port: null,
+          pid: null,
+          error: 'Runtime failed 3 consecutive health checks.',
+        })}
+        runtimeError={null}
+        runtimeRestarting={false}
+        runtimeSupported
+        onRestartRuntime={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Runtime failed 3 consecutive health checks.')).toBeTruthy();
+    const restart = screen.getByRole('button', { name: /Restart runtime sidecar/i });
+    expect((restart as HTMLButtonElement).disabled).toBe(false);
   });
 });

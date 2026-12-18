@@ -1,11 +1,12 @@
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 #[cfg(not(target_os = "android"))]
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 #[cfg(not(target_os = "android"))]
 mod backend;
+mod runtime_process;
 
 #[tauri::command]
 fn check_pending_import(_app: tauri::AppHandle) -> Option<String> {
@@ -35,6 +36,8 @@ pub fn run() {
       backend::approval_resolve,
       backend::secrets_get,
       backend::secrets_set,
+      runtime_process::runtime_status,
+      runtime_process::runtime_restart,
     ]);
 
   builder
@@ -49,6 +52,12 @@ pub fn run() {
 
       #[cfg(not(target_os = "android"))]
       {
+        // Register the runtime manager before the window appears so commands
+        // and events are always available, but do not spawn the sidecar until
+        // the first paint has been presented.
+        let runtime = Arc::new(runtime_process::RuntimeManager::new(app.handle().clone()));
+        app.manage(runtime.clone());
+
         let window = app
           .get_webview_window("main")
           .ok_or_else(|| {
@@ -90,10 +99,24 @@ pub fn run() {
           log::warn!("failed to center main window: {error}");
         }
         window.show()?;
+
+        // Spawn the bundled runtime only after the window is visible so first
+        // paint never waits on Python startup. The supervisor emits
+        // `runtime-status` events and restarts the sidecar if it exits.
+        runtime.start();
       }
 
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|app_handle, event| {
+      if let RunEvent::Exit = event {
+        if let Some(runtime) =
+          app_handle.try_state::<Arc<runtime_process::RuntimeManager>>()
+        {
+          runtime.shutdown();
+        }
+      }
+    });
 }

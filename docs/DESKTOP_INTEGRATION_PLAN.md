@@ -1,6 +1,6 @@
 # YUKTEVA Desktop → Main Project Integration Plan
 
-Status: **Phase 1 complete** (branch `desktop-integration`). Phases 2–5 pending.
+Status: **Phase 3 complete** (branch `desktop-integration`). Phases 4–5 pending.
 The legacy browser UI is intentionally still present until feature parity is verified.
 
 ## Goal
@@ -47,20 +47,50 @@ Measured runtime scaffold (`python -m runtime.server`, no agents imported):
 | 150 single-event journal appends | 0.93 s (full-file re-read + fsync) | 0.73 s (incremental cache + fsync; ~5 ms/fsync dominates) |
 | 20 streamed tokens → journal events | 20 events (would be 20 fsyncs) | 1 coalesced `turn.delta` event |
 
-**Estimated whole-app footprint (measured once the runtime is wired):**
+**Measured packaged app — Phase 3 (installed NSIS build, 1920x1200 @ 125%, 12 logical CPUs, 8 cores):**
 
-| State | Frontend (Tauri + WebView2) | Runtime sidecar (PARTH/NALA loaded) | Total (non-model) |
+| Metric | Measured |
+| --- | --- |
+| Installer (`YUKTEVA_1.0.0_x64-setup.exe`) | 23,596,922 bytes = 22.5 MiB |
+| Installed footprint (`%LOCALAPPDATA%\YUKTEVA`) | 58.1 MB (uninstall `EstimatedSize` 59,505 KB) |
+| Shell exe / runtime folder | 3.6 MB / 54.6 MiB (`yukteva-runtime.exe` 8.6 MiB + `_internal` 46.0 MiB) |
+| Launch (direct, warm cache) to visible window | 28–385 ms (sidecar spawn 280–613 ms, listening 540–930 ms after launch) |
+| Crash restart to new sidecar | spawn 402–550 ms, listening 635–865 ms after kill (backoff 300/600/1200 ms) |
+| Idle CPU, settled (> 12 s) | ~0.8–1.5% of one core total (WebView2 0.76–1.53%, shell 0–0.25%, runtime 0%) = < 0.1% of all 12 threads |
+| Idle RAM (shell + 6 WebView2 processes + runtime + hidden conhost) | 435–468 MB working set / 252–307 MB private; WebView2 366–395 MB WS / 222–277 MB private; shell 24.7 MB WS / 5.4 MB private; runtime 37.7 MB WS / 23.6 MB private; conhost 7.1 MB / 1.2 MB |
+| Threads at idle | 210 total (WebView2 174, shell 27, runtime 7, conhost 2) |
+| Close time / runtime tree cleanup | 38–60 ms graceful; 32 ms when the shell is force-killed (Job Object) |
+| Runtime auth | unauthenticated `GET /health` → 401; old port closed after restart |
+| Watchdog | 4 consecutive kills → 3 auto-restarts then honest `error`; manual **Restart** in Settings recovers to `ready` |
+
+The 101 MB Phase 0 figure was a pre-packaging shell baseline; the table above is
+the authoritative measurement for the installed app and counts the whole
+WebView2 process tree, the Rust shell, the hidden console host and the bundled
+runtime. The runtime agents are still lazy/not wired, so streaming memory/CPU
+with real PARTH/NALA turns will be measured again in Phase 5.
+
+**Working estimate after Phase 3 (runtime agents still lazy):**
+
+| State | Frontend (Tauri + WebView2) | Runtime sidecar | Total (non-model) |
 | --- | --- | --- | --- |
-| Cold start to window | ~0.3–0.5 s | runtime spawned after first paint, ~0.3–0.8 s ready (lazy agents) | window usable with no blank wait |
-| Idle RAM (private WS) | ~95–105 MB | ~25–40 MB | **~120–145 MB** |
-| Idle CPU | ~1–2.5% of one core | ~0% | **~1–2.5% of one core** |
-| Active streaming (local models) | ~160 MB peak (+~60 MB) | ~40–60 MB while a turn runs | **~200–220 MB** |
-| Streaming CPU | ~20–30% of one core (UI render + markdown) | a few % (token forwarding, journal batching) | **~25–35% of one core** |
+| Cold start to window | 0.03–0.4 s | spawned after first paint; listening 0.5–0.9 s after launch | window usable with no blank wait |
+| Idle RAM | ~370–400 MB WS / ~225–280 MB private | ~38 MB WS / ~24 MB private (+ ~7 MB conhost) | **~435–470 MB WS / ~250–310 MB private** |
+| Idle CPU | ~0.8–1.5% of one core | ~0% | **~0.8–1.5% of one core** |
+| Active streaming (local models) | remeasure in Phase 5 | ~40–60 MB while a turn runs (estimate) | **remeasure in Phase 5** |
+| Streaming CPU | remeasure in Phase 5 | a few % (token forwarding, journal batching) | **remeasure in Phase 5** |
+
+The earlier ~120–145 MB idle estimate was too optimistic once the full
+packaged WebView2 tree was counted. If memory becomes a constraint, the largest
+levers are WebView2 process/feature flags and reducing renderer/DOM work, not
+the Python sidecar (~38 MB WS, ~24 MB private, 0% idle CPU).
 
 Optimization rules for the integration: keep the runtime stdlib-only and
 lazy-import PARTH/NALA; spawn it hidden after first paint; never stream every
 token through `fsync` (journal deltas are batched, see Phase 2); avoid always-on
-CSS animations; keep the frontend stream repaint throttled (~25 Hz).
+CSS animations; keep the frontend stream repaint throttled (~25 Hz). The
+bundled runtime is currently 54.6 MiB; optional web-search extras (`primp`
+14.7 MB, `lxml` 6.7 MB, `pydantic_core` 5.5 MB) are the largest removable
+pieces if installer size needs trimming later.
 
 ## Phase 0 — Desktop prototype (completed in prototype repo)
 
@@ -156,18 +186,66 @@ Remaining known limits for Phase 4: backend driver cancellation is cooperative
 runtime does not delete conversations yet (no delete endpoint in v1).
 Build/size measurements for this phase are in the Phase 2 report.
 
-## Phase 3 — Packaging and lifecycle
+## Phase 3 — Packaging and lifecycle (completed on `desktop-integration`)
 
-- PyInstaller **onedir** runtime; core deps only (`ollama`, `psutil`, optional
-  `ddgs`); exclude heavy TTS/STT extras from the base installer.
-- Tauri bundles `runtime/`, spawns it hidden **after** the window appears, reads
-  the `YUKTEVA_RUNTIME_READY` line, passes a per-launch token via env.
-- Watchdog: health check, restart/error state if the sidecar exits, kill the
-  whole sidecar process tree (Windows Job Object) when the window closes.
+- [x] PyInstaller **onedir** sidecar (`desktop/packaging/runtime_entry.py`,
+      `desktop/packaging/yukteva-runtime.spec`, `desktop/scripts/build_runtime.py`)
+      with core deps only (`ollama`, `psutil`, optional `ddgs`); heavy
+      TTS/STT/voice/image stacks and `fastapi`/`uvicorn`/`starlette`/`numpy`/
+      `PIL`/`grpc`/`opentelemetry` excluded, keeping the base installer lean.
+      PyInstaller pinned in `requirements-dev.txt`. Built output + staged
+      runtime: **54.6 MiB**.
+- [x] Tauri embeds the production frontend and bundles `runtime/` via
+      `bundle.resources`; `beforeBuildCommand` runs `npm run build:runtime &&
+      npm run build`. `shared/turn_journal.py` frozen fallback writes to
+      `%LOCALAPPDATA%\YUKTEVA\.jarvis` (or `XDG_DATA_HOME`) instead of the
+      install directory.
+- [x] `RuntimeManager` (`desktop/src-tauri/src/runtime_process.rs`): resolves
+      the bundled exe (debug-only Python fallback; release never falls back),
+      spawns it hidden (`CREATE_NO_WINDOW`) **after** `window.show()`, passes a
+      per-launch bearer token via `YUKTEVA_RUNTIME_TOKEN` and journal path via
+      `YUKTEVA_RUNTIME_JOURNAL` (`%LOCALAPPDATA%\com.yukteva.desktop\journal\
+      turn_events.jsonl`), waits for `YUKTEVA_RUNTIME_READY`, and verifies
+      authenticated `GET /health` before reporting `ready`.
+- [x] Watchdog: 250 ms monitor, 5 s authenticated health poll, 3 consecutive
+      failures rotate the sidecar, max 3 auto-restarts with 300/600/1200 ms
+      backoff, then an honest `error` (reason + stderr tail) with no further
+      respawns; manual `runtime_restart` resets the budget. Commands
+      `runtime_status` / `runtime_restart` and event `runtime-status`.
+- [x] Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` contains the
+      whole sidecar tree (fallback `taskkill /T /F`); shutdown on
+      `RunEvent::Exit` and `Drop`. Verified 38–60 ms graceful close and 32 ms
+      containment after a forced shell kill; no orphaned processes.
+- [x] Frontend: browser-safe `desktop/src/lib/runtime.ts` hook and Settings →
+      **Runtime sidecar** card showing starting/ready/restarting/error/stopped,
+      endpoint, version, protocol, turn-wiring status, error details, and a
+      working Restart button. Browser preview shows “Preview only”; chat still
+      uses the clearly labelled development mock until Phase 4 (no duplicated
+      desktop journal).
+- [x] One per-user NSIS installer (`desktop/packaging/installer.nsi`,
+      `desktop/scripts/build_installer.py`; `npm run tauri:build` =
+      `tauri build --no-bundle && python scripts/build_installer.py`): no admin
+      elevation, installs to `%LOCALAPPDATA%\YUKTEVA`, Start Menu shortcuts,
+      running-app check, uninstaller that keeps local data unless the user opts
+      to delete it interactively. Uses only stock NSIS/MUI2 instructions (no
+      third-party NSIS plugins) because Tauri's `nsis_tauri_utils` helper
+      download was blocked by Windows Defender on the development machine.
+      Output: `desktop/runtime-build/installer/YUKTEVA_<version>_x64-setup.exe`
+      (**22.5 MiB** for 1.0.0).
+- [x] Tests: `tests/test_packaging.py` (spec/tauri/installer/package contract,
+      handshake contract, frozen journal fallback), 5 Rust unit tests in
+      `runtime_process.rs`, `desktop/src/lib/runtime.test.ts` and Settings
+      runtime tests; CI compiles packaging scripts and the desktop CI job runs
+      `cargo test --lib`.
+- [x] Installed-app verification: silent install → launch → bundled runtime
+      ready in Settings → auth 401 without token → kill/auto-restart → 3-restart
+      budget error → manual restart recovery → graceful close / force-kill
+      containment → silent uninstall keeps local data → silent reinstall.
+      Measurements in the table above.
+- [ ] Merge to `main` after review (separate step).
 - Models are not bundled: runtime talks to local Ollama (`11434`) or configured
   providers. Secrets stay in Windows Credential Manager via existing keyring
-  commands.
-- One NSIS installer. Code signing required before wider distribution.
+  commands. Code signing is still required before wider distribution.
 
 ## Phase 4 — Parallel development workflow
 

@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:runtime": "python scripts/build_runtime.py",
+    "build:installer": "python scripts/build_installer.py",
+    "tauri:build": "tauri build --no-bundle && python scripts/build_installer.py",
     "preview": "vite preview",
     "tauri": "tauri",
     "check": "tsc --noEmit",

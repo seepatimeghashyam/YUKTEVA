@@ -43,6 +43,9 @@ desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/*.log
+desktop/runtime-build/
+desktop/src-tauri/resources/runtime/*
+!desktop/src-tauri/resources/runtime/.gitkeep
 
 # Salvaged archive (external material, not part of YUKTEVA source)
 archive/

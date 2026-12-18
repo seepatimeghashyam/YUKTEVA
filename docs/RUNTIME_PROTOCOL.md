@@ -28,7 +28,10 @@ honestly (HTTP 503 / `available: false`); Phase 4 plugs PARTH and NALA into the
   A parent-supplied token (`--token` or `YUKTEVA_RUNTIME_TOKEN`) is never
   echoed. If no token was supplied the generated token is included once in the
   ready JSON. `--journal-file` / `YUKTEVA_RUNTIME_JOURNAL` overrides the turn
-  journal path (default `<repo>/.jarvis/turn_events.jsonl`).
+  journal path (default `<repo>/.jarvis/turn_events.jsonl`; in a frozen build
+  the fallback is `%LOCALAPPDATA%\YUKTEVA\.jarvis\turn_events.jsonl` or
+  `$XDG_DATA_HOME/YUKTEVA/.jarvis/turn_events.jsonl`). The desktop supervisor
+  always passes an explicit `YUKTEVA_RUNTIME_JOURNAL` (see §7).
 - CORS: exact-origin allowlist for the Tauri/WebView and dev origins
   (`http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`,
   `http://localhost:1420`, `http://127.0.0.1:1420`). Preflight `OPTIONS` needs
@@ -316,3 +319,55 @@ Implement `RuntimeBackend` (`runtime/backend.py`):
   image_label, is_cancelled)` and NALA's turn loop behind this interface and
   route `ask_ok`/`run_command` confirmation prompts through
   `request.request_approval`. Real agent imports stay lazy until then.
+
+---
+
+## 7. Packaging and process lifecycle
+
+- **Distribution:** one per-user NSIS installer
+  (`YUKTEVA_<version>_x64-setup.exe`, no elevation) installs `yukteva.exe` and
+  the PyInstaller **onedir** runtime under `%LOCALAPPDATA%\YUKTEVA\`:
+  `runtime\yukteva-runtime.exe` + `runtime\_internal\...`. Tauri bundles
+  `runtime/` as a resource directory; `desktop/scripts/build_runtime.py` builds
+  and stages it, and `desktop/scripts/build_installer.py` compiles
+  `desktop/packaging/installer.nsi` with stock NSIS/MUI2 (no third-party NSIS
+  plugins). `npm run tauri:build` runs `tauri build --no-bundle` and then the
+  installer script. Models are never bundled.
+- **Spawn:** `RuntimeManager` (`desktop/src-tauri/src/runtime_process.rs`)
+  spawns the bundled sidecar hidden (`CREATE_NO_WINDOW`) after the main window
+  is shown, with `--host 127.0.0.1 --port 0`, a per-launch
+  `YUKTEVA_RUNTIME_TOKEN`, and `YUKTEVA_RUNTIME_JOURNAL` set to
+  `<app local data>\journal\turn_events.jsonl`
+  (`%LOCALAPPDATA%\com.yukteva.desktop\journal\turn_events.jsonl` on Windows).
+  Debug builds may fall back to the repo's `python -m runtime.server`; release
+  builds never fall back to Python.
+- **Readiness:** the shell waits up to 10 s for the
+  `YUKTEVA_RUNTIME_READY {...}` stdout line (loopback host and non-zero port
+  enforced), then probes `GET /health` with the bearer token and only then
+  publishes `status: "ready"`. The token is never logged, emitted to the
+  frontend, or written to disk.
+- **Supervision:** the monitor wakes every 250 ms and polls authenticated
+  `/health` every 5 s; 3 consecutive failures rotate the sidecar. Unexpected
+  exits or failed launches trigger at most 3 automatic restarts with
+  300 / 600 / 1200 ms backoff; after the budget is spent the state becomes an
+  honest `error` with the reason (including the last stderr line when
+  available) and no further respawns happen until the user invokes Restart.
+  Manual restart resets the budget.
+- **Frontend surface:** snapshot
+  `{status, endpoint, port, pid, version, protocolVersion, phase, mock,
+  turnsAvailable, restartCount, error}`; states
+  `starting | ready | restarting | error | stopped`; Tauri commands
+  `runtime_status`, `runtime_restart`; event `runtime-status`. The Settings →
+  Runtime sidecar card renders this snapshot. Turns stay unwired until
+  Phase 4 (`turnsAvailable: false`; chat still uses the development mock).
+- **Shutdown:** the sidecar is assigned to a Windows Job Object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (fallback `taskkill /T /F`), and the
+  manager closes it on `RunEvent::Exit` and `Drop`. Closing the window — or
+  force-killing the shell — kills the whole sidecar tree; no orphan stays
+  resident. Verified close time ~38–60 ms and force-kill containment ~32 ms.
+- **Data locations:** install dir `%LOCALAPPDATA%\YUKTEVA`; app local data
+  `%LOCALAPPDATA%\com.yukteva.desktop` (journal, logs, WebView2 profile); window
+  state `%APPDATA%\com.yukteva.desktop\.window-state.json`. Uninstall removes
+  the install dir, registry entry and shortcuts, and keeps local data unless
+  the user opts to delete it interactively. The supervisor creates the journal
+  directory; the journal file itself is created lazily on the first turn.

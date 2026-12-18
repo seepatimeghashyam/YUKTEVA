@@ -10,6 +10,7 @@ import {
   type StreamDone,
 } from './lib/backend';
 import { deriveTitle, toErrorMessage } from './lib/format';
+import { useRuntimeStatus } from './lib/runtime';
 import {
   readStoredTheme,
   syncNativeWindowTheme,
@@ -36,6 +37,7 @@ export default function App() {
   const [status, setStatus] = useState<ConnectionStatus>('loading');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const runtime = useRuntimeStatus();
 
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
@@ -410,6 +412,11 @@ export default function App() {
           onRetryConnection={() => void loadConversations()}
           onBack={() => setSection('chat')}
           transportLabel={backend.transportLabel}
+          runtime={runtime.status}
+          runtimeError={runtime.error}
+          runtimeRestarting={runtime.restarting}
+          runtimeSupported={runtime.supported}
+          onRestartRuntime={() => void runtime.restart()}
         />
       )}
     </div>

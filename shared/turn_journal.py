@@ -72,6 +72,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -153,8 +154,18 @@ def _cross_process_file_lock(path: Path):
 # Location
 # --------------------------------------------------------------------------- #
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-_TURN_JOURNAL_DIR = _REPO_ROOT / ".jarvis"
+if getattr(sys, "frozen", False):
+    # Packaged sidecar: never write inside the installed resources directory.
+    # The desktop shell passes an explicit path via YUKTEVA_RUNTIME_JOURNAL;
+    # this fallback keeps standalone runs out of the bundle too.
+    _FROZEN_BASE = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
+    if _FROZEN_BASE:
+        _TURN_JOURNAL_DIR = Path(_FROZEN_BASE) / "YUKTEVA" / ".jarvis"
+    else:
+        _TURN_JOURNAL_DIR = Path.home() / ".yukteva" / ".jarvis"
+else:
+    _REPO_ROOT = Path(__file__).resolve().parents[1]
+    _TURN_JOURNAL_DIR = _REPO_ROOT / ".jarvis"
 _TURN_EVENTS_FILE = _TURN_JOURNAL_DIR / "turn_events.jsonl"
 
 # Turn lifecycle statuses, derived from the last event for a turn_id.

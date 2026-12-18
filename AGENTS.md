@@ -11,7 +11,7 @@ Both are deliberately single-file; shared tests and CI live at the root.
 - NALA: `python NALA/NALA.py`
 - PARTH UI: `python PARTH/parth_ui.py` (legacy; kept until desktop parity)
 - Runtime sidecar: `python -m runtime.server` (`tests/test_runtime_server.py`)
-- Desktop: from `desktop/` run `npm ci`, `npm run check`, `npm test`, `npm run build`
+- Desktop: from `desktop/` run `npm ci`, `npm run check`, `npm test`, `npm run build`; `npm run tauri:build` builds runtime + frontend + release exe and the NSIS installer (needs NSIS 3.13 or `NSIS_PATH`)
 
 ## Layout
 

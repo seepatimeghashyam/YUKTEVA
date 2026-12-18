@@ -33,12 +33,30 @@ docs index, evals and models, and the tests/CI at the root cover both.
 
 `desktop/` holds the Tauri 2 + React desktop shell (PARTH and NALA workspaces,
 streaming markdown, Obsidian/Ivory themes). `runtime/` is the loopback-only
-HTTP/SSE sidecar the shell launches. Phase 2 freezes the v1 protocol
+HTTP/SSE sidecar the shell launches. Phase 2 froze the v1 protocol
 (conversations, SSE replay/live turn events, approvals, cancellation, batched
-delta journaling); the default backend reports itself honestly unwired until
-PARTH/NALA are connected in Phase 4. See
+delta journaling). Phase 3 packages the sidecar with PyInstaller (onedir) and
+ships one per-user Windows installer that starts it hidden after the window
+appears, verifies its authenticated health, restarts it with a bounded budget,
+and kills its process tree on close. PARTH/NALA turns are wired in Phase 4, so
+chat still uses the clearly labelled development mock. See
 [`docs/RUNTIME_PROTOCOL.md`](docs/RUNTIME_PROTOCOL.md) and
 [`docs/DESKTOP_INTEGRATION_PLAN.md`](docs/DESKTOP_INTEGRATION_PLAN.md).
+
+From `desktop/`:
+
+```powershell
+npm ci
+npm run check
+npm test
+npm run tauri:build   # runtime + frontend + release exe, then NSIS installer
+```
+
+The installer is written to
+`desktop/runtime-build/installer/YUKTEVA_<version>_x64-setup.exe` and installs
+per-user to `%LOCALAPPDATA%\YUKTEVA` (no admin). Building it needs NSIS 3.13
+(`makensis` on `PATH` or `NSIS_PATH`); the script also finds Tauri's cached
+NSIS under `%LOCALAPPDATA%\tauri\NSIS`.
 
 The legacy browser UI (`PARTH/parth_ui.py` + `PARTH/chat.html`) stays until its
 voice, upload, screen-capture and approval features reach parity in the desktop

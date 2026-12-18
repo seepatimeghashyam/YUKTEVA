@@ -3,3 +3,4 @@
 # invisible on Windows.
 pytest==8.4.2
 ruff==0.17.7
+pyinstaller==6.16.0

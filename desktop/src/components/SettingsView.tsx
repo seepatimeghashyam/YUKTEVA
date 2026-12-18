@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { AGENTS, AGENT_ORDER, type AgentId } from '../lib/agents';
 import type { ConnectionStatus } from '../lib/backend';
+import { RUNTIME_STATE_LABELS, type RuntimeStatus } from '../lib/runtime';
 import type { Theme } from '../lib/theme';
 import { AgentAvatar, YuktevaMark } from './Logo';
 
@@ -22,6 +23,11 @@ interface SettingsViewProps {
   onRetryConnection: () => void;
   onBack: () => void;
   transportLabel: string;
+  runtime: RuntimeStatus | null;
+  runtimeError: string | null;
+  runtimeRestarting: boolean;
+  runtimeSupported: boolean;
+  onRestartRuntime: () => void;
 }
 
 const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
@@ -44,13 +50,60 @@ export function SettingsView({
   onRetryConnection,
   onBack,
   transportLabel,
+  runtime,
+  runtimeError,
+  runtimeRestarting,
+  runtimeSupported,
+  onRestartRuntime,
 }: SettingsViewProps) {
-  const runtimeBadge =
+  const mockBadge =
     connectionStatus === 'error'
       ? { label: 'Offline', classes: 'border-danger/25 bg-danger/10 text-danger' }
       : connectionStatus === 'loading'
         ? { label: 'Connecting', classes: 'border-line-strong bg-surface-2 text-ink-2' }
-        : { label: 'Active · simulated', classes: 'border-gold/25 bg-gold/10 text-gold' };
+        : { label: 'Active - simulated', classes: 'border-gold/25 bg-gold/10 text-gold' };
+
+  const sidecarBadge = runtime
+    ? runtime.status === 'ready'
+      ? { label: RUNTIME_STATE_LABELS[runtime.status], classes: 'border-teal/25 bg-teal/10 text-teal' }
+      : runtime.status === 'error'
+        ? { label: RUNTIME_STATE_LABELS[runtime.status], classes: 'border-danger/25 bg-danger/10 text-danger' }
+        : runtime.status === 'stopped'
+          ? { label: RUNTIME_STATE_LABELS[runtime.status], classes: 'border-line-strong bg-surface-2 text-ink-2' }
+          : { label: RUNTIME_STATE_LABELS[runtime.status], classes: 'border-gold/25 bg-gold/10 text-gold' }
+    : { label: runtimeSupported ? 'Loading' : 'Preview only', classes: 'border-line-strong bg-surface-2 text-ink-2' };
+
+  const sidecarDescription = (() => {
+    if (!runtimeSupported) {
+      return 'The bundled runtime starts only inside the desktop app. This browser preview uses the in-page mock adapter.';
+    }
+    if (runtimeError) {
+      return 'The desktop shell could not query the runtime supervisor.';
+    }
+    if (!runtime) {
+      return 'Waiting for the runtime supervisor to report status.';
+    }
+    switch (runtime.status) {
+      case 'ready':
+        return runtime.turnsAvailable
+          ? 'The sidecar is running on loopback and can serve PARTH and NALA turns.'
+          : 'The sidecar is running on loopback, authenticated, and healthy. PARTH and NALA turns are not wired yet, so chat still uses the development mock.';
+      case 'starting':
+        return 'Launching the bundled runtime hidden after the main window appeared.';
+      case 'restarting':
+        return 'The supervisor is restarting the runtime after an unexpected exit or failed health check.';
+      case 'error':
+        return 'The runtime sidecar could not stay healthy. Details are reported below; use Restart to try again.';
+      case 'stopped':
+        return runtime.endpoint ? 'The sidecar has stopped.' : 'The runtime sidecar is not running.';
+    }
+  })();
+
+  const restartDisabled =
+    !runtimeSupported ||
+    runtimeRestarting ||
+    runtime?.status === 'starting' ||
+    runtime?.status === 'restarting';
 
   return (
     <main className="chat-canvas-parth flex h-full min-w-0 flex-1 flex-col">
@@ -223,9 +276,9 @@ export function SettingsView({
                       Development mock adapter
                     </span>
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${runtimeBadge.classes}`}
+                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${mockBadge.classes}`}
                     >
-                      {runtimeBadge.label}
+                      {mockBadge.label}
                     </span>
                   </div>
                   <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
@@ -274,6 +327,95 @@ export function SettingsView({
                     <RotateCw className="h-3.5 w-3.5" />
                     Retry
                   </button>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface/70">
+              <div className="flex items-start gap-3.5 px-4 py-4">
+                <span
+                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border ${
+                    runtime?.status === 'ready'
+                      ? 'border-teal/25 bg-teal/10 text-teal'
+                      : runtime?.status === 'error'
+                        ? 'border-danger/25 bg-danger/10 text-danger'
+                        : 'border-line-strong bg-surface-2 text-ink-2'
+                  }`}
+                >
+                  <Radio className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-medium text-ink">Runtime sidecar</span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${sidecarBadge.classes}`}
+                    >
+                      {sidecarBadge.label}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
+                    {sidecarDescription}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRestartRuntime}
+                  disabled={restartDisabled}
+                  aria-label="Restart runtime sidecar"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-2 px-3 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
+                >
+                  <RotateCw
+                    className={`h-3.5 w-3.5 ${runtimeRestarting ? 'animate-spin' : ''}`}
+                  />
+                  Restart
+                </button>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-px border-t border-line bg-line sm:grid-cols-4">
+                <div className="min-w-0 bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Endpoint
+                  </dt>
+                  <dd className="mt-1 truncate text-[12.5px] text-ink">
+                    {runtime?.endpoint ?? 'Not running'}
+                  </dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Version
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">
+                    {runtime?.version ? `v${runtime.version}` : 'Unknown'}
+                  </dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Protocol
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink">
+                    {runtime?.protocolVersion ? `v${runtime.protocolVersion}` : 'Unknown'}
+                  </dd>
+                </div>
+                <div className="bg-surface px-4 py-3">
+                  <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                    Agents
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] text-ink-2">
+                    {runtime?.turnsAvailable
+                      ? 'Wired'
+                      : runtime
+                        ? 'Not wired yet'
+                        : 'Unknown'}
+                  </dd>
+                </div>
+              </dl>
+
+              {(runtimeError || runtime?.error) && (
+                <div className="flex items-start gap-2.5 border-t border-danger/20 bg-danger/10 px-4 py-3">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+                  <p className="min-w-0 flex-1 break-words text-[11.5px] leading-relaxed text-danger">
+                    {runtimeError ?? runtime?.error}
+                  </p>
                 </div>
               )}
             </div>
