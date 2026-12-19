@@ -1,6 +1,6 @@
-# YUKTEVA Desktop → Main Project Integration Plan
+﻿# YUKTEVA Desktop â†’ Main Project Integration Plan
 
-Status: **Phases 1–5 complete** (branch `desktop-integration`, ready to merge).
+Status: **Phases 1â€“5 complete** (branch `desktop-integration`, ready to merge).
 The legacy browser UI stays as a PARTH-only fallback for voice, uploads and
 screen capture, which have not been ported to the desktop shell yet.
 
@@ -13,10 +13,10 @@ OpenCode:
 
 ```
 YUKTEVA_x.y.z_x64-setup.exe
-├─ yukteva.exe                 Tauri shell (Rust + embedded React UI)
-└─ runtime/
-   ├─ yukteva-runtime.exe      bundled Python runtime (PyInstaller onedir)
-   └─ ...                      Python runtime libraries
+â”œâ”€ yukteva.exe                 Tauri shell (Rust + embedded React UI)
+â””â”€ runtime/
+   â”œâ”€ yukteva-runtime.exe      bundled Python runtime (PyInstaller onedir)
+   â””â”€ ...                      Python runtime libraries
 ```
 
 The desktop shell owns presentation. The runtime owns conversations, journals,
@@ -30,7 +30,7 @@ Measured Phase 0 release desktop shell (1920x1200 @ 125%, 12 logical CPUs):
 | --- | --- |
 | Desktop startup to visible window | 477 ms |
 | Desktop idle private working set (incl. WebView2 tree) | 101 MB |
-| Desktop idle CPU | ~1–2.5% of one core |
+| Desktop idle CPU | ~1â€“2.5% of one core |
 | Desktop streaming peak / growth | 159 MB (+58 MB) |
 | Desktop streaming CPU | ~30% of one core |
 | Desktop close time | 37 ms |
@@ -42,27 +42,27 @@ Measured runtime scaffold (`python -m runtime.server`, no agents imported):
 | --- | --- | --- |
 | Time to ready line | ~130 ms | ~150 ms |
 | Idle private memory / working set | 13.1 MB / 22.6 MB | 14.7 MB / 24.5 MB |
-| Idle CPU | 0% | 0–0.3% of one core (5 s sample) |
+| Idle CPU | 0% | 0â€“0.3% of one core (5 s sample) |
 | Threads at idle | 4 | 4 |
 | Import cost of PARTH + NALA modules | ~200 ms, +~18 MB private | same (still lazy) |
 | 150 single-event journal appends | 0.93 s (full-file re-read + fsync) | 0.73 s (incremental cache + fsync; ~5 ms/fsync dominates) |
-| 20 streamed tokens → journal events | 20 events (would be 20 fsyncs) | 1 coalesced `turn.delta` event |
+| 20 streamed tokens â†’ journal events | 20 events (would be 20 fsyncs) | 1 coalesced `turn.delta` event |
 
-**Measured packaged app — Phase 3 (installed NSIS build, 1920x1200 @ 125%, 12 logical CPUs, 8 cores):**
+**Measured packaged app â€” Phase 3 (installed NSIS build, 1920x1200 @ 125%, 12 logical CPUs, 8 cores):**
 
 | Metric | Measured |
 | --- | --- |
 | Installer (`YUKTEVA_1.0.0_x64-setup.exe`) | 23,596,922 bytes = 22.5 MiB |
 | Installed footprint (`%LOCALAPPDATA%\YUKTEVA`) | 58.1 MB (uninstall `EstimatedSize` 59,505 KB) |
 | Shell exe / runtime folder | 3.6 MB / 54.6 MiB (`yukteva-runtime.exe` 8.6 MiB + `_internal` 46.0 MiB) |
-| Launch (direct, warm cache) to visible window | 28–385 ms (sidecar spawn 280–613 ms, listening 540–930 ms after launch) |
-| Crash restart to new sidecar | spawn 402–550 ms, listening 635–865 ms after kill (backoff 300/600/1200 ms) |
-| Idle CPU, settled (> 12 s) | ~0.8–1.5% of one core total (WebView2 0.76–1.53%, shell 0–0.25%, runtime 0%) = < 0.1% of all 12 threads |
-| Idle RAM (shell + 6 WebView2 processes + runtime + hidden conhost) | 435–468 MB working set / 252–307 MB private; WebView2 366–395 MB WS / 222–277 MB private; shell 24.7 MB WS / 5.4 MB private; runtime 37.7 MB WS / 23.6 MB private; conhost 7.1 MB / 1.2 MB |
+| Launch (direct, warm cache) to visible window | 28â€“385 ms (sidecar spawn 280â€“613 ms, listening 540â€“930 ms after launch) |
+| Crash restart to new sidecar | spawn 402â€“550 ms, listening 635â€“865 ms after kill (backoff 300/600/1200 ms) |
+| Idle CPU, settled (> 12 s) | ~0.8â€“1.5% of one core total (WebView2 0.76â€“1.53%, shell 0â€“0.25%, runtime 0%) = < 0.1% of all 12 threads |
+| Idle RAM (shell + 6 WebView2 processes + runtime + hidden conhost) | 435â€“468 MB working set / 252â€“307 MB private; WebView2 366â€“395 MB WS / 222â€“277 MB private; shell 24.7 MB WS / 5.4 MB private; runtime 37.7 MB WS / 23.6 MB private; conhost 7.1 MB / 1.2 MB |
 | Threads at idle | 210 total (WebView2 174, shell 27, runtime 7, conhost 2) |
-| Close time / runtime tree cleanup | 38–60 ms graceful; 32 ms when the shell is force-killed (Job Object) |
-| Runtime auth | unauthenticated `GET /health` → 401; old port closed after restart |
-| Watchdog | 4 consecutive kills → 3 auto-restarts then honest `error`; manual **Restart** in Settings recovers to `ready` |
+| Close time / runtime tree cleanup | 38â€“60 ms graceful; 32 ms when the shell is force-killed (Job Object) |
+| Runtime auth | unauthenticated `GET /health` â†’ 401; old port closed after restart |
+| Watchdog | 4 consecutive kills â†’ 3 auto-restarts then honest `error`; manual **Restart** in Settings recovers to `ready` |
 
 The 101 MB Phase 0 figure was a pre-packaging shell baseline; the table above is
 the authoritative measurement for the installed app and counts the whole
@@ -74,13 +74,13 @@ with real PARTH/NALA turns will be measured again in Phase 5.
 
 | State | Frontend (Tauri + WebView2) | Runtime sidecar | Total (non-model) |
 | --- | --- | --- | --- |
-| Cold start to window | 0.03–0.4 s | spawned after first paint; listening 0.5–0.9 s after launch | window usable with no blank wait |
-| Idle RAM | ~370–400 MB WS / ~225–280 MB private | ~38 MB WS / ~24 MB private (+ ~7 MB conhost) | **~435–470 MB WS / ~250–310 MB private** |
-| Idle CPU | ~0.8–1.5% of one core | ~0% | **~0.8–1.5% of one core** |
-| Active streaming (local models) | remeasure in Phase 5 | ~40–60 MB while a turn runs (estimate) | **remeasure in Phase 5** |
+| Cold start to window | 0.03â€“0.4 s | spawned after first paint; listening 0.5â€“0.9 s after launch | window usable with no blank wait |
+| Idle RAM | ~370â€“400 MB WS / ~225â€“280 MB private | ~38 MB WS / ~24 MB private (+ ~7 MB conhost) | **~435â€“470 MB WS / ~250â€“310 MB private** |
+| Idle CPU | ~0.8â€“1.5% of one core | ~0% | **~0.8â€“1.5% of one core** |
+| Active streaming (local models) | remeasure in Phase 5 | ~40â€“60 MB while a turn runs (estimate) | **remeasure in Phase 5** |
 | Streaming CPU | remeasure in Phase 5 | a few % (token forwarding, journal batching) | **remeasure in Phase 5** |
 
-The earlier ~120–145 MB idle estimate was too optimistic once the full
+The earlier ~120â€“145 MB idle estimate was too optimistic once the full
 packaged WebView2 tree was counted. If memory becomes a constraint, the largest
 levers are WebView2 process/feature flags and reducing renderer/DOM work, not
 the Python sidecar (~38 MB WS, ~24 MB private, 0% idle CPU).
@@ -93,7 +93,7 @@ bundled runtime is currently 54.6 MiB; optional web-search extras (`primp`
 14.7 MB, `lxml` 6.7 MB, `pydantic_core` 5.5 MB) are the largest removable
 pieces if installer size needs trimming later.
 
-## Phase 0 — Desktop prototype (completed in prototype repo)
+## Phase 0 â€” Desktop prototype (completed in prototype repo)
 
 - [x] Tauri 2 + Rust shell embedding React 19 / Vite 6 / Tailwind v4 UI.
 - [x] PARTH/NALA identities, sidebar, markdown + code copy, streaming, states,
@@ -103,7 +103,7 @@ pieces if installer size needs trimming later.
       `BackendAdapter` boundary.
 - [x] Release benchmark and visual verification; legacy prototype removed.
 
-## Phase 1 — Move into main project (completed on `desktop-integration`)
+## Phase 1 â€” Move into main project (completed on `desktop-integration`)
 
 - [x] Branch `desktop-integration` created from `main` (no history rewritten).
 - [x] `desktop/` added to the repo (source only; build artifacts ignored).
@@ -116,7 +116,7 @@ pieces if installer size needs trimming later.
       404 handling, loopback/token enforcement, CLI ready-line roundtrip.
 - [x] Legacy browser UI left intact until parity (voice, uploads, screen capture,
       approvals are not yet in the desktop shell).
-- [ ] Merge to `main` after review (separate step).
+- [x] Merged to `main` (fast-forward from `desktop-integration`).
 
 ### Why the desktop shell replaces the browser UI
 
@@ -126,13 +126,13 @@ pieces if installer size needs trimming later.
 | UI | 81 KB hand-written HTML/JS, PARTH only | React UI: PARTH + NALA, markdown/code, history, settings |
 | Themes | Single dark theme | Obsidian dark + Ivory light; titlebar follows theme |
 | Tests | None for UI | 18 unit/interaction tests + typecheck |
-| Features to keep at parity | STT, TTS `/api/speak`, uploads, screen capture, `/api/model`, `/api/stop`, `/api/confirm`, study list | **Not yet ported** — required before removing legacy UI |
+| Features to keep at parity | STT, TTS `/api/speak`, uploads, screen capture, `/api/model`, `/api/stop`, `/api/confirm`, study list | **Not yet ported** â€” required before removing legacy UI |
 
 `PARTH/start_parth_ui.bat` was fixed to launch `PARTH/parth_ui.py` again, and
 README/AGENTS document the legacy UI as a PARTH-only fallback. Removing it is
 deferred until voice, uploads and screen capture exist in the desktop app.
 
-## Phase 2 — Runtime protocol (completed on `desktop-integration`)
+## Phase 2 â€” Runtime protocol (completed on `desktop-integration`)
 
 Frozen contract: [`docs/RUNTIME_PROTOCOL.md`](RUNTIME_PROTOCOL.md). Code:
 `runtime/protocol.py` (validation, wire mapping, SSE framing),
@@ -153,7 +153,7 @@ flusher), `runtime/server.py` (auth, routing, CORS, SSE transport).
 - [x] Wire events: `turn.start`, `message.delta`, `message.status`,
       `message.done`, `message.error`, `turn.cancelled`, `turn.uncertain`,
       `tool.call`, `tool.result`, `approval.request`, `approval.resolved`,
-      `session.info` — mapped 1:1 from `shared/turn_journal.py` events and
+      `session.info` â€” mapped 1:1 from `shared/turn_journal.py` events and
       documented against desktop `BackendAdapter` events.
 - [x] Structured error envelope (`{error: {code, message, details?}}`), request
       limits, exact-origin CORS allowlist for Tauri/dev origins, loopback-only
@@ -171,7 +171,7 @@ flusher), `runtime/server.py` (auth, routing, CORS, SSE transport).
       persist `approval.resolved` (`deny` / `expired` / `cancelled`). Never
       auto-approve, never auto-retry, never fake success.
 - [x] Cancellation: cooperative `cancel_event` + `is_cancelled()`; flushes
-      partial text and persists `turn.interrupted` → `turn.cancelled`; wakes
+      partial text and persists `turn.interrupted` â†’ `turn.cancelled`; wakes
       pending approvals as `cancelled`.
 - [x] Tests: `tests/test_runtime_protocol.py` (contract/HTTP/SSE/approval/
       cancel/batching/error paths), extended `tests/test_runtime_server.py`
@@ -187,7 +187,7 @@ Remaining known limits for Phase 4: backend driver cancellation is cooperative
 runtime does not delete conversations yet (no delete endpoint in v1).
 Build/size measurements for this phase are in the Phase 2 report.
 
-## Phase 3 — Packaging and lifecycle (completed on `desktop-integration`)
+## Phase 3 â€” Packaging and lifecycle (completed on `desktop-integration`)
 
 - [x] PyInstaller **onedir** sidecar (`desktop/packaging/runtime_entry.py`,
       `desktop/packaging/yukteva-runtime.spec`, `desktop/scripts/build_runtime.py`)
@@ -215,12 +215,12 @@ Build/size measurements for this phase are in the Phase 2 report.
       `runtime_status` / `runtime_restart` and event `runtime-status`.
 - [x] Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` contains the
       whole sidecar tree (fallback `taskkill /T /F`); shutdown on
-      `RunEvent::Exit` and `Drop`. Verified 38–60 ms graceful close and 32 ms
+      `RunEvent::Exit` and `Drop`. Verified 38â€“60 ms graceful close and 32 ms
       containment after a forced shell kill; no orphaned processes.
-- [x] Frontend: browser-safe `desktop/src/lib/runtime.ts` hook and Settings →
+- [x] Frontend: browser-safe `desktop/src/lib/runtime.ts` hook and Settings â†’
       **Runtime sidecar** card showing starting/ready/restarting/error/stopped,
       endpoint, version, protocol, turn-wiring status, error details, and a
-      working Restart button. Browser preview shows “Preview only”; chat still
+      working Restart button. Browser preview shows â€œPreview onlyâ€; chat still
       uses the clearly labelled development mock until Phase 4 (no duplicated
       desktop journal).
 - [x] One per-user NSIS installer (`desktop/packaging/installer.nsi`,
@@ -238,17 +238,17 @@ Build/size measurements for this phase are in the Phase 2 report.
       `runtime_process.rs`, `desktop/src/lib/runtime.test.ts` and Settings
       runtime tests; CI compiles packaging scripts and the desktop CI job runs
       `cargo test --lib`.
-- [x] Installed-app verification: silent install → launch → bundled runtime
-      ready in Settings → auth 401 without token → kill/auto-restart → 3-restart
-      budget error → manual restart recovery → graceful close / force-kill
-      containment → silent uninstall keeps local data → silent reinstall.
+- [x] Installed-app verification: silent install â†’ launch â†’ bundled runtime
+      ready in Settings â†’ auth 401 without token â†’ kill/auto-restart â†’ 3-restart
+      budget error â†’ manual restart recovery â†’ graceful close / force-kill
+      containment â†’ silent uninstall keeps local data â†’ silent reinstall.
       Measurements in the table above.
-- [ ] Merge to `main` after review (separate step).
+- [x] Merged to `main` (fast-forward from `desktop-integration`).
 - Models are not bundled: runtime talks to local Ollama (`11434`) or configured
   providers. Secrets stay in Windows Credential Manager via existing keyring
   commands. Code signing is still required before wider distribution.
 
-## Phase 4 — Real agents and desktop bridge (completed on `desktop-integration`)
+## Phase 4 â€” Real agents and desktop bridge (completed on `desktop-integration`)
 
 - [x] `runtime/agents_backend.py`: `AgentsBackend(RuntimeBackend)` lazily
       imports PARTH/NALA (serialized under one process lock), runs turns inside
@@ -277,7 +277,7 @@ Build/size measurements for this phase are in the Phase 2 report.
       1103 passed, 2 skipped; Ruff clean; `npm run check` and 43 desktop tests
       clean.
 
-## Phase 5 — Verification and optimization (completed on `desktop-integration`)
+## Phase 5 â€” Verification and optimization (completed on `desktop-integration`)
 
 Measured on the installed NSIS build with the real bundled runtime and local
 Ollama (RTX 4050 Laptop, 1920x1200 @ 125%, 12 logical CPUs):
@@ -322,4 +322,4 @@ Ollama (RTX 4050 Laptop, 1920x1200 @ 125%, 12 logical CPUs):
       fallback (with tests still green) instead of being deleted.
 - [x] Removed stale handoff/audit/research/validation docs; README and AGENTS
       now describe the desktop-first layout, runtime, build and tests.
-- [ ] Merge to `main` after review (separate step).
+- [x] Merged to `main` (fast-forward from `desktop-integration`).
