@@ -64,9 +64,36 @@ def test_a_command_touching_system32_is_denied(tmp_path):
 
 
 def test_a_destructive_command_is_denied(tmp_path):
-    for command in ("rm -rf /", "diskpart", "format c:", "shutdown /s"):
+    for command in ("rm -rf /", "rm -fr /", "rm -r -f /", "rm --recursive --force /",
+                    "diskpart", "format c:", "shutdown /s", "cmd /c rm -rf /"):
         d = _decision("run_command", {"command": command}, tmp_path)
         assert d.deny, command
+
+
+def test_format_like_mentions_are_not_flagged(tmp_path):
+    for command in (".format(1)", "--format=csv", "echo --format=csv",
+                     "icacls file", "Takeown file"):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert not d.deny, command
+        assert not d.ask, command
+
+
+def test_a_risky_workspace_delete_is_asked_not_denied(tmp_path):
+    for command in ("del something", "rmdir build", "Remove-Item file",
+                    "erase temp.txt", "rm -rf ./build",
+                    "cmd /c del something",
+                    'powershell -Command "Remove-Item file"',
+                    "cd build && rmdir /s /q ."):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert not d.deny, command
+        assert d.ask, command
+
+
+def test_mentions_inside_other_commands_are_not_risky(tmp_path):
+    for command in ("echo del something", 'echo "Remove-Item file"', "python -m format"):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert not d.deny, command
+        assert not d.ask, command
 
 
 def test_a_glob_is_not_treated_as_a_target_path(tmp_path):

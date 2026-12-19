@@ -89,7 +89,7 @@ Every event is a single JSON object:
 | `turn.error` | `{message, fatal?}` | Yes → `failed` | Turn-level error |
 | `turn.interrupted` | `{reason}` | Yes → `interrupted` | Stop / timeout / cancel |
 | `turn.uncertain` | `{detail}` | Yes → `uncertain` | Partial side effect possible |
-| `session.info` | `{status, message}` | No | `history_expired`, `replay_available`, `interrupted` |
+| `session.info` | `{status, message}` | No (no `turn_id`) | `history_expired`, `replay_available`, `interrupted` |
 
 ### 3.4 Turn Lifecycle Statuses
 
@@ -103,7 +103,7 @@ Derived from the last event for a `turn_id`:
 | `turn.interrupted` | `interrupted` |
 | `turn.uncertain` | `uncertain` |
 
-A turn is **unfinished** if its last event status is `started`, `interrupted`, `failed`, or `uncertain` — i.e. any status except `completed`.
+A turn is **unfinished** only while its last event status is `started`; turns whose last event is `turn.done`, `turn.error`, `turn.interrupted`, or `turn.uncertain` are finished.
 
 ---
 
@@ -176,7 +176,7 @@ event_id = journal.session_info("conv-123", "history_expired", "...")
 
 # Query
 state = journal.get_turn_state("turn-7")
-unfinished = journal.get_unfinished_turns(agent="PARTH")
+unfinished = journal.get_unfinished_turns(agent_id=None)
 events = journal.replay_events("conv-123", after_event_id="conv-123:3")
 last_id = journal.get_last_event_id("conv-123")
 ```
@@ -192,9 +192,9 @@ last_id = journal.get_last_event_id("conv-123")
 | `journal.interrupt_turn(turn_id, reason=None)` | → `event_id` (str) | Persist `turn.interrupted` terminal event |
 | `journal.fail_turn(turn_id, detail=None)` | → `event_id` (str) | Persist `turn.failed` terminal event |
 | `journal.uncertain_turn(turn_id, detail=None)` | → `event_id` (str) | Persist `turn.uncertain` terminal event |
-| `journal.session_info(conversation_id, status, message)` | → `event_id` (str) | Persist `session.info` event |
+| `journal.session_info(conversation_id, status, message)` | → `event_id` (str) | Persist `session.info` event (no `turn_id`) |
 | `journal.get_turn_state(turn_id)` | → `dict \| None` | Current status, last_event_id, agent, conversation |
-| `journal.get_unfinished_turns(agent_id=None)` | → `list[dict]` | Started-but-unterminated turns |
+| `journal.get_unfinished_turns(agent_id=None)` | → `list[dict]` | Turns still in the `started` state (all terminal statuses excluded) |
 | `journal.replay_events(conversation_id, after_event_id=None)` | → `list[dict]` | Events after `after_event_id` (exclusive) |
 | `journal.get_last_event_id(conversation_id)` | → `str \| None` | Last event ID for a conversation |
 
@@ -204,6 +204,7 @@ last_id = journal.get_last_event_id("conv-123")
 |-----------|-------------|
 | `TurnJournalPersistenceError` (subclass of `OSError`) | Journal cannot be read or written |
 | `DuplicateTurnError` (subclass of `TurnJournalPersistenceError`) | `begin_turn` called with a `turn_id` that already exists |
+| `ValueError` | `append_event`, `complete_turn`, `interrupt_turn`, `fail_turn`, or `uncertain_turn` called with a `turn_id` that is not in the journal |
 
 ---
 

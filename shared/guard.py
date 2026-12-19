@@ -62,11 +62,113 @@ _SECRET_NAMES = {
     ".netrc", ".git-credentials", "credentials.json", "token.json",
 }
 
-_DESTRUCTIVE = re.compile(
-    r"(?:\brm\s+-rf?\s+/(?:\s|$)|\bformat\s+[a-z]:|\bdiskpart\b"
-    r"|\bshutdown\s+/[sr]\b|\bRemove-Item\b[^\n]*-Recurse[^\n]*[A-Za-z]:\\)",
-    re.I,
-)
+
+_COMMAND_SEPARATORS = re.compile(r"&&|\|\||[;\n\r|]")
+_RISKY_PROGRAMS = {
+    "del", "erase", "rd", "rmdir", "remove-item", "ri",
+    "rm", "format", "shutdown",
+}
+_ROOT_TARGETS = {"/", "/*", "\\", "\\*"}
+
+
+def _segments(text):
+    """Split a shell line into argv token lists for each simple command."""
+    for chunk in _COMMAND_SEPARATORS.split(str(text or "")):
+        tokens = [tok.strip("\"'") for tok in chunk.split()]
+        tokens = [tok for tok in tokens if tok]
+        while tokens and tokens[0] in ("&", "."):
+            tokens.pop(0)
+        if tokens:
+            yield tokens
+
+
+def _program_name(token):
+    name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".com"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+    return name
+
+
+def _rm_is_catastrophic(args):
+    flags = [arg.lower() for arg in args if arg.startswith("-")]
+    recursive = any(flag in ("-r", "--recursive") or
+                    (not flag.startswith("--") and "r" in flag[1:]) for flag in flags)
+    force = any(flag in ("-f", "--force") or
+                (not flag.startswith("--") and "f" in flag[1:]) for flag in flags)
+    if not recursive or not force:
+        return False
+    targets = [arg.strip("\"'") for arg in args if not arg.startswith("-")]
+    return any(target in _ROOT_TARGETS for target in targets)
+
+
+def _wrapped_inner(tokens, program):
+    """Return the script passed to ``cmd /c``, ``powershell -Command`` etc."""
+    if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh"}:
+        markers = {
+            "cmd": {"/c", "/k"},
+            "powershell": {"-command", "-c"},
+            "pwsh": {"-command", "-c"},
+            "sh": {"-c"},
+            "bash": {"-c"},
+            "zsh": {"-c"},
+        }[program]
+        for index, token in enumerate(tokens[1:], start=1):
+            if token.lower() in markers:
+                inner = " ".join(tokens[index + 1:])
+                return inner or None
+    return None
+
+
+def _segment_risk(tokens, depth=0):
+    program = _program_name(tokens[0])
+    args = tokens[1:]
+
+    if depth < 4:
+        inner = _wrapped_inner(tokens, program)
+        if inner:
+            return _command_risk(inner, _depth=depth + 1)
+
+    if program == "diskpart":
+        return "deny"
+    if program == "rm" and _rm_is_catastrophic(args):
+        return "deny"
+    if program == "format":
+        for arg in args:
+            if arg.lower().startswith("c:"):
+                return "deny"
+    if program == "shutdown" and "/s" in {arg.lower() for arg in args}:
+        return "deny"
+    if program in _RISKY_PROGRAMS:
+        return "risky"
+    return None
+
+
+def _command_risk(command, _depth=0):
+    """Classify a shell command: ``"deny"``, ``"risky"`` or ``None``.
+
+    ``deny`` marks catastrophic commands that must never run
+    (``rm -rf /``, ``diskpart``, ``format c:``, ``shutdown /s``).
+    ``risky`` marks commands that delete or modify files in the
+    workspace (``del``, ``erase``, ``rmdir``, ``Remove-Item``, ``rm``
+    without the catastrophic force-root pattern, ``format`` without
+    ``c:``, ``shutdown`` without ``/s``). Each simple command in a
+    shell line is inspected, including ``cmd /c`` and
+    ``powershell -Command`` wrappers. Everything else is ``None``, so
+    incidental mentions such as ``.format(`` or ``--format=`` are
+    not flagged.
+    """
+    text = str(command or "").strip()
+    if not text:
+        return None
+    result = None
+    for tokens in _segments(text):
+        risk = _segment_risk(tokens, depth=_depth)
+        if risk == "deny":
+            return "deny"
+        if risk == "risky":
+            result = "risky"
+    return result
 
 
 def _protected_dirs():
@@ -132,8 +234,6 @@ def _paths(tool, args):
 
 def _command_touches_protected(command):
     text = str(command or "")
-    if _DESTRUCTIVE.search(text):
-        return True
     # Expand environment variables and home shortcuts so obfuscated references
     # such as %SystemRoot%, $env:USERPROFILE, or ~ are recognised as protected
     # paths instead of slipping past substring checks.
@@ -237,10 +337,20 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None):
     reason = ""
     asked = denied = False
 
-    if tool == "run_command" and _command_touches_protected(args.get("command")):
-        denied = True
-        reason = "the command touches a protected system or credential path"
-    else:
+    if tool == "run_command":
+        command = args.get("command")
+        risk_kind = _command_risk(command)
+        if risk_kind == "deny":
+            denied = True
+            reason = ("the command is catastrophic "
+                      "(rm -rf /, diskpart, format c:, shutdown /s)")
+        elif _command_touches_protected(command):
+            denied = True
+            reason = "the command touches a protected system or credential path"
+        elif risk_kind == "risky":
+            asked = True
+            reason = "the command deletes or modifies files"
+    if not denied and not asked:
         for raw in _paths(tool, args):
             path = resolve(root, raw)
             if _is_protected(path):

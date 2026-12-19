@@ -280,6 +280,37 @@ def test_module_level_fail_and_outcome_unknown(tmp_path):
     assert statuses == {"started", "outcome_unknown"}
 
 
+def test_get_journal_caches_per_agent_and_path(tmp_path, monkeypatch):
+    import shared.operation_journal as oj
+
+    monkeypatch.setattr(oj, "_default_journal", None)
+    monkeypatch.setattr(oj, "_journals", {})
+    monkeypatch.setattr(oj, "_agent_journals", {})
+
+    jf1 = tmp_path / "one.jsonl"
+    jf2 = tmp_path / "two.jsonl"
+    ja = oj.get_journal("nala", jf1)
+    jb = oj.get_journal("nala", jf2)
+    assert ja is not jb
+    assert oj.get_journal("nala", jf1) is ja
+    jp = oj.get_journal("PARTH", jf1)
+    assert jp is not ja
+
+
+def test_get_journal_agents_are_independent_without_binding(monkeypatch):
+    import shared.operation_journal as oj
+
+    monkeypatch.setattr(oj, "_default_journal", None)
+    monkeypatch.setattr(oj, "_journals", {})
+    monkeypatch.setattr(oj, "_agent_journals", {})
+
+    nala = oj.get_journal("nala")
+    parth = oj.get_journal("PARTH")
+    assert nala is not parth
+    assert nala.agent_id == "nala"
+    assert parth.agent_id == "PARTH"
+
+
 # --------------------------------------------------------------------------- #
 # persistence failure handling
 # --------------------------------------------------------------------------- #

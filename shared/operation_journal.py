@@ -321,25 +321,25 @@ class OperationJournal:
         """Rewrite the journal keeping only the latest record per operation.
 
         Removes superseded started/terminal pairs so the file stays small.
+        Rows without an ``operation_id`` cannot be deduplicated and are
+        preserved in order.
         Safe to call while other threads hold ``self._lock``; it acquires the
         lock itself.
         """
         rows = self._read_all()
         latest: dict[str, dict] = {}
-        order: list[str] = []
         for row in rows:
             op_id = row.get("operation_id")
-            if not op_id:
-                continue
-            if op_id not in latest:
-                order.append(op_id)
-            latest[op_id] = row
+            if op_id:
+                latest[op_id] = row
         with self._lock:
             with _cross_process_file_lock(self._file) as fh:
                 fh.seek(0)
                 fh.truncate()
-                for op_id in order:
-                    _append_record_locked(fh, latest[op_id])
+                for row in rows:
+                    op_id = row.get("operation_id")
+                    if not op_id or latest.get(op_id) is row:
+                        _append_record_locked(fh, row)
                 fh.flush()
                 os.fsync(fh.fileno())
 
@@ -364,6 +364,8 @@ def _read_locked(fh) -> list[dict[str, Any]]:
 # Module-level contract (matches NALA's reliability.py expectations)
 # --------------------------------------------------------------------------- #
 
+_journals: dict[tuple[str, str], OperationJournal] = {}
+_agent_journals: dict[str, OperationJournal] = {}
 _default_journal: Optional[OperationJournal] = None
 _default_lock = threading.Lock()
 
@@ -372,14 +374,32 @@ def get_journal(agent_id: str = "nala",
                 journal_file: Optional[Path] = None) -> OperationJournal:
     """Return the shared journal for ``agent_id`` (default ``"nala"``).
 
-    A single default instance is cached per process. Tests can pass
-    ``journal_file`` to use a throwaway path.
+    Journal instances are cached per ``(agent_id, resolved path)`` so
+    different agents or journal files never share one object. Calling
+    ``get_journal`` with an explicit ``journal_file`` also binds that
+    journal as the module-level default, which the module-level
+    ``begin`` / ``complete`` / ``fail`` / ``outcome_unknown`` helpers
+    delegate to. Before any explicit binding, each ``agent_id`` gets
+    its own per-agent journal.
     """
     global _default_journal
     with _default_lock:
-        if _default_journal is None or journal_file is not None:
-            _default_journal = OperationJournal(agent_id, journal_file)
-        return _default_journal
+        if journal_file is not None:
+            key = (str(agent_id), str(Path(journal_file).resolve()))
+            journal = _journals.get(key)
+            if journal is None:
+                journal = OperationJournal(agent_id, journal_file)
+                _journals[key] = journal
+            # The most recently bound journal is the module-level default.
+            _default_journal = journal
+            return journal
+        if _default_journal is not None:
+            return _default_journal
+        journal = _agent_journals.get(agent_id)
+        if journal is None:
+            journal = OperationJournal(agent_id)
+            _agent_journals[agent_id] = journal
+        return journal
 
 
 def begin(record: dict[str, Any]) -> str:
@@ -434,11 +454,7 @@ def journal_guarded(journal: OperationJournal,
         If ``operation_id`` already exists.
     """
     handle = journal.begin(record)  # raises if cannot persist (fail-closed)
-    try:
-        yield handle
-    except BaseException:
-        # Re-raise; the caller decides complete/fail/outcome_unknown.
-        raise
+    yield handle
 
 
 def _iso_now() -> str:

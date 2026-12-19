@@ -130,6 +130,41 @@ def test_unfinished_turns(tmp_path):
     assert unfinished[0]["status"] == "started"
 
 
+def test_unfinished_turns_excludes_all_terminal_statuses(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    journal.begin_turn("conv-1", "turn-done")
+    journal.complete_turn("turn-done", {"reply": "hi"})
+    journal.begin_turn("conv-1", "turn-failed")
+    journal.fail_turn("turn-failed", "boom")
+    journal.begin_turn("conv-1", "turn-interrupted")
+    journal.interrupt_turn("turn-interrupted", "user_stop")
+    journal.begin_turn("conv-1", "turn-uncertain")
+    journal.uncertain_turn("turn-uncertain", "partial write possible")
+    journal.begin_turn("conv-1", "turn-open")
+
+    unfinished = journal.get_unfinished_turns()
+    assert [u["turn_id"] for u in unfinished] == ["turn-open"]
+    assert unfinished[0]["status"] == "started"
+
+
+def test_unknown_turn_id_raises_value_error(tmp_path):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+
+    with pytest.raises(ValueError):
+        journal.append_event("no-such-turn", "turn.delta", {"text": "x"})
+    with pytest.raises(ValueError):
+        journal.complete_turn("no-such-turn")
+    with pytest.raises(ValueError):
+        journal.interrupt_turn("no-such-turn")
+    with pytest.raises(ValueError):
+        journal.fail_turn("no-such-turn")
+    with pytest.raises(ValueError):
+        journal.uncertain_turn("no-such-turn")
+
+
 def test_unfinished_turns_scoped_by_agent(tmp_path):
     jf = tmp_path / "turn_events.jsonl"
     journal = TurnJournal("nala", jf)

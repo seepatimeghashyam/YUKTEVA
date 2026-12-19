@@ -175,14 +175,6 @@ TURN_FAILED = "failed"
 TURN_COMPLETED = "completed"
 TURN_UNCERTAIN = "uncertain"
 
-# Event types whose status is terminal (the turn will not accept more events).
-_TERMINAL_STATUSES = {
-    TURN_COMPLETED,
-    TURN_FAILED,
-    TURN_INTERRUPTED,
-    TURN_UNCERTAIN,
-}
-
 # Event type names.
 EVENT_TURN_START = "turn.start"
 EVENT_TURN_DELTA = "turn.delta"
@@ -226,11 +218,6 @@ def _ensure_dir(path: Path) -> None:
         pass
 
 
-def _encode_event(event: dict[str, Any]) -> bytes:
-    """Serialize an event to one UTF-8 JSON line."""
-    return (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-
-
 def _append_event_locked(fh, event: dict[str, Any]) -> None:
     """Write one JSON line to an already-locked file handle, crash-safe.
 
@@ -250,31 +237,6 @@ def _append_event_locked(fh, event: dict[str, Any]) -> None:
 
 def _iso_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def _read_all_locked(fh) -> list[dict[str, Any]]:
-    """Read all valid JSON lines from an already-locked file handle.
-
-    Kept for compatibility with callers that used the original helper. New
-    code uses the incremental cache in :class:`TurnJournal`.
-    """
-    fh.seek(0)
-    raw = fh.read()
-    if isinstance(raw, str):
-        text = raw
-    else:
-        text = raw.decode("utf-8", errors="replace")
-    rows: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except (json.JSONDecodeError, ValueError):
-            # Partial line from a crash; skip and continue.
-            continue
-    return rows
 
 
 # --------------------------------------------------------------------------- #
@@ -424,7 +386,7 @@ class TurnJournal:
         *,
         event_type: str,
         conversation_id: str,
-        turn_id: str,
+        turn_id: Optional[str],
         data: dict[str, Any],
         prev_event_id: Optional[str],
     ) -> dict[str, Any]:
@@ -482,6 +444,11 @@ class TurnJournal:
 
         Fail-closed: if the record cannot be durably persisted,
         :class:`TurnJournalPersistenceError` is raised.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
         """
         turn_id = str(turn_id)
         payload = dict(data or {})
@@ -489,7 +456,7 @@ class TurnJournal:
         def build() -> dict[str, Any]:
             conversation_id = self._turn_conv.get(turn_id)
             if conversation_id is None:
-                raise TurnJournalPersistenceError(
+                raise ValueError(
                     f"turn_id {turn_id!r} not found in the turn journal")
             previous = self._last_by_turn.get(turn_id)
             return self._build_event(
@@ -504,12 +471,19 @@ class TurnJournal:
 
     def _terminal_event(self, turn_id: str, event_type: str,
                         data: dict[str, Any]) -> str:
+        """Persist a terminal event for ``turn_id``.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
+        """
         turn_id = str(turn_id)
 
         def build() -> dict[str, Any]:
             conversation_id = self._turn_conv.get(turn_id)
             if conversation_id is None:
-                raise TurnJournalPersistenceError(
+                raise ValueError(
                     f"turn_id {turn_id!r} not found in the turn journal")
             previous = self._last_by_turn.get(turn_id)
             return self._build_event(
@@ -522,48 +496,65 @@ class TurnJournal:
 
         return self._append_locked(build)
 
-    def _terminal(self, turn_id: str,
-                  event_type: str,
-                  data: dict[str, Any]) -> str:
-        """Persist a terminal event for ``turn_id``."""
-        return self._terminal_event(turn_id, event_type, data)
-
     def complete_turn(self, turn_id: str,
                       result_summary: Optional[dict[str, Any]] = None) -> str:
-        """Persist a ``turn.done`` terminal event for ``turn_id``."""
-        return self._terminal(turn_id, EVENT_TURN_DONE,
-                              {"result": result_summary or {}})
+        """Persist a ``turn.done`` terminal event for ``turn_id``.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
+        """
+        return self._terminal_event(turn_id, EVENT_TURN_DONE,
+                                    {"result": result_summary or {}})
 
     def interrupt_turn(self, turn_id: str,
                        reason: Optional[str] = None) -> str:
-        """Persist a ``turn.interrupted`` terminal event."""
-        return self._terminal(turn_id, EVENT_TURN_INTERRUPTED,
-                              {"reason": reason or "interrupted"})
+        """Persist a ``turn.interrupted`` terminal event.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
+        """
+        return self._terminal_event(turn_id, EVENT_TURN_INTERRUPTED,
+                                    {"reason": reason or "interrupted"})
 
     def fail_turn(self, turn_id: str,
                   detail: Optional[str] = None) -> str:
-        """Persist a ``turn.failed`` terminal event."""
-        return self._terminal(turn_id, EVENT_TURN_ERROR,
-                              {"detail": detail or "turn failed"})
+        """Persist a ``turn.failed`` terminal event.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
+        """
+        return self._terminal_event(turn_id, EVENT_TURN_ERROR,
+                                    {"detail": detail or "turn failed"})
 
     def uncertain_turn(self, turn_id: str,
                        detail: Optional[str] = None) -> str:
-        """Persist a ``turn.uncertain`` terminal event."""
-        return self._terminal(turn_id, EVENT_TURN_UNCERTAIN,
-                              {"detail": detail or "uncertain outcome"})
+        """Persist a ``turn.uncertain`` terminal event.
+
+        Raises
+        ------
+        ValueError
+            If ``turn_id`` is not a known turn in the journal.
+        """
+        return self._terminal_event(turn_id, EVENT_TURN_UNCERTAIN,
+                                    {"detail": detail or "uncertain outcome"})
 
     def session_info(self, conversation_id: str,
                      status: str,
                      message: str) -> str:
         """Persist a ``session.info`` event."""
         conversation_id = str(conversation_id)
-        turn_id = f"{self.agent_id}:session:{conversation_id}"
 
         def build() -> dict[str, Any]:
             return self._build_event(
                 event_type=EVENT_SESSION_INFO,
                 conversation_id=conversation_id,
-                turn_id=turn_id,
+                turn_id=None,
                 data={"status": status, "message": message},
                 prev_event_id=self._last_event_id_by_conv.get(conversation_id),
             )
@@ -616,7 +607,12 @@ class TurnJournal:
     def get_unfinished_turns(self,
                              agent_id: Optional[str] = None
                              ) -> list[dict[str, Any]]:
-        """Return turns that started but never terminated."""
+        """Return turns whose last event is not terminal (``started``).
+
+        Turns that reached any terminal event (``turn.done``,
+        ``turn.error``, ``turn.interrupted``, ``turn.uncertain``) are
+        excluded: a turn is unfinished only while it is still ``started``.
+        """
         def read() -> list[dict[str, Any]]:
             unfinished: list[dict[str, Any]] = []
             for tid, last in self._last_by_turn.items():
@@ -669,9 +665,8 @@ class TurnJournal:
 # Module-level contract
 # --------------------------------------------------------------------------- #
 
-_default_journal: Optional[TurnJournal] = None
 _default_lock = threading.Lock()
-_default_journals: dict[tuple[str, str], TurnJournal] = {}
+_default_journals: dict[Any, TurnJournal] = {}
 
 
 def get_turn_journal(agent_id: str = "nala",
@@ -683,13 +678,13 @@ def get_turn_journal(agent_id: str = "nala",
     log without fighting over one agent label. Tests can pass
     ``journal_file`` to use a throwaway path.
     """
-    global _default_journal
     with _default_lock:
         if journal_file is None:
-            if _default_journal is not None and _default_journal.agent_id == agent_id:
-                return _default_journal
-            _default_journal = TurnJournal(agent_id)
-            return _default_journal
+            journal = _default_journals.get(agent_id)
+            if journal is None:
+                journal = TurnJournal(agent_id)
+                _default_journals[agent_id] = journal
+            return journal
         key = (str(agent_id), str(Path(journal_file).resolve()))
         journal = _default_journals.get(key)
         if journal is None:
