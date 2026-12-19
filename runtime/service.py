@@ -96,6 +96,7 @@ class _ActiveTurn:
     accumulated: list[str] = field(default_factory=list)
     next_flush_at: float = 0.0
     persistence_error: Optional[BaseException] = None
+    persistence_error_announced: bool = False
     finished: bool = False
 
 
@@ -457,13 +458,21 @@ class RuntimeService:
             self._handle_terminal_persistence_failure_locked(active, exc)
             self._cleanup_locked(active)
 
-    def _handle_terminal_persistence_failure_locked(
+    def _announce_persistence_failure_locked(
         self, active: _ActiveTurn, exc: BaseException
     ) -> None:
-        """Surface a terminal write failure in-memory; never fake a done event."""
+        """Record a write failure and emit one ephemeral error frame for it.
+
+        Called both from the terminal paths and from the background delta
+        flusher so a broken disk is visible to connected clients immediately
+        instead of waiting for the agent loop to notice cancellation.
+        """
         active.persistence_error = exc
         active.delta_buffer.clear()
         active.next_flush_at = 0.0
+        if active.persistence_error_announced:
+            return
+        active.persistence_error_announced = True
         self._emit_ephemeral_locked(
             active.conversation_id,
             "message.error",
@@ -474,6 +483,12 @@ class RuntimeService:
             },
             turn_id=active.turn_id,
         )
+
+    def _handle_terminal_persistence_failure_locked(
+        self, active: _ActiveTurn, exc: BaseException
+    ) -> None:
+        """Surface a terminal write failure in-memory; never fake a done event."""
+        self._announce_persistence_failure_locked(active, exc)
 
     def _cleanup_locked(self, active: _ActiveTurn) -> None:
         active.finished = True
@@ -816,9 +831,7 @@ class RuntimeService:
                         try:
                             self._flush_delta_locked(active)
                         except Exception as exc:
-                            active.persistence_error = exc
-                            active.delta_buffer.clear()
-                            active.next_flush_at = 0.0
+                            self._announce_persistence_failure_locked(active, exc)
                             active.cancel_event.set()
                             self._cond.notify_all()
                     continue

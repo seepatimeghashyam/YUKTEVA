@@ -52,6 +52,10 @@ _PARTH_MOD: Any = None
 _NALA_MOD: Any = None
 _IMPORT_ERRORS: dict[str, str] = {}
 
+INTERRUPTED_REPLY_ERROR = (
+    "The reply was interrupted when the runtime stopped. Send a new message to continue."
+)
+
 _AGENT_LOCK = threading.Lock()
 _APPROVAL_TOOLS_HIGH = {
     "run_command",
@@ -151,6 +155,12 @@ class _SinkWriter:
     """Discard agent stdout while a turn runs (keeps the sidecar pipe clean)."""
 
     encoding = "utf-8"
+    errors = "replace"
+
+    @property
+    def buffer(self) -> "_SinkWriter":
+        # Some libraries write bytes directly to sys.stdout.buffer.
+        return self
 
     def write(self, text: Any) -> int:
         return len(text) if text else 0
@@ -159,6 +169,15 @@ class _SinkWriter:
         return None
 
     def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+    def seekable(self) -> bool:
         return False
 
 
@@ -261,12 +280,14 @@ class ConversationStore:
         with self._lock:
             if not self.path.exists():
                 return
+            loaded = False
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 conversations = raw.get("conversations") if isinstance(raw, dict) else None
                 if not isinstance(conversations, dict):
                     raise ValueError("conversations must be an object")
                 self._data = {"version": 1, "conversations": conversations}
+                loaded = True
             except Exception:
                 # Keep the unreadable file for inspection and start clean rather
                 # than crashing the whole runtime on startup.
@@ -278,12 +299,52 @@ class ConversationStore:
                 except OSError:
                     pass
                 self._data = {"version": 1, "conversations": {}}
+            if loaded and self._recover_interrupted_locked(self._data["conversations"]):
+                # Persist the recovery so later reloads see the same state even
+                # if this process is killed again before the next turn starts.
+                try:
+                    self._save_locked()
+                except BackendUnavailable:
+                    pass
+
+    @staticmethod
+    def _recover_interrupted_locked(
+        conversations: dict[str, Any]
+    ) -> bool:
+        """Mark orphaned in-flight assistant messages from a dead process.
+
+        A ``streaming`` message loaded from disk cannot belong to a live turn:
+        this store instance is the only writer, so the previous runtime process
+        must have stopped mid-turn.  Leaving it streaming would make the UI show
+        a permanent spinner and block new messages in that conversation.
+        """
+        changed = False
+        for conv in conversations.values():
+            if not isinstance(conv, dict):
+                continue
+            for msg in conv.get("messages") or []:
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("role") != "assistant" or msg.get("status") != "streaming":
+                    continue
+                msg["status"] = "error"
+                msg["error"] = INTERRUPTED_REPLY_ERROR
+                msg["status_text"] = None
+                for call in msg.get("tool_calls") or []:
+                    if isinstance(call, dict) and call.get("status") == "running":
+                        call["status"] = "cancelled"
+                        if not call.get("summary"):
+                            call["summary"] = "Interrupted when the runtime stopped."
+                ConversationStore._cancel_pending_approvals_locked(msg)
+                changed = True
+        return changed
 
     def _save_locked(self) -> None:
+        temp: Optional[Path] = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.path.with_name(f"{self.path.name}.tmp-{uuid.uuid4().hex[:10]}")
-            payload = json.dumps(self._data, ensure_ascii=False, indent=2)
+            payload = json.dumps(self._data, ensure_ascii=False, separators=(",", ":"))
             with temp.open("w", encoding="utf-8", newline="\n") as fh:
                 fh.write(payload)
                 fh.flush()
@@ -291,6 +352,11 @@ class ConversationStore:
             os.replace(temp, self.path)
             self._last_delta_save = time.monotonic()
         except OSError as exc:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise BackendUnavailable(
                 f"Could not persist conversations: {exc}", "store_error"
             ) from exc

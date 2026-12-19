@@ -31,6 +31,7 @@ interface PendingDelta {
   turnId: string | null;
   text: string;
   timestamp: string;
+  generation: number;
 }
 
 interface ActiveTurn {
@@ -131,6 +132,7 @@ export default function App() {
   const turnByConversationRef = useRef<Map<string, string>>(new Map());
   const pendingCancelRef = useRef<Set<string>>(new Set());
   const draftsPendingRef = useRef<Set<AgentId>>(new Set());
+  const runtimeGenerationRef = useRef(0);
   const lastRuntimeKeyRef = useRef<string | null>(null);
   const openStreamForRef = useRef<(conversationId: string) => Promise<void>>(async () => {});
   const reloadHistoryRef = useRef<(conversationId: string) => Promise<void>>(async () => {});
@@ -177,6 +179,31 @@ export default function App() {
     reconnectAttemptsRef.current.clear();
   }, []);
 
+  /**
+   * Drop everything tied to one runtime instance (turn ids, stream cursors,
+   * in-flight hydration locks). Async callbacks capture the generation counter
+   * and ignore results that land after the runtime was replaced or restarted.
+   */
+  const resetRuntimeScopedState = useCallback(() => {
+    cancelAllReconnects();
+    if (activeStreamRef.current) {
+      const current = activeStreamRef.current;
+      activeStreamRef.current = null;
+      void backend.closeStream(current);
+    }
+    hydratedRef.current.clear();
+    hydrationPromisesRef.current.clear();
+    cursorsRef.current.clear();
+    lastSeqRef.current.clear();
+    reloadingRef.current.clear();
+    activeTurnsRef.current.clear();
+    turnByConversationRef.current.clear();
+    pendingCancelRef.current.clear();
+    draftsPendingRef.current.clear();
+    setStoppingIds((previous) => (previous.size ? new Set() : previous));
+    setHydratingIds((previous) => (previous.size ? new Set() : previous));
+  }, [cancelAllReconnects]);
+
   const scheduleReconnect = useCallback((conversationId: string) => {
     if (reconnectTimersRef.current.has(conversationId)) return;
     const attempt = reconnectAttemptsRef.current.get(conversationId) ?? 0;
@@ -213,10 +240,12 @@ export default function App() {
 
   /* ----- Conversation loading / hydration ------------------------------- */
   const loadConversations = useCallback(async () => {
+    const generation = runtimeGenerationRef.current;
     setStatus('loading');
     setConnectionError(null);
     try {
       const list = await backend.listConversations();
+      if (runtimeGenerationRef.current !== generation) return;
       setConversations((previous) => {
         const existing = new Map(previous.map((conversation) => [conversation.id, conversation]));
         return list.map((item) => {
@@ -246,6 +275,7 @@ export default function App() {
       });
       setStatus('ready');
     } catch (error) {
+      if (runtimeGenerationRef.current !== generation) return;
       setConnectionError(toErrorMessage(error));
       setStatus('error');
     }
@@ -255,6 +285,7 @@ export default function App() {
     if (hydratedRef.current.has(conversationId)) return Promise.resolve(true);
     const inFlight = hydrationPromisesRef.current.get(conversationId);
     if (inFlight) return inFlight;
+    const generation = runtimeGenerationRef.current;
 
     const promise = (async () => {
       setHydratingIds((previous) => {
@@ -264,6 +295,7 @@ export default function App() {
       });
       try {
         const page = await backend.listMessages(conversationId);
+        if (runtimeGenerationRef.current !== generation) return false;
         setConversations((previous) =>
           previous.map((conversation) => {
             if (conversation.id !== conversationId) return conversation;
@@ -281,16 +313,22 @@ export default function App() {
         lastSeqRef.current.set(conversationId, parseEventSeq(page.last_event_id));
         return true;
       } catch (error) {
-        setNotice(`Couldn't load this conversation: ${toErrorMessage(error)}`);
+        if (runtimeGenerationRef.current === generation) {
+          setNotice(`Couldn't load this conversation: ${toErrorMessage(error)}`);
+        }
         return false;
       } finally {
-        hydrationPromisesRef.current.delete(conversationId);
-        setHydratingIds((previous) => {
-          if (!previous.has(conversationId)) return previous;
-          const next = new Set(previous);
-          next.delete(conversationId);
-          return next;
-        });
+        // A newer runtime generation already reset the shared hydration state;
+        // touching it here could clear the new generation's in-flight load.
+        if (runtimeGenerationRef.current === generation) {
+          hydrationPromisesRef.current.delete(conversationId);
+          setHydratingIds((previous) => {
+            if (!previous.has(conversationId)) return previous;
+            const next = new Set(previous);
+            next.delete(conversationId);
+            return next;
+          });
+        }
       }
     })();
     hydrationPromisesRef.current.set(conversationId, promise);
@@ -301,6 +339,7 @@ export default function App() {
     async (conversationId: string) => {
       if (reloadingRef.current.has(conversationId)) return;
       reloadingRef.current.add(conversationId);
+      const generation = runtimeGenerationRef.current;
       let page: Awaited<ReturnType<typeof backend.listMessages>> | null = null;
       try {
         cancelReconnect(conversationId);
@@ -308,7 +347,9 @@ export default function App() {
           activeStreamRef.current = null;
           await backend.closeStream(conversationId);
         }
+        if (runtimeGenerationRef.current !== generation) return;
         page = await backend.listMessages(conversationId);
+        if (runtimeGenerationRef.current !== generation) return;
         const nextPage = page;
         setConversations((previous) =>
           previous.map((conversation) => {
@@ -327,12 +368,17 @@ export default function App() {
         lastSeqRef.current.set(conversationId, parseEventSeq(nextPage.last_event_id));
         setNotice('Conversation history was refreshed from the local journal.');
       } catch (error) {
-        setNotice(`Couldn't refresh this conversation: ${toErrorMessage(error)}`);
+        if (runtimeGenerationRef.current === generation) {
+          setNotice(`Couldn't refresh this conversation: ${toErrorMessage(error)}`);
+        }
       } finally {
-        reloadingRef.current.delete(conversationId);
+        if (runtimeGenerationRef.current === generation) {
+          reloadingRef.current.delete(conversationId);
+        }
       }
       if (
         page &&
+        runtimeGenerationRef.current === generation &&
         canStreamRef.current &&
         activeConversationIdRef.current === conversationId
       ) {
@@ -385,12 +431,8 @@ export default function App() {
   useEffect(() => {
     if (!runtime.supported) return;
     if (!runtimeReady) {
-      cancelAllReconnects();
-      if (activeStreamRef.current) {
-        const current = activeStreamRef.current;
-        activeStreamRef.current = null;
-        void backend.closeStream(current);
-      }
+      runtimeGenerationRef.current += 1;
+      resetRuntimeScopedState();
       const state = runtime.status?.status;
       if (state === 'error' || state === 'stopped') {
         setConnectionError(
@@ -408,10 +450,8 @@ export default function App() {
     }`;
     if (lastRuntimeKeyRef.current !== key) {
       lastRuntimeKeyRef.current = key;
-      hydratedRef.current.clear();
-      hydrationPromisesRef.current.clear();
-      cursorsRef.current.clear();
-      lastSeqRef.current.clear();
+      runtimeGenerationRef.current += 1;
+      resetRuntimeScopedState();
     }
     void loadConversations();
   }, [
@@ -424,7 +464,7 @@ export default function App() {
     runtime.status?.error,
     runtime.error,
     loadConversations,
-    cancelAllReconnects,
+    resetRuntimeScopedState,
   ]);
 
   useEffect(() => {
@@ -444,9 +484,12 @@ export default function App() {
       if (pendingDeltas.size === 0) return;
       const batch = Array.from(pendingDeltas.values());
       pendingDeltas.clear();
+      const generation = runtimeGenerationRef.current;
+      const current = batch.filter((item) => item.generation === generation);
+      if (current.length === 0) return;
       setConversations((previous) => {
         let next = previous;
-        for (const item of batch) {
+        for (const item of current) {
           const synthetic: WireEvent = {
             event_id: null,
             seq: null,
@@ -510,8 +553,9 @@ export default function App() {
         const text = typeof event.data.text === 'string' ? event.data.text : '';
         if (!text) return;
         const key = `${conversationId}:${event.turn_id ?? ''}:${messageId ?? ''}`;
+        const generation = runtimeGenerationRef.current;
         const pending = pendingDeltas.get(key);
-        if (pending) {
+        if (pending && pending.generation === generation) {
           pending.text += text;
         } else {
           pendingDeltas.set(key, {
@@ -520,6 +564,7 @@ export default function App() {
             turnId: event.turn_id,
             text,
             timestamp: event.timestamp,
+            generation,
           });
         }
         scheduleFlush();
@@ -658,6 +703,7 @@ export default function App() {
       const text = raw.trim();
       if (!text) return;
 
+      const generation = runtimeGenerationRef.current;
       const agent = activeAgent;
       const activeId = activeByAgentRef.current[agent];
       const live = conversationsRef.current;
@@ -676,6 +722,7 @@ export default function App() {
         draftsPendingRef.current.add(agent);
         try {
           const created = await backend.createConversation('New conversation', agent);
+          if (runtimeGenerationRef.current !== generation) return;
           const fresh: Conversation = { ...created, messages: [] };
           hydratedRef.current.add(fresh.id);
           cursorsRef.current.set(fresh.id, null);
@@ -684,10 +731,14 @@ export default function App() {
           setActiveByAgent((previous) => ({ ...previous, [agent]: fresh.id }));
           conversation = fresh;
         } catch (error) {
-          setSendError(toErrorMessage(error));
+          if (runtimeGenerationRef.current === generation) {
+            setSendError(toErrorMessage(error));
+          }
           return;
         } finally {
-          draftsPendingRef.current.delete(agent);
+          if (runtimeGenerationRef.current === generation) {
+            draftsPendingRef.current.delete(agent);
+          }
         }
       }
 
@@ -741,6 +792,7 @@ export default function App() {
           userMessageId,
           assistantMessageId,
         });
+        if (runtimeGenerationRef.current !== generation) return;
         activeTurnsRef.current.set(accepted.turn_id, {
           conversationId,
           messageId: accepted.assistant_message_id,
@@ -767,15 +819,21 @@ export default function App() {
           try {
             await backend.cancelTurn(accepted.turn_id);
           } catch (error) {
-            removeStopping(accepted.assistant_message_id);
-            setSendError(`Couldn't stop this reply: ${toErrorMessage(error)}`);
+            if (runtimeGenerationRef.current === generation) {
+              removeStopping(accepted.assistant_message_id);
+              setSendError(`Couldn't stop this reply: ${toErrorMessage(error)}`);
+            }
           }
         }
       } catch (error) {
         const message = toErrorMessage(error);
-        pendingCancelRef.current.delete(conversationId);
-        removeStopping(assistantMessageId);
-        setSendError(message);
+        if (runtimeGenerationRef.current === generation) {
+          pendingCancelRef.current.delete(conversationId);
+          removeStopping(assistantMessageId);
+          setSendError(message);
+        }
+        // Even after a runtime swap, never leave the optimistic placeholder
+        // spinning: mark it failed so the conversation cannot stay blocked.
         setConversations((previous) =>
           previous.map((item) =>
             item.id === conversationId
@@ -803,6 +861,7 @@ export default function App() {
   const handleStop = useCallback(async () => {
     const conversationId = activeConversationIdRef.current;
     if (!conversationId) return;
+    const generation = runtimeGenerationRef.current;
     const conversation = conversationsRef.current.find((item) => item.id === conversationId);
     const streaming = conversation?.messages.find(
       (message) => message.role === 'assistant' && message.status === 'streaming',
@@ -824,6 +883,7 @@ export default function App() {
     try {
       await backend.cancelTurn(turnId);
     } catch (error) {
+      if (runtimeGenerationRef.current !== generation) return;
       pendingCancelRef.current.delete(conversationId);
       if (streamingId) removeStopping(streamingId);
       setSendError(`Couldn't stop this reply: ${toErrorMessage(error)}`);
@@ -834,23 +894,28 @@ export default function App() {
     async (approvalId: string, decision: 'allow' | 'deny') => {
       const existing = findApproval(conversationsRef.current, approvalId);
       if (!existing || existing.submitting) return;
+      const generation = runtimeGenerationRef.current;
       setApprovalState(approvalId, (approval) => {
         const { error: _error, ...rest } = approval;
         return { ...rest, submitting: true };
       });
       try {
         await backend.resolveApproval(approvalId, decision);
+        if (runtimeGenerationRef.current !== generation) return;
         setApprovalState(approvalId, (approval) =>
           approval.status === 'pending' && approval.submitting
             ? { ...approval, submitting: false }
             : approval,
         );
       } catch (error) {
-        setApprovalState(approvalId, (approval) => ({
-          ...approval,
-          submitting: false,
-          error: toErrorMessage(error),
-        }));
+        if (runtimeGenerationRef.current !== generation) return;
+        const message = toErrorMessage(error);
+        setApprovalState(approvalId, (approval) =>
+          // An SSE approval.resolved frame may have already finalized this card.
+          approval.status === 'pending'
+            ? { ...approval, submitting: false, error: message }
+            : approval,
+        );
       }
     },
     [setApprovalState],

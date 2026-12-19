@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import sys
 import threading
 import time
@@ -14,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from runtime.agents_backend import AgentsBackend, ConversationStore  # noqa: E402
+from runtime.agents_backend import (  # noqa: E402
+    INTERRUPTED_REPLY_ERROR,
+    AgentsBackend,
+    ConversationStore,
+    _SinkWriter,
+)
 from runtime.backend import (  # noqa: E402
     BackendUnavailable,
     RuntimeBackend,
@@ -111,6 +118,69 @@ def test_conversation_store_persists_atomically_and_derives_from_journal(tmp_pat
     recovered = ConversationStore(journal_file.parent / "conversations.json")
     assert recovered.list_conversations() == []
     assert list((journal_file.parent).glob("conversations.json.corrupt-*"))
+
+
+def test_conversation_store_recovers_interrupted_streaming_messages(tmp_path):
+    journal_file = tmp_path / "journal" / "turn_events.jsonl"
+    store = ConversationStore(journal_file.parent / "conversations.json")
+    conv = store.create_conversation("parth", "Crash recovery")
+    store.append_user_message(conv["id"], "u-1", "go")
+    store.start_assistant_message(conv["id"], "a-1", "turn-1")
+    store.record_delta(conv["id"], "a-1", "partial reply")
+    store.record_status(conv["id"], "a-1", "running tool")
+    store.record_tool_call(
+        conv["id"], "a-1", "call-1", "run_command", {"command": "echo hi"}
+    )
+    store.record_approval_request(
+        conv["id"],
+        "a-1",
+        "ap-1",
+        call_id="call-1",
+        command="run_command: echo hi",
+        risk="high",
+        expires_at=None,
+    )
+    # Simulate a hard process kill mid-turn: the persisted assistant bubble is
+    # still "streaming" with a running tool and a pending approval.
+    persisted = json.loads(
+        (journal_file.parent / "conversations.json").read_text(encoding="utf-8")
+    )
+    assert persisted["conversations"][conv["id"]]["messages"][-1]["status"] == "streaming"
+
+    recovered = ConversationStore(journal_file.parent / "conversations.json")
+    messages = recovered.list_messages(conv["id"])
+    assert messages[0]["role"] == "user"
+    assert messages[0]["status"] == "done"
+    assistant = messages[-1]
+    assert assistant["status"] == "error"
+    assert assistant["content"] == "partial reply"
+    assert assistant["error"] == INTERRUPTED_REPLY_ERROR
+    assert assistant["status_text"] is None
+    assert assistant["tool_calls"][0]["status"] == "cancelled"
+    assert assistant["tool_calls"][0]["summary"] == "Interrupted when the runtime stopped."
+    assert assistant["approvals"][0]["status"] == "cancelled"
+    assert "submitting" not in assistant["approvals"][0]
+    assert not any(m.get("status") == "streaming" for m in messages)
+    assert not list((journal_file.parent).glob("conversations.json.tmp-*"))
+
+    # Recovery is persisted so a second restart sees the same terminal state.
+    reloaded = ConversationStore(journal_file.parent / "conversations.json")
+    stored = reloaded.list_messages(conv["id"])[-1]
+    assert stored["status"] == "error"
+    assert stored["content"] == "partial reply"
+    assert stored["error"] == INTERRUPTED_REPLY_ERROR
+    assert stored["approvals"][0]["status"] == "cancelled"
+
+
+def test_sink_writer_supports_binary_stdout_writes():
+    sink = _SinkWriter()
+    with contextlib.redirect_stdout(sink):
+        print("text output")
+        written = sys.stdout.buffer.write(b"binary output\n")
+        sys.stdout.flush()
+    assert written == len(b"binary output\n")
+    assert sink.writable() is True
+    assert sink.isatty() is False
 
 
 def test_backend_default_store_lives_beside_the_journal(tmp_path):
@@ -554,11 +624,17 @@ def test_real_nala_cancel_stops_the_turn(tmp_path, monkeypatch):
     conv = backend.create_conversation("nala", "Cancel")
     request = _FakeRequest("nala", "hello", conv["id"])
 
-    timer = threading.Timer(0.15, request.cancel_event.set)
-    timer.start()
+    def cancel_after_first_delta() -> None:
+        deadline = time.monotonic() + 5
+        while not request.deltas and time.monotonic() < deadline:
+            time.sleep(0.005)
+        request.cancel_event.set()
+
+    canceller = threading.Thread(target=cancel_after_first_delta, daemon=True)
+    canceller.start()
     with pytest.raises(TurnCancelled):
         backend.start_turn(request)
-    timer.cancel()
+    canceller.join(timeout=5)
     messages = backend.list_messages(conv["id"])
     assert messages[-1]["role"] == "assistant"
     assert messages[-1]["status"] == "stopped"

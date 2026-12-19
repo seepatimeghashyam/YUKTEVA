@@ -31,6 +31,7 @@ from runtime.backend import (  # noqa: E402
 )
 from runtime.server import create_server  # noqa: E402
 from runtime.service import RuntimeService  # noqa: E402
+from shared.turn_journal import TurnJournalPersistenceError  # noqa: E402
 
 TOKEN = "protocol-test-token"
 _UNSET = object()
@@ -1020,3 +1021,64 @@ def test_backend_error_is_persisted_and_streamed(
     assert entries[-1]["data"]["message_id"] == "a-1"
     # Partial text was flushed before the error; no fake success was emitted.
     assert any(entry["event_type"] == "turn.delta" for entry in entries)
+
+
+def test_delta_flush_persistence_failure_emits_one_error_promptly(make_server, monkeypatch):
+    turn_ready = threading.Event()
+    allow_delta = threading.Event()
+    release = threading.Event()
+
+    def handler(_backend: FakeBackend, request: TurnRequest) -> TurnResult:
+        turn_ready.set()
+        assert allow_delta.wait(5)
+        request.emit_delta("partial")
+        release.wait(5)
+        if request.is_cancelled():
+            raise TurnCancelled()
+        return TurnResult(reply="must not finish after a persistence failure")
+
+    server, _backend, service, journal_path = make_server(handler, delta_flush_seconds=0.02)
+    port = server.server_port
+    conversation = _create_conversation(port)
+    journal = service._journal_for_agent("PARTH")
+    original_append = journal.append_event
+
+    def flaky_append(turn_id, event_type, data):
+        if event_type == "turn.delta":
+            raise TurnJournalPersistenceError("disk full")
+        return original_append(turn_id, event_type, data)
+
+    monkeypatch.setattr(journal, "append_event", flaky_append)
+
+    _send_message(port, conversation["id"], "hi", "u-1", "a-1")
+    assert turn_ready.wait(5)
+    stream = _open_sse(port, conversation["id"])
+    try:
+        replayed = stream.collect_until({"turn.start"})
+        assert replayed[-1]["data"]["type"] == "turn.start"
+        # Let the server-side SSE generator finish replaying and start tailing
+        # live ephemeral frames before the flusher fails.
+        time.sleep(0.05)
+        allow_delta.set()
+        events = stream.collect_until({"message.error"}, limit=50)
+        error = events[-1]["data"]
+        assert error["event_id"] is None
+        assert error["data"]["message_id"] == "a-1"
+        assert error["data"]["code"] == "persistence_error"
+        assert "disk full" in error["data"]["error"]
+        # The backend handler is deliberately still blocked: the error frame
+        # came from the flusher, not from terminal cleanup.
+        assert service._active_by_turn
+        release.set()
+        deadline = time.monotonic() + 5
+        while service._active_by_turn and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not service._active_by_turn
+        # Terminal cleanup reuses the recorded failure and emits no duplicate.
+        assert len(service._ephemeral.get(conversation["id"], [])) == 1
+        entries = _journal_entries(journal_path)
+        assert not any(entry["event_type"] == "turn.done" for entry in entries)
+        assert not any(entry["event_type"] == "turn.delta" for entry in entries)
+    finally:
+        release.set()
+        stream.close()

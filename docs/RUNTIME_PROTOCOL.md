@@ -188,7 +188,10 @@ the assistant message is mirrored from turn activity (`content`, `status_text`,
 `tool_calls`, `approvals`) and finalized on success (`status: "done"`),
 cancel (`status: "stopped"`, stop reason in `status_text`) or failure
 (`status: "error"`, detail in `error`). Partial reply text is preserved in all
-terminal states so reloads match what was on screen. Agent turns are serialized
+terminal states so reloads match what was on screen. If the runtime stops
+mid-turn, the next store load repairs orphaned `streaming` messages to
+`status: "error"` (with an interrupted-reply detail and cancelled tools and
+approvals) so a crash cannot leave a conversation permanently spinning. Agent turns are serialized
 because both agents keep module-global state. An explicitly injected unwired
 backend → `503 backend_unavailable`.
 
