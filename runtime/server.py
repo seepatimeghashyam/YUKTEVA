@@ -29,6 +29,7 @@ import threading
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -506,6 +507,23 @@ def main(argv: Optional[list[str]] = None) -> int:
         token = secrets.token_urlsafe(32)
         generated = True
     journal_file = args.journal_file or os.environ.get(JOURNAL_ENV) or None
+
+    # Keep PARTH/NALA operation records beside the turn journal (app-data when
+    # launched by the desktop shell) instead of in the install directory.
+    from shared.operation_journal import configure_journal_file
+
+    if journal_file is not None:
+        op_journal_file = (
+            Path(journal_file).expanduser().resolve().parent
+            / "operation_journal.jsonl"
+        )
+    else:
+        from shared.turn_journal import _TURN_EVENTS_FILE
+
+        op_journal_file = Path(_TURN_EVENTS_FILE).with_name(
+            "operation_journal.jsonl"
+        )
+    configure_journal_file(op_journal_file)
 
     try:
         server = create_server(

@@ -533,3 +533,34 @@ def test_read_persistence_failure_raises(tmp_path):
     finally:
         _os.chmod(jf, 0o644)
 
+
+def test_configure_journal_file_repoints_cached_agent_journals(tmp_path):
+    """The runtime redirects PARTH/NALA operation records out of the bundle."""
+    import shared.operation_journal as oj
+
+    original = oj._JOURNAL_FILE
+    target = tmp_path / "journal" / "operation_journal.jsonl"
+    try:
+        # Reset state another test may have bound through an explicit path,
+        # then warm the per-agent cache against the default location.
+        oj.configure_journal_file(original)
+        before = oj.get_journal("PARTH")
+        assert before._file == original.resolve()
+
+        configured = oj.configure_journal_file(target)
+        assert configured == target.resolve()
+        assert oj._default_journal_file() == target.resolve()
+        assert oj._default_journal_dir() == target.resolve().parent
+
+        after_parth = oj.get_journal("PARTH")
+        after_nala = oj.get_journal("nala")
+        assert after_parth is not before
+        assert after_parth._file == target.resolve()
+        assert after_nala._file == target.resolve()
+
+        after_parth.begin(_base_record("op-1", agent="PARTH"))
+        assert target.is_file()
+        assert "op-1" in target.read_text(encoding="utf-8")
+    finally:
+        oj.configure_journal_file(original)
+

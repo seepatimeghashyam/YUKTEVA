@@ -61,6 +61,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -121,7 +122,16 @@ def _cross_process_file_lock(path: Path):
 # --------------------------------------------------------------------------- #
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_JOURNAL_DIR = _REPO_ROOT / ".jarvis"
+if getattr(sys, "frozen", False):
+    # A packaged runtime must never write inside its read-only/install
+    # directory; mirror the turn journal's frozen fallback.
+    _FROZEN_BASE = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
+    if _FROZEN_BASE:
+        _JOURNAL_DIR = Path(_FROZEN_BASE) / "YUKTEVA" / ".jarvis"
+    else:
+        _JOURNAL_DIR = Path.home() / ".yukteva" / ".jarvis"
+else:
+    _JOURNAL_DIR = _REPO_ROOT / ".jarvis"
 _JOURNAL_FILE = _JOURNAL_DIR / "operation_journal.jsonl"
 
 # Terminal outcome markers.
@@ -134,6 +144,25 @@ def _default_journal_dir() -> Path:
 
 def _default_journal_file() -> Path:
     return _JOURNAL_FILE
+
+
+def configure_journal_file(journal_file: "str | os.PathLike[str]") -> Path:
+    """Point the process-wide default operation journal at ``journal_file``.
+
+    The bundled runtime calls this so PARTH and NALA operation records live
+    beside the turn journal in the app-data directory instead of inside the
+    install directory. Cached per-agent journals and the module-level default
+    are reset so subsequent ``get_journal()`` calls pick up the new path.
+    """
+    global _JOURNAL_DIR, _JOURNAL_FILE, _default_journal
+    resolved = Path(journal_file).expanduser().resolve()
+    with _default_lock:
+        _JOURNAL_DIR = resolved.parent
+        _JOURNAL_FILE = resolved
+        _journals.clear()
+        _agent_journals.clear()
+        _default_journal = None
+    return resolved
 
 
 # --------------------------------------------------------------------------- #
@@ -463,6 +492,7 @@ def _iso_now() -> str:
 
 __all__ = [
     "OperationJournal",
+    "configure_journal_file",
     "get_journal",
     "begin",
     "complete",
