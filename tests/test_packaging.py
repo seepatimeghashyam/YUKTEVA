@@ -44,6 +44,9 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     # reliability adapter there.
     assert "PARTH.py" in spec and "NALA.py" in spec
     assert "runtime_hook_agents.py" in spec
+    # NALA's own reliability adapter must be staged in NALA/ so it wins over
+    # PARTH/reliability.py when sys.path puts NALA ahead of PARTH.
+    assert '(REPO_ROOT / "NALA" / "reliability.py", "NALA")' in spec
     assert "exclude_binaries=True" in spec
     assert "COLLECT(" in spec
     assert 'name="yukteva-runtime"' in spec

@@ -80,6 +80,11 @@ for source, dest in (
     (REPO_ROOT / "PARTH" / "reliability.py", "PARTH"),
     (REPO_ROOT / "PARTH" / "config.json", "PARTH"),
     (REPO_ROOT / "NALA" / "NALA.py", "NALA"),
+    # NALA imports the top-level ``reliability`` / ``process_runner`` names.
+    # Its folder sits ahead of ``PARTH/`` on sys.path at run time, so staging
+    # its own copies keeps PARTH's reliability adapter from being picked up.
+    (REPO_ROOT / "NALA" / "reliability.py", "NALA"),
+    (REPO_ROOT / "NALA" / "process_runner.py", "NALA"),
     (REPO_ROOT / "NALA" / "memory.md", "NALA"),
     (REPO_ROOT / "NALA" / "config.json", "NALA"),
 ):
