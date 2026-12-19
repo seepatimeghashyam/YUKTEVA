@@ -70,15 +70,25 @@ excludes = [
 
 datas = []
 for source, dest in (
+    # Stage the agent sources beside their resources. The runtime hook loads
+    # PARTH/NALA from these copies so ``Path(__file__).parent`` resolves to
+    # each agent's own folder (distinct memory/persona/config/log paths and
+    # PARTH's ``reliability.py`` importlib lookup).
+    (REPO_ROOT / "PARTH" / "PARTH.py", "PARTH"),
     (REPO_ROOT / "PARTH" / "persona.md", "PARTH"),
     (REPO_ROOT / "PARTH" / "memory.md", "PARTH"),
     (REPO_ROOT / "PARTH" / "reliability.py", "PARTH"),
     (REPO_ROOT / "PARTH" / "config.json", "PARTH"),
+    (REPO_ROOT / "NALA" / "NALA.py", "NALA"),
     (REPO_ROOT / "NALA" / "memory.md", "NALA"),
     (REPO_ROOT / "NALA" / "config.json", "NALA"),
 ):
     if source.is_file():
         datas.append((str(source), dest))
+personas = REPO_ROOT / "PARTH" / "personas"
+if personas.is_dir():
+    for preset in sorted(personas.glob("*.md")):
+        datas.append((str(preset), "PARTH/personas"))
 
 a = Analysis(
     [str(SPEC_DIR / "runtime_entry.py")],
@@ -93,7 +103,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(SPEC_DIR / "runtime_hook_agents.py")],
     excludes=excludes,
     noarchive=False,
     optimize=0,

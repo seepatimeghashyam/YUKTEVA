@@ -39,6 +39,11 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     # expect them (PARTH loads reliability.py via importlib from its own dir).
     for resource in ("persona.md", "memory.md", "reliability.py", "config.json"):
         assert resource in spec, f"spec must stage {resource}"
+    # Frozen agents load from staged source copies via a runtime hook so
+    # ``__file__`` resolves to each agent's own folder and PARTH finds its
+    # reliability adapter there.
+    assert "PARTH.py" in spec and "NALA.py" in spec
+    assert "runtime_hook_agents.py" in spec
     assert "exclude_binaries=True" in spec
     assert "COLLECT(" in spec
     assert 'name="yukteva-runtime"' in spec
