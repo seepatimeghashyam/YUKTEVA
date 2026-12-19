@@ -131,13 +131,13 @@ export function ChatView({
       }`}
     >
       {/* Top bar */}
-      <header className="flex h-[60px] shrink-0 items-center justify-between gap-4 border-b border-line bg-bg px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <h1 className="truncate font-display text-[14.5px] font-medium tracking-[-0.01em] text-ink">
+      <header className="chat-topbar flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-line/80 px-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1 className="truncate font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">
             {conversation ? conversation.title : 'New conversation'}
           </h1>
           <span
-            className={`hidden shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] sm:inline-flex ${agentChip}`}
+            className={`hidden shrink-0 items-center gap-1.5 rounded-full border px-2 py-[3px] text-[9.5px] font-semibold uppercase tracking-[0.12em] sm:inline-flex ${agentChip}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${agentDot}`} />
             {meta.name}
@@ -148,7 +148,7 @@ export function ChatView({
           type="button"
           onClick={onOpenSettings}
           title="Open runtime settings"
-          className="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface-2/70 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors duration-200 hover:border-line-strong hover:text-ink"
+          className="flex shrink-0 items-center gap-2 rounded-full border border-line/80 bg-surface-2/60 px-2.5 py-1 text-[11px] font-medium text-ink-2 backdrop-blur transition-colors duration-200 hover:border-line-strong hover:bg-surface-2 hover:text-ink"
         >
           <span className={`h-1.5 w-1.5 rounded-full ${connectionChip.dot}`} />
           {connectionChip.label}
@@ -195,10 +195,16 @@ export function ChatView({
 
       {status === 'loading' ? (
         <div className="flex flex-1 items-center justify-center px-6">
-          <div className="flex flex-col items-center gap-3 text-center">
-            <Loader2 className={`h-5 w-5 animate-spin ${isParth ? 'text-gold' : 'text-teal'}`} />
+          <div className="flex flex-col items-center gap-4 text-center">
+            <div
+              className={`grid h-11 w-11 place-items-center rounded-2xl border border-line bg-surface-2/70 shadow-inner ${
+                isParth ? 'text-gold' : 'text-teal'
+              }`}
+            >
+              <Loader2 className="h-[18px] w-[18px] animate-spin" />
+            </div>
             <div>
-              <p className="text-[13px] font-medium text-ink">Starting YUKTEVA</p>
+              <p className="text-[13.5px] font-medium text-ink">Starting YUKTEVA</p>
               <p className="mt-1 text-[11.5px] text-ink-3">
                 {isMock
                   ? 'Loading the browser preview adapter…'
@@ -257,7 +263,7 @@ export function ChatView({
               className="scroll-stable h-full overflow-y-auto"
               aria-label={`Conversation with ${meta.name}`}
             >
-              <div className="mx-auto w-full max-w-[760px] space-y-7 px-6 py-8">
+              <div className="mx-auto w-full max-w-[760px] space-y-6 px-6 py-7">
                 {messages.map((message) => (
                   <MessageItem
                     key={message.id}
@@ -273,7 +279,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={scrollToLatest}
-                className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-surface-3 px-3 py-1.5 text-[11.5px] font-medium text-ink shadow-xl transition-all duration-200 hover:bg-surface-2 active:scale-95"
+                className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-surface-2/95 px-3 py-1.5 text-[11.5px] font-medium text-ink shadow-xl backdrop-blur transition-all duration-200 hover:bg-surface-3 active:scale-95"
               >
                 <ArrowDown className="h-3.5 w-3.5" />
                 Latest

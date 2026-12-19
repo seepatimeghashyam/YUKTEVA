@@ -34,15 +34,47 @@ export const MessageItem = memo(function MessageItem({
     [],
   );
 
+  const handleCopy = async () => {
+    try {
+      await copyTextToClipboard(message.content);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1600);
+  };
+
+  const copyButton = (label: string, ariaCopiedLabel: string) => (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title={label}
+      aria-label={copyState === 'copied' ? ariaCopiedLabel : label}
+      className={`grid h-6 w-6 place-items-center rounded-md text-ink-3 opacity-0 transition-all duration-200 hover:bg-surface-2 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 ${
+        copyState === 'copied' ? 'text-ok opacity-100' : ''
+      }`}
+    >
+      {copyState === 'copied' ? (
+        <Check className="h-3.5 w-3.5" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
+    </button>
+  );
+
   if (message.role === 'user') {
     return (
       <div className="msg-enter group flex flex-col items-end">
-        <div className="max-w-[84%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line-strong/70 bg-surface-3 px-4 py-2.5 text-[14px] leading-[1.65] text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <div className="user-bubble max-w-[80%] whitespace-pre-wrap break-words rounded-[20px] rounded-br-md px-4 py-2.5 text-[14px] leading-[1.65] text-ink">
           {message.content}
         </div>
-        <span className="mt-1.5 px-1 text-[10.5px] tabular-nums text-ink-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-          {formatClockTime(message.created_at)}
-        </span>
+        <div className="mt-0.5 flex h-6 items-center gap-1 pr-0.5">
+          <span className="px-1 text-[10.5px] tabular-nums text-ink-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+            {formatClockTime(message.created_at)}
+          </span>
+          {message.content && copyButton('Copy message', 'Message copied')}
+        </div>
       </div>
     );
   }
@@ -55,17 +87,6 @@ export const MessageItem = memo(function MessageItem({
   const hasActivity =
     pendingApprovals.length > 0 || resolvedApprovals.length > 0 || toolCalls.length > 0;
 
-  const handleCopy = async () => {
-    try {
-      await copyTextToClipboard(message.content);
-      setCopyState('copied');
-    } catch {
-      setCopyState('failed');
-    }
-    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1600);
-  };
-
   const thinkingLabel = message.statusText || (message.content ? 'Writing…' : 'Thinking…');
 
   return (
@@ -75,16 +96,13 @@ export const MessageItem = memo(function MessageItem({
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className={`text-[12.5px] font-semibold tracking-[0.08em] ${accentText}`}>
+        <div className="mb-1.5 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className={`flex items-center gap-1.5 text-[13px] font-semibold ${accentText}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${accentDot}`} />
             {meta.name}
           </span>
-          <span className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-3">
-            {meta.tagline}
-          </span>
           {isStreaming ? (
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-[10.5px] text-ink-3">
-              <span className={`soft-pulse h-1 w-1 shrink-0 rounded-full ${accentDot}`} />
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-ink-3">
               <span className="truncate" title={thinkingLabel}>
                 {thinkingLabel}
               </span>
@@ -94,26 +112,10 @@ export const MessageItem = memo(function MessageItem({
               {message.status === 'stopped' && (
                 <span className="text-[10.5px] text-ink-3">Stopped</span>
               )}
-              <span className="text-[10.5px] tabular-nums text-ink-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+              <span className="px-1 text-[10.5px] tabular-nums text-ink-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
                 {formatClockTime(message.created_at)}
               </span>
-              {message.content && !isStreaming && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopy()}
-                  title="Copy reply"
-                  aria-label={copyState === 'copied' ? 'Reply copied' : 'Copy reply'}
-                  className={`grid h-6 w-6 place-items-center rounded-md text-ink-3 opacity-0 transition-all duration-200 hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 ${
-                    copyState === 'copied' ? 'text-ok opacity-100' : ''
-                  }`}
-                >
-                  {copyState === 'copied' ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
+              {message.content && !isStreaming && copyButton('Copy reply', 'Reply copied')}
             </span>
           )}
         </div>
@@ -141,7 +143,7 @@ export const MessageItem = memo(function MessageItem({
         {message.content && (
           <div>
             <div className="markdown-body">
-              <MarkdownRenderer text={message.content} />
+              <MarkdownRenderer text={message.content} streaming={isStreaming} />
             </div>
             {isStreaming && (
               <span

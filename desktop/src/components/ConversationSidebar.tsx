@@ -83,8 +83,8 @@ export function ConversationSidebar({
       className="flex w-[292px] shrink-0 flex-col border-r border-line bg-surface"
     >
       {/* Agent identity */}
-      <div className="px-4 pb-1 pt-4">
-        <div className="relative overflow-hidden rounded-2xl border border-line bg-surface-2/70 p-3.5">
+      <div className="px-3.5 pb-1 pt-3.5">
+        <div className="relative overflow-hidden rounded-2xl border border-line bg-surface-2/65 p-3">
           <div
             aria-hidden="true"
             className={`pointer-events-none absolute -right-8 -top-12 h-28 w-28 rounded-full opacity-25 blur-2xl ${accentGlow}`}
@@ -110,7 +110,7 @@ export function ConversationSidebar({
         <button
           type="button"
           onClick={onNew}
-          className="mt-3 flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-3 text-[13px] font-medium text-ink transition-all duration-200 hover:border-line-strong hover:bg-surface-3 active:scale-[0.99]"
+          className="mt-3 flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-line-strong/70 bg-surface-2 px-3 text-[13px] font-medium text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] transition-all duration-200 hover:border-line-strong hover:bg-surface-3 active:scale-[0.99]"
         >
           <span className="flex items-center gap-2">
             <Plus className="h-4 w-4" />
@@ -195,7 +195,7 @@ export function ConversationSidebar({
                     aria-current={active ? 'true' : undefined}
                     className={`group relative block w-full rounded-xl border px-3 py-2.5 text-left transition-all duration-200 ${
                       active
-                        ? 'border-line-strong bg-surface-3/80'
+                        ? 'border-line-strong bg-surface-3/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]'
                         : 'border-transparent hover:border-line hover:bg-surface-2/70'
                     }`}
                   >
@@ -206,7 +206,7 @@ export function ConversationSidebar({
                       />
                     )}
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-[13px] font-medium text-ink">
+                      <span className="truncate text-[13px] font-medium text-ink" title={conversation.title}>
                         {conversation.title}
                       </span>
                       <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">

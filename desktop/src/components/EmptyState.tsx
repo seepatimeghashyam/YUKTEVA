@@ -52,14 +52,14 @@ export function EmptyState({ agent, isMock = true, onSuggestion }: EmptyStatePro
       };
 
   return (
-    <div className="empty-compact view-enter mx-auto flex min-h-full w-full max-w-[680px] flex-col items-center justify-center px-6 py-6 text-center">
+    <div className="empty-compact view-enter mx-auto flex min-h-full w-full max-w-[660px] flex-col items-center justify-center px-6 py-6 text-center">
       <div className="empty-orb relative mb-4">
         <div
           aria-hidden="true"
           className={`absolute inset-0 -m-6 rounded-full opacity-20 blur-3xl ${tone.glow}`}
         />
         <div
-          className={`relative grid h-16 w-16 place-items-center rounded-[20px] border font-display text-[24px] font-semibold tracking-wide shadow-2xl ${tone.tile}`}
+          className={`relative grid h-14 w-14 place-items-center rounded-[18px] border font-display text-[22px] font-semibold tracking-wide shadow-2xl ${tone.tile}`}
         >
           {meta.monogram}
         </div>
@@ -68,10 +68,10 @@ export function EmptyState({ agent, isMock = true, onSuggestion }: EmptyStatePro
       <p className={`mb-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] ${tone.kicker}`}>
         {meta.name} · {meta.role}
       </p>
-      <h1 className="text-balance font-display text-[24px] font-semibold leading-[1.18] tracking-[-0.02em] text-ink sm:text-[27px]">
+      <h1 className="text-balance font-display text-[24px] font-semibold leading-[1.18] tracking-[-0.022em] text-ink sm:text-[26px]">
         {meta.greeting}
       </h1>
-      <p className="empty-sub mt-2.5 max-w-[460px] text-[13px] leading-relaxed text-ink-2">
+      <p className="empty-sub mt-2.5 max-w-[450px] text-[13px] leading-relaxed text-ink-2">
         {meta.subgreeting}
       </p>
 
@@ -83,10 +83,10 @@ export function EmptyState({ agent, isMock = true, onSuggestion }: EmptyStatePro
               key={suggestion.title}
               type="button"
               onClick={() => onSuggestion(suggestion.prompt)}
-              className={`group flex items-start gap-2.5 rounded-2xl border border-line bg-surface/60 p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:bg-surface-2 focus-visible:-translate-y-0.5 ${tone.card}`}
+              className={`group flex items-start gap-3 rounded-2xl border border-line bg-surface/55 p-3.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.025)] backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-surface-2 focus-visible:-translate-y-0.5 ${tone.card}`}
             >
               <span
-                className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-surface-2 text-ink-2 transition-colors duration-200 ${tone.icon}`}
+                className={`grid h-8 w-8 shrink-0 place-items-center rounded-[10px] border border-line bg-surface-2 text-ink-2 transition-colors duration-200 ${tone.icon}`}
               >
                 <Icon className="h-4 w-4" />
               </span>
@@ -99,7 +99,7 @@ export function EmptyState({ agent, isMock = true, onSuggestion }: EmptyStatePro
                     className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition-all duration-200 group-hover:opacity-100 ${tone.arrow}`}
                   />
                 </span>
-                <span className="mt-0.5 line-clamp-2 block text-[11.5px] leading-snug text-ink-3">
+                <span className="mt-1 line-clamp-2 block text-[11.5px] leading-snug text-ink-3">
                   {suggestion.description}
                 </span>
               </span>

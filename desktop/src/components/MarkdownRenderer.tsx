@@ -148,12 +148,21 @@ const components: Components = {
 
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [rehypeHighlight];
+const REHYPE_STREAMING: [] = [];
 
-function MarkdownRendererInner({ text }: { text: string }) {
+function MarkdownRendererInner({
+  text,
+  streaming = false,
+}: {
+  text: string;
+  streaming?: boolean;
+}) {
+  // Syntax highlighting walks every code token; defer it until the reply
+  // settles so fast token deltas stay cheap to repaint.
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
+      rehypePlugins={streaming ? REHYPE_STREAMING : REHYPE_PLUGINS}
       components={components}
     >
       {text}

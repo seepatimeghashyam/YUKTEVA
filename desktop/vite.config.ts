@@ -19,5 +19,23 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        // Keep the markdown/syntax-highlighting stack out of the app chunk so
+        // the shell starts on a small bundle and the rest loads in parallel.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react';
+          if (
+            /[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|highlight\.js|lowlight|micromark[^\\/]*|mdast[^\\/]*|hast[^\\/]*|unified|unist[^\\/]*|vfile[^\\/]*|devlop|property-information|space-separated-tokens|comma-separated-tokens|ccount|character-entities[^\\/]*|decode-named-character-reference|trim-lines|inline-style-parser|style-to-js|style-to-object|bail|trough|is-plain-obj|zwitch|longest-streak|markdown-table|escape-string-regexp|html-url-attributes|estree[^\\/]*)[\\/]/.test(
+              id,
+            )
+          ) {
+            return 'markdown';
+          }
+          return 'vendor';
+        },
+      },
+    },
   },
 });

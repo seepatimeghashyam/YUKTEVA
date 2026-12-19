@@ -43,42 +43,63 @@ function toolStatusMeta(status: string) {
 export function ToolActivityList({ calls }: { calls: ToolActivity[] }) {
   if (calls.length === 0) return null;
   return (
-    <div className="space-y-1.5" aria-label="Tool activity">
-      {calls.map((call) => {
-        const meta = toolStatusMeta(call.status);
-        const Icon = meta.icon;
-        const preview = toolArgPreview(call.args ?? {});
-        return (
-          <div
-            key={call.call_id}
-            className="flex items-start gap-2 rounded-lg border border-line bg-surface-2/60 px-2.5 py-1.5 text-[11.5px]"
-          >
-            <Wrench className="mt-0.5 h-3 w-3 shrink-0 text-ink-3" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-mono text-[11px] font-medium text-ink">{call.name}</span>
-                <span className="inline-flex items-center gap-1 text-[10.5px] text-ink-3">
-                  <Icon className={`h-3 w-3 ${meta.classes}`} />
-                  {meta.label}
-                </span>
-                {preview && (
+    <div
+      className="overflow-hidden rounded-xl border border-line bg-surface-2/45"
+      aria-label="Tool activity"
+    >
+      <div className="flex items-center gap-1.5 border-b border-line/70 px-3 py-1.5">
+        <Wrench className="h-3 w-3 text-ink-3" />
+        <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+          Tool activity
+        </span>
+        <span className="ml-auto text-[10px] tabular-nums text-ink-3">{calls.length}</span>
+      </div>
+      <div className="divide-y divide-line/60">
+        {calls.map((call) => {
+          const meta = toolStatusMeta(call.status);
+          const Icon = meta.icon;
+          const preview = toolArgPreview(call.args ?? {});
+          return (
+            <div key={call.call_id} className="flex items-start gap-2.5 px-3 py-2">
+              <div className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border border-line bg-surface text-ink-3">
+                <Wrench className="h-2.5 w-2.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11.5px] font-medium text-ink">
+                    {call.name}
+                  </span>
                   <span
-                    className="min-w-0 max-w-full truncate font-mono text-[10.5px] text-ink-3"
+                    className={`ml-auto inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium ${
+                      call.status === 'error' || call.status === 'denied'
+                        ? 'text-danger'
+                        : call.status === 'cancelled'
+                          ? 'text-ink-3'
+                          : 'text-ink-3'
+                    }`}
+                  >
+                    <Icon className={`h-3 w-3 ${meta.classes}`} />
+                    {meta.label}
+                  </span>
+                </div>
+                {preview && (
+                  <p
+                    className="mt-0.5 truncate font-mono text-[10.5px] leading-relaxed text-ink-3"
                     title={preview}
                   >
                     {preview}
-                  </span>
+                  </p>
+                )}
+                {call.summary && (
+                  <p className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug text-ink-2">
+                    {call.summary}
+                  </p>
                 )}
               </div>
-              {call.summary && (
-                <p className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug text-ink-2">
-                  {call.summary}
-                </p>
-              )}
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -134,10 +155,16 @@ export function ApprovalCardView({
 
   const tone =
     approval.risk === 'high'
-      ? 'border-danger/35 bg-danger/[0.07]'
+      ? 'border-danger/30 bg-danger/[0.06]'
       : approval.risk === 'low'
         ? 'border-line-strong bg-surface-2/70'
-        : 'border-gold/35 bg-gold/[0.06]';
+        : 'border-gold/30 bg-gold/[0.05]';
+  const shieldTone =
+    approval.risk === 'high'
+      ? 'border-danger/25 bg-danger/10 text-danger'
+      : approval.risk === 'low'
+        ? 'border-line-strong bg-surface-2 text-ink-2'
+        : 'border-gold/25 bg-gold/10 text-gold';
   const expiry = expiryLabel(approval.expires_at);
   const disabled = approval.submitting === true || !onResolve;
 
@@ -145,31 +172,47 @@ export function ApprovalCardView({
     <div
       role="group"
       aria-label="Approval request"
-      className={`allow-select rounded-xl border px-3.5 py-3 ${tone}`}
+      className={`allow-select overflow-hidden rounded-xl border shadow-[0_12px_30px_-24px_rgba(0,0,0,0.8)] ${tone}`}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-gold" />
-        <span className="text-[12px] font-semibold text-ink">Approval required</span>
+      <div className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5">
         <span
-          className={`rounded-full border px-1.5 py-[1px] text-[9.5px] font-semibold uppercase tracking-[0.12em] ${riskClasses(approval.risk)}`}
+          className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg border ${shieldTone}`}
         >
-          {approval.risk} risk
+          <ShieldAlert className="h-3.5 w-3.5" />
         </span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12.5px] font-semibold text-ink">Approval required</span>
+            <span
+              className={`rounded-full border px-1.5 py-[1px] text-[9.5px] font-semibold uppercase tracking-[0.12em] ${riskClasses(approval.risk)}`}
+            >
+              {approval.risk} risk
+            </span>
+          </div>
+          <p className="mt-0.5 text-[11px] text-ink-3">
+            {approval.risk === 'high'
+              ? 'This action can change files or run a command on this device.'
+              : 'Review the request before continuing.'}
+          </p>
+        </div>
         {expiry && <span className="ml-auto text-[10.5px] text-ink-3">{expiry}</span>}
       </div>
 
-      <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-bg/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink-2">
+      <pre className="mx-3.5 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-bg/70 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-2">
         {approval.command}
       </pre>
 
       {approval.error && (
-        <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-danger" role="alert">
+        <p
+          className="mx-3.5 mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-danger"
+          role="alert"
+        >
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
           <span className="min-w-0 break-words">{approval.error}</span>
         </p>
       )}
 
-      <div className="mt-2.5 flex items-center justify-end gap-2">
+      <div className="mt-2.5 flex items-center justify-end gap-2 border-t border-line/60 bg-surface/30 px-3.5 py-2.5">
         {approval.submitting && (
           <span className="mr-auto inline-flex items-center gap-1.5 text-[11px] text-ink-3">
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -180,7 +223,7 @@ export function ApprovalCardView({
           type="button"
           onClick={() => onResolve?.(approval.approval_id, 'deny')}
           disabled={disabled}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-2 px-2.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-2 px-3 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
         >
           <X className="h-3 w-3" />
           Deny
@@ -189,7 +232,7 @@ export function ApprovalCardView({
           type="button"
           onClick={() => onResolve?.(approval.approval_id, 'allow')}
           disabled={disabled}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-ink px-2.5 text-[11.5px] font-medium text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink px-3 text-[11.5px] font-semibold text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
         >
           <Check className="h-3 w-3" />
           Allow

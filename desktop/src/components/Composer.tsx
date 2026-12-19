@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Loader2, SendHorizontal, Square } from 'lucide-react';
+import { ArrowUp, Loader2, Square } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
 
 interface ComposerProps {
@@ -80,10 +80,10 @@ export function Composer({
     : 'border-teal/40 bg-teal/10 text-teal hover:bg-teal/20 active:scale-95';
 
   return (
-    <div className="shrink-0 px-6 pb-4 pt-1">
+    <div className="shrink-0 px-6 pb-4 pt-1.5">
       <div className="mx-auto w-full max-w-[760px]">
         <div
-          className={`composer-shell rounded-2xl ${
+          className={`composer-shell rounded-[22px] ${
             isParth ? 'composer-parth' : 'composer-nala'
           }`}
         >
@@ -102,7 +102,7 @@ export function Composer({
             className="block max-h-[168px] min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[14px] leading-relaxed text-ink outline-none placeholder:text-ink-3/80"
           />
 
-          <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-1">
+          <div className="flex items-center justify-between gap-3 px-3.5 pb-2.5 pt-0.5">
             <div className="flex min-w-0 items-center gap-2 pl-1 text-[11px] text-ink-3">
               {isStreaming ? (
                 <>
@@ -132,7 +132,7 @@ export function Composer({
                 disabled={isStopping || !onStop}
                 aria-label={isStopping ? 'Stopping reply' : 'Stop reply'}
                 title={isStopping ? 'Waiting for the runtime to stop…' : 'Stop reply'}
-                className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-60 ${stopButtonClasses}`}
+                className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-60 ${stopButtonClasses}`}
               >
                 {isStopping ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -146,15 +146,15 @@ export function Composer({
                 onClick={() => void submit()}
                 disabled={!canSend}
                 aria-label={`Send message to ${meta.name}`}
-                className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-all duration-200 ${sendButtonClasses}`}
+                className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-all duration-200 ${sendButtonClasses}`}
               >
-                <SendHorizontal className="h-[17px] w-[17px]" />
+                <ArrowUp className="h-[18px] w-[18px]" strokeWidth={2.4} />
               </button>
             )}
           </div>
         </div>
 
-        <p className="mt-2 text-center text-[10.5px] text-ink-3/80">
+        <p className="mt-2 text-center text-[10.5px] text-ink-3/75">
           {isMock
             ? 'Browser preview mock — replies are simulated and never leave your machine.'
             : `Local runtime — ${meta.name} replies stream from this device.`}
