@@ -195,3 +195,53 @@ def test_frozen_journal_fallback_avoids_install_directory(tmp_path):
         check=True,
     )
     assert json.loads(proc.stdout.strip())["journal"] == str(tmp_path / "custom" / "events.jsonl")
+
+
+def test_frozen_operation_journal_fallback_avoids_install_directory(tmp_path):
+    env = os.environ.copy()
+    env["LOCALAPPDATA"] = str(tmp_path / "LocalAppData")
+    env["XDG_DATA_HOME"] = str(tmp_path / "XDG")
+    code = (
+        "import json, sys; "
+        "sys.frozen = True; "
+        "import shared.operation_journal as j; "
+        "print(json.dumps({'ops': str(j._JOURNAL_FILE)}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    expected = tmp_path / "LocalAppData" / "YUKTEVA" / ".jarvis" / "operation_journal.jsonl"
+    assert Path(payload["ops"]) == expected
+
+
+def test_runtime_main_configures_operation_journal_beside_turn_journal(tmp_path):
+    journal = tmp_path / "appdata" / "journal" / "turn_events.jsonl"
+    env = os.environ.copy()
+    env["YUKTEVA_RUNTIME_JOURNAL"] = str(journal)
+    # Use a stubbed create_server so no real backend/agent imports run.
+    code = (
+        "import json, os, sys\n"
+        "from runtime import server\n"
+        "import shared.operation_journal as oj\n"
+        "def fake(**kwargs):\n"
+        "    print(json.dumps({'op': str(oj._JOURNAL_FILE)}))\n"
+        "    raise SystemExit(0)\n"
+        "server.create_server = fake\n"
+        "server.main([])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert Path(payload["op"]) == journal.parent / "operation_journal.jsonl"

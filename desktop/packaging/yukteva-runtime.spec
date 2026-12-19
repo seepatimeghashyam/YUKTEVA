@@ -111,7 +111,7 @@ a = Analysis(
     runtime_hooks=[str(SPEC_DIR / "runtime_hook_agents.py")],
     excludes=excludes,
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
 pyz = PYZ(a.pure)
 exe = EXE(

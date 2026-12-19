@@ -35,10 +35,10 @@ if errorlevel 1 (
 if errorlevel 1 echo [note] pyttsx3 is not installed - replies will be text only.
 
 echo.
-echo Starting PARTH orb UI at http://127.0.0.1:8765/
+echo Starting PARTH chat UI at http://127.0.0.1:8765/
 echo Leave this window open. Press Ctrl+C to stop.
 echo.
-%PY% friday_ui.py
+%PY% parth_ui.py
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" echo PARTH stopped with exit code %CODE%.
 pause

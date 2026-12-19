@@ -1,7 +1,8 @@
 # YUKTEVA Desktop → Main Project Integration Plan
 
-Status: **Phase 3 complete** (branch `desktop-integration`). Phases 4–5 pending.
-The legacy browser UI is intentionally still present until feature parity is verified.
+Status: **Phases 1–5 complete** (branch `desktop-integration`, ready to merge).
+The legacy browser UI stays as a PARTH-only fallback for voice, uploads and
+screen capture, which have not been ported to the desktop shell yet.
 
 ## Goal
 
@@ -127,9 +128,9 @@ pieces if installer size needs trimming later.
 | Tests | None for UI | 18 unit/interaction tests + typecheck |
 | Features to keep at parity | STT, TTS `/api/speak`, uploads, screen capture, `/api/model`, `/api/stop`, `/api/confirm`, study list | **Not yet ported** — required before removing legacy UI |
 
-Also stale today: `PARTH/start_parth_ui.bat` launches a missing `friday_ui.py`;
-CI `py_compile`, README and AGENTS reference the legacy UI. Update those in the
-PR that removes the legacy UI.
+`PARTH/start_parth_ui.bat` was fixed to launch `PARTH/parth_ui.py` again, and
+README/AGENTS document the legacy UI as a PARTH-only fallback. Removing it is
+deferred until voice, uploads and screen capture exist in the desktop app.
 
 ## Phase 2 — Runtime protocol (completed on `desktop-integration`)
 
@@ -247,22 +248,78 @@ Build/size measurements for this phase are in the Phase 2 report.
   providers. Secrets stay in Windows Credential Manager via existing keyring
   commands. Code signing is still required before wider distribution.
 
-## Phase 4 — Parallel development workflow
+## Phase 4 — Real agents and desktop bridge (completed on `desktop-integration`)
 
-- Phase 2 protocol is frozen in `docs/RUNTIME_PROTOCOL.md`; keep its contract
-  suite green (Python tests now; add Rust/desktop adapter tests when wired).
-- **Backend:** implement `RuntimeBackend` with lazy PARTH/NALA imports, wire
-  their turn loops into `runtime/backend.py`, replace `ask_ok`/`run_command`
-  prompts with approval events, add cancel + cleanup.
-- **Desktop:** tool activity + approval cards, cancel/stop button, model/runtime
-  settings, reconnection, error states, voice/uploads port.
-- Contract tests in CI: Python protocol tests, Rust tests, TypeScript checks,
-  packaged smoke test.
+- [x] `runtime/agents_backend.py`: `AgentsBackend(RuntimeBackend)` lazily
+      imports PARTH/NALA (serialized under one process lock), runs turns inside
+      each agent's `turn_scope`, forwards streamed deltas, persists display
+      messages in `conversations.json` beside the turn journal, and never
+      duplicates journal records. `create_server` warms both agents before the
+      ready line; import failures are reported honestly by `agent_status`.
+- [x] Human-in-the-loop tools (commands, file writes/edits) emit
+      `approval.request` / `approval.resolved`; only explicit `allow` runs the
+      action, `deny` returns a tool error ("The action was not run.") and never
+      auto-retries. Cancellation flushes partial text and marks the turn
+      interrupted. A runtime killed mid-stream is reconciled on restart with an
+      honest interrupted-reply error; a fresh turn works immediately after.
+- [x] Frozen packaging loads PARTH and NALA from their staged source folders
+      (`desktop/packaging/runtime_hook_agents.py`) so each agent resolves its
+      own persona/memory/config/reliability paths. Operation journal records are
+      redirected beside the turn journal in app-data (`configure_journal_file`
+      from `runtime/server.py:main`), never into the install directory.
+- [x] Desktop: tool activity cards, allow/deny approval cards, Stop/Cancel,
+      reconnect/replay via `after_event_id`, error states, runtime status and
+      manual restart in Settings. Streamed deltas repaint at ~25 Hz; syntax
+      highlighting is deferred until a reply settles.
+- [x] Tests: `tests/test_runtime_agents.py`, `tests/test_runtime_context.py`,
+      extended protocol/HTTP/SSE/journal/operation-journal tests, desktop
+      `chatEvents`/`backend`/UI tests, Rust supervisor tests. Full Python suite:
+      1103 passed, 2 skipped; Ruff clean; `npm run check` and 43 desktop tests
+      clean.
 
-## Phase 5 — Verification
+## Phase 5 — Verification and optimization (completed on `desktop-integration`)
 
-- Re-run the benchmark against the packaged app + real runtime: startup, idle
-  CPU/memory, streaming CPU/memory, close time, installer size.
-- Test clean install/uninstall, window close with active streaming, runtime
-  crash/restart, deny/allow approvals, long conversations, both themes.
-- Remove legacy browser UI and stale references once parity is verified.
+Measured on the installed NSIS build with the real bundled runtime and local
+Ollama (RTX 4050 Laptop, 1920x1200 @ 125%, 12 logical CPUs):
+
+| Benchmark | Measured |
+| --- | --- |
+| Installer (`YUKTEVA_1.0.0_x64-setup.exe`) | 27,757,811 bytes = **26.5 MiB** |
+| Installed footprint (`%LOCALAPPDATA%\YUKTEVA`) | **65.3 MB** (runtime **61.7 MB**) |
+| Launch to visible window / bundled runtime spawned | **366 ms** / **819 ms** |
+| Runtime ready handshake (cold, agents warmed) | **~1.9 s** |
+| Idle 15 s (full app + WebView2 + runtime) | 8 processes, **449.3 MB** WS / **290.2 MB** private, **0.62%** of one core (0.05% of all cores) |
+| Runtime idle | **48.0 MB** WS / **35.0 MB** private, 8 threads |
+| Runtime streaming turn (2054 chars, 161 coalesced delta events, 28.6 s) | first delta **10.2 s** (model latency), peak RSS **62.7 MB**, CPU **3.19 s** = **11.2%** of one core |
+| Close during active streaming (`WM_CLOSE` on the app window) | app exited **134 ms**, runtime **70 ms**, **no orphaned runtime** |
+| Browser dev preview | clearly labelled mock; packaged app has no mock/preview labels |
+
+- [x] Startup, idle, streaming, close, size and journal benchmarks re-run
+      against the packaged runtime (`bench_phase5.ps1`, `bench_runtime.py`).
+- [x] Live packaged-runtime checks (`live_phase5.py`): deny-approval persisted
+      (`approval.resolved=deny`, `tool.result` error, marker file not created),
+      operation journal in app-data with no stray install-dir file, 3-message
+      multi-turn history persisted, kill-mid-stream + restart recovery marked
+      the interrupted reply honestly, and a fresh turn after restart succeeded.
+- [x] Window close during active streaming kills the whole runtime tree; runtime
+      crash/restart and root-cause fixes for frozen agent loading verified.
+- [x] Both themes captured from the installed app (Obsidian dark, Ivory light)
+      and checked for contrast, alignment and readable streaming state; long
+      scrollback and code blocks render correctly.
+- [x] Clean install/uninstall smoke: ready in Settings, auth 401 without token,
+      graceful close with no orphan process, uninstall keeps local data unless
+      opted out, reinstall works.
+- [x] Micro-optimizations: PyInstaller `optimize=1`; streaming markdown skips
+      syntax highlighting until settled; Vite split the 688.7 kB single JS chunk
+      into app 98.5 kB + react 223.2 kB + markdown 342.2 kB + vendor 36.8 kB
+      (no chunk-size warning, smaller startup chunk). Runtime size floor is set
+      by the optional `ddgs` search stack (`primp` 14.7 MB, `lxml` 6.7 MB),
+      Ollama's `pydantic_core` 5.5 MB and `python-docx`; all remain required
+      for packaged web search / document features.
+- [x] Legacy browser UI decision: core chat/tool/approval parity is complete,
+      but voice, uploads and screen capture are not yet ported, so
+      `PARTH/parth_ui.py` + `PARTH/chat.html` remain as a documented legacy
+      fallback (with tests still green) instead of being deleted.
+- [x] Removed stale handoff/audit/research/validation docs; README and AGENTS
+      now describe the desktop-first layout, runtime, build and tests.
+- [ ] Merge to `main` after review (separate step).

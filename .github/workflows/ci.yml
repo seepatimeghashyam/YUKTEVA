@@ -29,7 +29,7 @@ jobs:
           python -m ruff check --output-format=github .
       - name: Compile
         run: |
-          python -m py_compile NALA/NALA.py PARTH/PARTH.py PARTH/parth_ui.py PARTH/tts_speak.py PARTH/stt.py PARTH/docs.py shared/guard.py shared/turn_journal.py runtime/__init__.py runtime/server.py runtime/protocol.py runtime/backend.py runtime/service.py desktop/packaging/runtime_entry.py desktop/scripts/build_runtime.py desktop/scripts/build_installer.py
+          python -m py_compile NALA/NALA.py PARTH/PARTH.py PARTH/parth_ui.py PARTH/tts_speak.py PARTH/stt.py PARTH/docs.py shared/guard.py shared/operation_journal.py shared/turn_journal.py runtime/__init__.py runtime/server.py runtime/protocol.py runtime/backend.py runtime/service.py runtime/agents_backend.py desktop/packaging/runtime_entry.py desktop/packaging/runtime_hook_agents.py desktop/scripts/build_runtime.py desktop/scripts/build_installer.py
           python -m compileall -q PARTH/evals runtime
       - name: Test
         run: python -m pytest -q tests
