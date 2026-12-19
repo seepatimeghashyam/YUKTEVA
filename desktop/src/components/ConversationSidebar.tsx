@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import { ChevronRight, MessageSquare, Plus, Search, X } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
-import type { ConnectionStatus, Conversation } from '../lib/backend';
+import type { ConnectionStatus, Conversation, RuntimeHealth } from '../lib/backend';
 import { conversationPreview, relativeTime } from '../lib/format';
 import { AgentAvatar } from './Logo';
 
@@ -10,6 +10,8 @@ interface ConversationSidebarProps {
   conversations: Conversation[];
   activeId: string | null;
   status: ConnectionStatus;
+  isMock?: boolean;
+  health?: RuntimeHealth | null;
   onSelect: (id: string) => void;
   onNew: () => void;
   onOpenSettings: () => void;
@@ -20,6 +22,8 @@ export function ConversationSidebar({
   conversations,
   activeId,
   status,
+  isMock = true,
+  health = null,
   onSelect,
   onNew,
   onOpenSettings,
@@ -34,6 +38,7 @@ export function ConversationSidebar({
     return conversations.filter(
       (conversation) =>
         conversation.title.toLowerCase().includes(needle) ||
+        (conversation.preview ?? '').toLowerCase().includes(needle) ||
         conversation.messages.some((message) => message.content.toLowerCase().includes(needle)),
     );
   }, [conversations, deferredQuery]);
@@ -49,8 +54,28 @@ export function ConversationSidebar({
     status === 'error'
       ? { dot: 'bg-danger text-danger', label: 'Runtime offline', sub: 'Open chat to retry' }
       : status === 'loading'
-        ? { dot: 'bg-ink-3 text-ink-3', label: 'Connecting…', sub: 'Starting development adapter' }
-        : { dot: 'bg-gold text-gold', label: 'Development mock', sub: 'Simulated replies · not connected' };
+        ? {
+            dot: 'bg-ink-3 text-ink-3',
+            label: 'Connecting…',
+            sub: isMock ? 'Starting preview adapter' : 'Starting local runtime',
+          }
+        : isMock
+          ? {
+              dot: 'bg-gold text-gold',
+              label: 'Preview mock',
+              sub: 'Simulated replies · not connected',
+            }
+          : health && !health.turns_available
+            ? {
+                dot: 'bg-danger text-danger',
+                label: 'Agents unavailable',
+                sub: 'Open settings for details',
+              }
+            : {
+                dot: 'bg-ok text-ok',
+                label: 'Local runtime',
+                sub: 'PARTH + NALA on loopback',
+              };
 
   return (
     <aside

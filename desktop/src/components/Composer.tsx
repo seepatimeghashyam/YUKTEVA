@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Loader2, SendHorizontal } from 'lucide-react';
+import { Loader2, SendHorizontal, Square } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
 
 interface ComposerProps {
   agent: AgentId;
   isStreaming: boolean;
+  isStopping?: boolean;
   onSend: (text: string) => Promise<void> | void;
+  onStop?: () => void;
+  isMock?: boolean;
 }
 
 const MAX_TEXTAREA_HEIGHT = 168;
 
-export function Composer({ agent, isStreaming, onSend }: ComposerProps) {
+export function Composer({
+  agent,
+  isStreaming,
+  isStopping = false,
+  onSend,
+  onStop,
+  isMock = true,
+}: ComposerProps) {
   const meta = AGENTS[agent];
   const isParth = agent === 'parth';
   const [value, setValue] = useState('');
@@ -65,6 +75,10 @@ export function Composer({ agent, isStreaming, onSend }: ComposerProps) {
       : 'bg-[#58b8b1] text-[#04201e] shadow-[0_6px_18px_-6px_rgba(88,184,177,0.55)] hover:brightness-110 active:scale-95'
     : 'bg-surface-3 text-ink-3/70';
 
+  const stopButtonClasses = isParth
+    ? 'border-gold/40 bg-gold/10 text-gold hover:bg-gold/20 active:scale-95'
+    : 'border-teal/40 bg-teal/10 text-teal hover:bg-teal/20 active:scale-95';
+
   return (
     <div className="shrink-0 px-6 pb-4 pt-1">
       <div className="mx-auto w-full max-w-[760px]">
@@ -97,7 +111,9 @@ export function Composer({ agent, isStreaming, onSend }: ComposerProps) {
                     <span />
                     <span />
                   </span>
-                  <span className="truncate">{meta.name} is replying…</span>
+                  <span className="truncate">
+                    {meta.name} is {isStopping ? 'stopping…' : 'replying…'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -109,26 +125,39 @@ export function Composer({ agent, isStreaming, onSend }: ComposerProps) {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void submit()}
-              disabled={!canSend}
-              aria-label={isStreaming ? `${meta.name} is replying` : `Send message to ${meta.name}`}
-              className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-all duration-200 ${sendButtonClasses}`}
-            >
-              {isStreaming ? (
-                <Loader2
-                  className={`h-4 w-4 animate-spin ${isParth ? 'text-gold/80' : 'text-teal/80'}`}
-                />
-              ) : (
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={onStop}
+                disabled={isStopping || !onStop}
+                aria-label={isStopping ? 'Stopping reply' : 'Stop reply'}
+                title={isStopping ? 'Waiting for the runtime to stop…' : 'Stop reply'}
+                className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-60 ${stopButtonClasses}`}
+              >
+                {isStopping ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={!canSend}
+                aria-label={`Send message to ${meta.name}`}
+                className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-all duration-200 ${sendButtonClasses}`}
+              >
                 <SendHorizontal className="h-[17px] w-[17px]" />
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </div>
 
         <p className="mt-2 text-center text-[10.5px] text-ink-3/80">
-          Development mock — replies are simulated and never leave your machine.
+          {isMock
+            ? 'Browser preview mock — replies are simulated and never leave your machine.'
+            : `Local runtime — ${meta.name} replies stream from this device.`}
         </p>
       </div>
     </div>

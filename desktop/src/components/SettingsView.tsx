@@ -8,7 +8,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { AGENTS, AGENT_ORDER, type AgentId } from '../lib/agents';
-import type { ConnectionStatus } from '../lib/backend';
+import type { ConnectionStatus, RuntimeHealth } from '../lib/backend';
 import { RUNTIME_STATE_LABELS, type RuntimeStatus } from '../lib/runtime';
 import type { Theme } from '../lib/theme';
 import { AgentAvatar, YuktevaMark } from './Logo';
@@ -23,6 +23,9 @@ interface SettingsViewProps {
   onRetryConnection: () => void;
   onBack: () => void;
   transportLabel: string;
+  isMock?: boolean;
+  health?: RuntimeHealth | null;
+  healthError?: string | null;
   runtime: RuntimeStatus | null;
   runtimeError: string | null;
   runtimeRestarting: boolean;
@@ -50,18 +53,23 @@ export function SettingsView({
   onRetryConnection,
   onBack,
   transportLabel,
+  isMock = true,
+  health = null,
+  healthError = null,
   runtime,
   runtimeError,
   runtimeRestarting,
   runtimeSupported,
   onRestartRuntime,
 }: SettingsViewProps) {
-  const mockBadge =
+  const adapterBadge =
     connectionStatus === 'error'
       ? { label: 'Offline', classes: 'border-danger/25 bg-danger/10 text-danger' }
       : connectionStatus === 'loading'
         ? { label: 'Connecting', classes: 'border-line-strong bg-surface-2 text-ink-2' }
-        : { label: 'Active - simulated', classes: 'border-gold/25 bg-gold/10 text-gold' };
+        : isMock
+          ? { label: 'Preview mock', classes: 'border-gold/25 bg-gold/10 text-gold' }
+          : { label: 'Connected', classes: 'border-teal/25 bg-teal/10 text-teal' };
 
   const sidecarBadge = runtime
     ? runtime.status === 'ready'
@@ -86,8 +94,8 @@ export function SettingsView({
     switch (runtime.status) {
       case 'ready':
         return runtime.turnsAvailable
-          ? 'The sidecar is running on loopback and can serve PARTH and NALA turns.'
-          : 'The sidecar is running on loopback, authenticated, and healthy. PARTH and NALA turns are not wired yet, so chat still uses the development mock.';
+          ? 'The sidecar is running on loopback, authenticated, and serving real PARTH and NALA turns.'
+          : 'The sidecar is running on loopback and authenticated, but neither agent could be loaded. Details are listed below.';
       case 'starting':
         return 'Launching the bundled runtime hidden after the main window appeared.';
       case 'restarting':
@@ -242,11 +250,40 @@ export function SettingsView({
             </div>
 
             <div className="mt-3 flex items-start gap-3 rounded-xl border border-line bg-surface/50 px-4 py-3">
-              <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-ink-3" />
-              <p className="text-[12px] leading-relaxed text-ink-2">
-                <span className="font-medium text-ink">Models are not configured.</span> Agent
-                models stay unset until a real PARTH or NALA runtime is connected — the development
-                mock generates its own placeholder replies and says so.
+              <span
+                className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${
+                  isMock ? 'bg-gold' : health?.turns_available ? 'bg-ok' : 'bg-ink-3'
+                }`}
+              />
+              <p className="min-w-0 break-words text-[12px] leading-relaxed text-ink-2">
+                {isMock ? (
+                  <>
+                    <span className="font-medium text-ink">Preview models.</span> This browser
+                    preview uses simulated replies — no model is configured or called. Open the
+                    desktop app to run the local PARTH and NALA models.
+                  </>
+                ) : health ? (
+                  <>
+                    <span className="font-medium text-ink">Local models.</span>{' '}
+                    {AGENT_ORDER.map((agent, index) => {
+                      const info = health.agents[agent];
+                      return (
+                        <span key={agent}>
+                          {index > 0 && ' · '}
+                          <span className="font-medium text-ink">{AGENTS[agent].name}</span>{' '}
+                          {info.available
+                            ? (info.model ?? 'model configured')
+                            : `unavailable (${info.detail ?? info.reason})`}
+                        </span>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium text-ink">Models are reported by the runtime.</span>{' '}
+                    Connect to the local runtime to see which local model each agent uses.
+                  </>
+                )}
               </p>
             </div>
           </section>
@@ -267,24 +304,30 @@ export function SettingsView({
 
             <div className="overflow-hidden rounded-2xl border border-line bg-surface/70">
               <div className="flex items-start gap-3.5 px-4 py-4">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-gold/25 bg-gold/10 text-gold">
+                <span
+                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border ${
+                    isMock
+                      ? 'border-gold/25 bg-gold/10 text-gold'
+                      : 'border-teal/25 bg-teal/10 text-teal'
+                  }`}
+                >
                   <Radio className="h-4 w-4" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13px] font-medium text-ink">
-                      Development mock adapter
+                      {isMock ? 'Browser preview mock' : 'Local runtime adapter'}
                     </span>
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${mockBadge.classes}`}
+                      className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] ${adapterBadge.classes}`}
                     >
-                      {mockBadge.label}
+                      {adapterBadge.label}
                     </span>
                   </div>
                   <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
-                    No PARTH or NALA backend is connected yet. Replies, streaming, and errors are
-                    simulated inside the app so the interface can be tested end to end. Mock output
-                    is labeled everywhere and never presented as real model output.
+                    {isMock
+                      ? 'No runtime is connected in the browser preview. Replies, streaming, tool activity, approvals and errors are simulated in the page; mock output is labeled everywhere and never presented as real model output.'
+                      : 'The desktop shell talks to the bundled PARTH/NALA runtime through a token-safe Rust bridge on loopback. The bearer token never leaves the shell. Streaming, tool activity and approvals are live.'}
                   </p>
                 </div>
               </div>
@@ -300,13 +343,23 @@ export function SettingsView({
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
                     Mode
                   </dt>
-                  <dd className="mt-1 text-[12.5px] text-ink">Development mock</dd>
+                  <dd className="mt-1 text-[12.5px] text-ink">
+                    {isMock ? 'Mock preview' : 'Local runtime'}
+                  </dd>
                 </div>
                 <div className="bg-surface px-4 py-3">
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
                     Real backend
                   </dt>
-                  <dd className="mt-1 text-[12.5px] text-ink-2">Not connected</dd>
+                  <dd className="mt-1 text-[12.5px] text-ink-2">
+                    {isMock
+                      ? 'Not connected (preview only)'
+                      : connectionStatus === 'ready'
+                        ? 'Connected'
+                        : connectionStatus === 'loading'
+                          ? 'Connecting'
+                          : 'Offline'}
+                  </dd>
                 </div>
               </dl>
 
@@ -404,11 +457,88 @@ export function SettingsView({
                     {runtime?.turnsAvailable
                       ? 'Wired'
                       : runtime
-                        ? 'Not wired yet'
+                        ? 'Unavailable'
                         : 'Unknown'}
                   </dd>
                 </div>
               </dl>
+
+              {!isMock && runtime?.status === 'ready' && (
+                <div className="border-t border-line px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                      Agent health
+                    </span>
+                    {health && (
+                      <span className="text-[10.5px] text-ink-3">
+                        Runtime v{health.version} · protocol v{health.protocol_version} · phase{' '}
+                        {health.phase}
+                      </span>
+                    )}
+                  </div>
+                  {health ? (
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {AGENT_ORDER.map((agent) => {
+                        const meta = AGENTS[agent];
+                        const info = health.agents[agent];
+                        const ok = info.available;
+                        return (
+                          <div
+                            key={agent}
+                            className="min-w-0 rounded-xl border border-line bg-surface-2/50 px-3 py-2"
+                          >
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-[12px] font-semibold text-ink">
+                                {meta.name}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 text-[10.5px] ${
+                                  ok ? 'text-ok' : 'text-danger'
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    ok ? 'bg-ok' : 'bg-danger'
+                                  }`}
+                                />
+                                {ok ? 'Ready' : 'Unavailable'}
+                              </span>
+                              <span
+                                className="ml-auto max-w-full truncate font-mono text-[10.5px] text-ink-3"
+                                title={info.model ?? info.reason}
+                              >
+                                {info.model ?? info.reason}
+                              </span>
+                            </div>
+                            {!ok && (info.detail || info.reason) && (
+                              <p className="mt-1 break-words text-[11px] leading-snug text-danger/90">
+                                {info.detail ?? info.reason}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : healthError ? (
+                    <p
+                      role="alert"
+                      className="mt-2 break-words text-[11.5px] leading-relaxed text-danger/90"
+                    >
+                      Could not read runtime health: {healthError}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-[11.5px] text-ink-3">
+                      Waiting for the runtime health report…
+                    </p>
+                  )}
+                  {health && !health.turns_available && (
+                    <p className="mt-2 text-[11.5px] leading-relaxed text-danger/90">
+                      Neither agent is available. Messages will fail honestly until the runtime can
+                      load them.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {(runtimeError || runtime?.error) && (
                 <div className="flex items-start gap-2.5 border-t border-danger/20 bg-danger/10 px-4 py-3">
@@ -491,7 +621,9 @@ export function SettingsView({
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
                     Stack
                   </dt>
-                  <dd className="mt-1 text-[12.5px] text-ink">Tauri 2 · Rust · React 19 · Vite</dd>
+                  <dd className="mt-1 text-[12.5px] text-ink">
+                    Tauri 2 · Rust · React 19 · Python runtime
+                  </dd>
                 </div>
                 <div className="bg-surface px-4 py-3">
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
@@ -503,7 +635,11 @@ export function SettingsView({
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
                     Data
                   </dt>
-                  <dd className="mt-1 text-[12.5px] text-ink">Local development state only</dd>
+                  <dd className="mt-1 text-[12.5px] text-ink">
+                    {isMock
+                      ? 'In-page preview state only'
+                      : 'Local only — conversations stay on this device'}
+                  </dd>
                 </div>
                 <div className="bg-surface px-4 py-3">
                   <dt className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">

@@ -1,0 +1,1657 @@
+"""Real PARTH/NALA backend driver for the YUKTEVA runtime (Phase 4).
+
+The runtime service owns transport, journal durability, approvals, cancel and
+SSE replay.  This module owns conversations/messages plus the adapter glue
+that runs the real ``PARTH`` and ``NALA`` agents behind :class:`TurnRequest`.
+
+Design notes
+------------
+* Conversations and their display messages are stored in
+  ``conversations.json`` beside the turn-event journal.  The turn journal
+  stays the single source of truth for turn/stream events; this store never
+  duplicates journal records.
+* Both agents keep module-global state, so agent turns are serialized with a
+  process-wide lock.  PARTH runs inside ``parth_reliability.turn_scope`` (its
+  own isolated working state); NALA runs inside its ``reliability.turn_scope``.
+* While an agent turn runs, stdout is discarded so no library print can corrupt
+  the sidecar ready-line protocol or block a full pipe.  Streamed tokens are
+  forwarded explicitly through ``TurnRequest.emit_delta``.
+* Approvals are routed through ``TurnRequest.request_approval``.  One explicit
+  decision is requested per tool call (a repeat prompt inside the same call
+  reuses that decision instead of prompting twice).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .backend import (
+    BackendUnavailable,
+    RuntimeBackend,
+    TurnCancelled,
+    TurnRequest,
+    TurnResult,
+)
+from .protocol import JOURNAL_AGENTS, MAX_TITLE_CHARS
+
+_UNSAFE_TRACE_RX = re.compile(r"<<<[^>]*>>>")
+_SESSION_LOCK = threading.RLock()
+_IMPORT_LOCK = threading.Lock()
+_PARTH_MOD: Any = None
+_NALA_MOD: Any = None
+_IMPORT_ERRORS: dict[str, str] = {}
+
+_AGENT_LOCK = threading.Lock()
+_APPROVAL_TOOLS_HIGH = {
+    "run_command",
+    "write_file",
+    "edit_file",
+    "edit_many",
+    "replace_all",
+    "replace_lines",
+    "insert_after",
+    "replace_symbol",
+    "edit_symbol",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Small helpers
+# --------------------------------------------------------------------------- #
+
+
+def _now_secs() -> int:
+    return int(time.time())
+
+
+def _short(text: Any, limit: int = 240) -> str:
+    cleaned = " ".join(str(text or "").split())
+    return cleaned[:limit]
+
+
+def _trace_line(result: Any, limit: int = 240) -> str:
+    text = _UNSAFE_TRACE_RX.sub(" ", str(result or ""))
+    return " ".join(text.split())[:limit]
+
+
+def _safe_args(args: Any) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        return {"value": _short(args, 500)}
+    out: dict[str, Any] = {}
+    for key, value in list(args.items())[:24]:
+        name = str(key)
+        if isinstance(value, str) and len(value) > 2000:
+            out[name] = value[:2000] + "...[truncated]"
+            continue
+        try:
+            json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            out[name] = _short(repr(value), 500)
+        else:
+            out[name] = value
+    return out
+
+
+def _risk_for(tool: str) -> str:
+    if tool in _APPROVAL_TOOLS_HIGH:
+        return "high"
+    if tool in {"read_file", "list_files", "search_code", "outline", "project_map",
+                "symbol", "read_symbol", "find_files", "web_search", "read_webpage",
+                "system_info", "search_docs"}:
+        return "low"
+    return "medium"
+
+
+def _friendly_agent_error(exc: BaseException, model: str) -> str:
+    text = str(exc).strip() or type(exc).__name__
+    lowered = text.lower()
+    if "connection" in lowered and ("refused" in lowered or "failed" in lowered):
+        return (
+            f"Could not reach Ollama at localhost:11434 ({type(exc).__name__}). "
+            "Make sure Ollama is running."
+        )
+    if "not found" in lowered and ("model" in lowered or model.lower() in lowered):
+        return (
+            f"Ollama model '{model}' is not available. "
+            f"Pull it first with: ollama pull {model}"
+        )
+    if "timed out" in lowered or "timeout" in lowered:
+        return f"Ollama did not answer in time: {text}"
+    return text
+
+
+def _is_tool_error(result: Any) -> bool:
+    text = str(result or "").strip()
+    if not text:
+        return True
+    return text.startswith(
+        (
+            "Tool error:",
+            "ERROR:",
+            "Unknown tool:",
+            "Confirmation needed:",
+            "Cancelled by user.",
+            "Cancelled:",
+        )
+    )
+
+
+class _SinkWriter:
+    """Discard agent stdout while a turn runs (keeps the sidecar pipe clean)."""
+
+    encoding = "utf-8"
+
+    def write(self, text: Any) -> int:
+        return len(text) if text else 0
+
+    def flush(self) -> None:
+        return None
+
+    def isatty(self) -> bool:
+        return False
+
+
+class _CancelAwareStream:
+    """Iterator wrapper that stops a blocking model stream on cancellation."""
+
+    def __init__(self, inner: Any, cancel_event: threading.Event) -> None:
+        self._inner = inner
+        self._it = iter(inner)
+        self._cancel = cancel_event
+        self._closed = False
+
+    def __iter__(self) -> "_CancelAwareStream":
+        return self
+
+    def __next__(self) -> Any:
+        if self._cancel.is_set():
+            self.close()
+            raise TurnCancelled()
+        try:
+            chunk = next(self._it)
+        except StopIteration:
+            self.close()
+            raise
+        if self._cancel.is_set():
+            self.close()
+            raise TurnCancelled()
+        return chunk
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        closer = getattr(self._inner, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+
+class _CancelAwareClient:
+    """Proxy around the agents' Ollama client that checks cancellation."""
+
+    def __init__(self, inner: Any, cancel_event: threading.Event) -> None:
+        self._inner = inner
+        self._cancel = cancel_event
+
+    def chat(self, *args: Any, **kwargs: Any) -> Any:
+        if self._cancel.is_set():
+            raise TurnCancelled()
+        result = self._inner.chat(*args, **kwargs)
+        if kwargs.get("stream"):
+            return _CancelAwareStream(result, self._cancel)
+        if self._cancel.is_set():
+            raise TurnCancelled()
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _looks_cut_off(text: str) -> bool:
+    tail = (text or "").rstrip()
+    if not tail:
+        return False
+    return tail[-1] not in ".!?\"')]}`"
+
+
+# --------------------------------------------------------------------------- #
+# Conversation / message store
+# --------------------------------------------------------------------------- #
+
+
+def _resolve_store_path(journal_file: Optional[str | os.PathLike[str]]) -> Path:
+    if journal_file is not None:
+        return Path(journal_file).expanduser().resolve().parent / "conversations.json"
+    try:
+        from shared.turn_journal import _TURN_EVENTS_FILE
+
+        return Path(_TURN_EVENTS_FILE).resolve().parent / "conversations.json"
+    except Exception:
+        base = os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(base) / "YUKTEVA" / ".jarvis" / "conversations.json"
+        return Path.home() / ".yukteva" / ".jarvis" / "conversations.json"
+
+
+class ConversationStore:
+    """Atomic JSON conversation store beside the runtime journal."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self._data: dict[str, Any] = {"version": 1, "conversations": {}}
+        self._last_delta_save = 0.0
+        self._load()
+
+    def _load(self) -> None:
+        with self._lock:
+            if not self.path.exists():
+                return
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                conversations = raw.get("conversations") if isinstance(raw, dict) else None
+                if not isinstance(conversations, dict):
+                    raise ValueError("conversations must be an object")
+                self._data = {"version": 1, "conversations": conversations}
+            except Exception:
+                # Keep the unreadable file for inspection and start clean rather
+                # than crashing the whole runtime on startup.
+                try:
+                    backup = self.path.with_name(
+                        f"{self.path.name}.corrupt-{int(time.time())}"
+                    )
+                    self.path.replace(backup)
+                except OSError:
+                    pass
+                self._data = {"version": 1, "conversations": {}}
+
+    def _save_locked(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_name(f"{self.path.name}.tmp-{uuid.uuid4().hex[:10]}")
+            payload = json.dumps(self._data, ensure_ascii=False, indent=2)
+            with temp.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp, self.path)
+            self._last_delta_save = time.monotonic()
+        except OSError as exc:
+            raise BackendUnavailable(
+                f"Could not persist conversations: {exc}", "store_error"
+            ) from exc
+
+    def _public_conversation_locked(self, conv: dict[str, Any]) -> dict[str, Any]:
+        """Metadata view (no message bodies): messages load via list_messages."""
+        messages = [m for m in (conv.get("messages") or []) if isinstance(m, dict)]
+        preview = ""
+        for msg in reversed(messages):
+            text = str(msg.get("content") or "").strip()
+            if text:
+                preview = " ".join(text.split())[:160]
+                break
+        return {
+            "id": conv.get("id"),
+            "title": conv.get("title") or "New conversation",
+            "agent": conv.get("agent"),
+            "created_at": conv.get("created_at") or 0,
+            "updated_at": conv.get("updated_at") or 0,
+            "preview": preview,
+            "message_count": len(messages),
+        }
+
+    def list_conversations(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [
+                self._public_conversation_locked(conv)
+                for conv in self._data["conversations"].values()
+                if isinstance(conv, dict)
+            ]
+        items.sort(key=lambda c: (c.get("updated_at") or 0, c.get("created_at") or 0), reverse=True)
+        return items
+
+    def get_conversation(self, conversation_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return None
+            return self._public_conversation_locked(conv)
+
+    def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
+        clean_title = (title or "New conversation").strip() or "New conversation"
+        if len(clean_title) > MAX_TITLE_CHARS:
+            clean_title = clean_title[:MAX_TITLE_CHARS].rstrip()
+        now = _now_secs()
+        conv = {
+            "id": f"conv-{uuid.uuid4().hex[:16]}",
+            "title": clean_title,
+            "agent": agent,
+            "messages": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self._lock:
+            self._data["conversations"][conv["id"]] = conv
+            self._save_locked()
+            return self._public_conversation_locked(conv)
+
+    def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return None
+            return copy.deepcopy(conv.get("messages") or [])
+
+    def agent_history(self, conversation_id: str) -> list[dict[str, str]]:
+        """Completed user/assistant turns for model context, oldest first."""
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return []
+            history: list[dict[str, str]] = []
+            for msg in conv.get("messages") or []:
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("role") not in ("user", "assistant"):
+                    continue
+                if msg.get("status") != "done":
+                    continue
+                content = str(msg.get("content") or "")
+                if not content.strip():
+                    continue
+                history.append({"role": msg["role"], "content": content})
+            return history
+
+    def _find_conversation_locked(self, conversation_id: str) -> dict[str, Any]:
+        conv = self._data["conversations"].get(conversation_id)
+        if not isinstance(conv, dict):
+            raise BackendUnavailable(
+                f"Conversation {conversation_id!r} was not found", "conversation_not_found"
+            )
+        return conv
+
+    def _ensure_assistant_locked(
+        self, conversation_id: str, message_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        conv = self._find_conversation_locked(conversation_id)
+        messages = conv.setdefault("messages", [])
+        for msg in messages:
+            if isinstance(msg, dict) and msg.get("id") == message_id:
+                msg.setdefault("tool_calls", [])
+                msg.setdefault("approvals", [])
+                msg.setdefault("status_text", None)
+                msg.setdefault("error", None)
+                return conv, msg
+        now = _now_secs()
+        message = {
+            "id": message_id,
+            "role": "assistant",
+            "content": "",
+            "status": "streaming",
+            "attachments": [],
+            "created_at": now,
+            "tool_calls": [],
+            "approvals": [],
+            "status_text": None,
+            "error": None,
+        }
+        messages.append(message)
+        return conv, message
+
+    @staticmethod
+    def _cancel_pending_approvals_locked(msg: dict[str, Any]) -> None:
+        approvals = msg.get("approvals")
+        if not isinstance(approvals, list):
+            return
+        for approval in approvals:
+            if isinstance(approval, dict) and approval.get("status") == "pending":
+                approval["status"] = "cancelled"
+                approval.pop("submitting", None)
+                approval.pop("error", None)
+
+    def append_user_message(
+        self, conversation_id: str, message_id: str, text: str
+    ) -> dict[str, Any]:
+        now = _now_secs()
+        message = {
+            "id": message_id,
+            "role": "user",
+            "content": text,
+            "status": "done",
+            "attachments": [],
+            "created_at": now,
+        }
+        with self._lock:
+            conv = self._find_conversation_locked(conversation_id)
+            messages = conv.setdefault("messages", [])
+            if not any(m.get("id") == message_id for m in messages if isinstance(m, dict)):
+                messages.append(message)
+            if str(conv.get("title") or "").strip() in ("", "New conversation"):
+                title = " ".join(text.split())[:60].strip() or "New conversation"
+                conv["title"] = title[:MAX_TITLE_CHARS]
+            conv["updated_at"] = now
+            self._save_locked()
+            return copy.deepcopy(message)
+
+    def start_assistant_message(
+        self, conversation_id: str, message_id: str, turn_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Create (or reset) the streaming assistant bubble for a turn."""
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            msg["role"] = "assistant"
+            msg["content"] = ""
+            msg["status"] = "streaming"
+            msg["status_text"] = None
+            msg["error"] = None
+            msg["tool_calls"] = []
+            msg["approvals"] = []
+            if turn_id:
+                msg["turn_id"] = turn_id
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+            return copy.deepcopy(msg)
+
+    def record_delta(self, conversation_id: str, message_id: str, text: str) -> None:
+        if not text:
+            return
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            if msg.get("status") != "streaming":
+                return
+            msg["content"] = str(msg.get("content") or "") + text
+            conv["updated_at"] = _now_secs()
+            # Token deltas arrive at ~12 Hz; coalesce disk writes while keeping
+            # the in-memory history exact for live reloads. Terminal/status/tool
+            # events save immediately.
+            if time.monotonic() - self._last_delta_save >= 0.5:
+                self._save_locked()
+
+    def record_status(self, conversation_id: str, message_id: str, text: str) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            if msg.get("status") != "streaming":
+                return
+            msg["status_text"] = text or None
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def record_tool_call(
+        self,
+        conversation_id: str,
+        message_id: str,
+        call_id: str,
+        name: str,
+        args: dict[str, Any],
+        status: str = "running",
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            calls = msg.setdefault("tool_calls", [])
+            existing = next(
+                (
+                    call
+                    for call in calls
+                    if isinstance(call, dict) and call.get("call_id") == call_id
+                ),
+                None,
+            )
+            if existing is not None:
+                existing["name"] = name or existing.get("name", "")
+                existing["args"] = dict(args or {})
+                existing["status"] = status
+            else:
+                calls.append(
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "args": dict(args or {}),
+                        "status": status,
+                        "summary": None,
+                    }
+                )
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def record_tool_result(
+        self,
+        conversation_id: str,
+        message_id: str,
+        call_id: str,
+        name: str,
+        status: str,
+        summary: str,
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            calls = msg.setdefault("tool_calls", [])
+            existing = next(
+                (
+                    call
+                    for call in calls
+                    if isinstance(call, dict) and call.get("call_id") == call_id
+                ),
+                None,
+            )
+            if existing is not None:
+                existing["name"] = name or existing.get("name", "")
+                existing["status"] = status
+                if summary:
+                    existing["summary"] = summary
+            else:
+                calls.append(
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "args": {},
+                        "status": status,
+                        "summary": summary or None,
+                    }
+                )
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def record_approval_request(
+        self,
+        conversation_id: str,
+        message_id: str,
+        approval_id: str,
+        *,
+        call_id: Optional[str],
+        command: str,
+        risk: str,
+        expires_at: Optional[str],
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            approvals = msg.setdefault("approvals", [])
+            existing = next(
+                (
+                    approval
+                    for approval in approvals
+                    if isinstance(approval, dict)
+                    and approval.get("approval_id") == approval_id
+                ),
+                None,
+            )
+            if existing is not None:
+                existing["call_id"] = call_id
+                existing["command"] = command
+                existing["risk"] = risk
+                existing["expires_at"] = expires_at
+            else:
+                approvals.append(
+                    {
+                        "approval_id": approval_id,
+                        "call_id": call_id,
+                        "command": command,
+                        "risk": risk,
+                        "expires_at": expires_at,
+                        "status": "pending",
+                    }
+                )
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def record_approval_resolved(
+        self,
+        conversation_id: str,
+        message_id: str,
+        approval_id: str,
+        decision: str,
+    ) -> None:
+        status = decision
+        if status == "canceled":
+            status = "cancelled"
+        if status not in {"allow", "deny", "cancelled", "expired"}:
+            status = "deny"
+        with self._lock:
+            conv = self._find_conversation_locked(conversation_id)
+            changed = False
+            for msg in conv.get("messages") or []:
+                if not isinstance(msg, dict):
+                    continue
+                approvals = msg.get("approvals")
+                if not isinstance(approvals, list):
+                    continue
+                for approval in approvals:
+                    if (
+                        isinstance(approval, dict)
+                        and approval.get("approval_id") == approval_id
+                    ):
+                        approval["status"] = status
+                        approval.pop("submitting", None)
+                        approval.pop("error", None)
+                        changed = True
+            if changed:
+                conv["updated_at"] = _now_secs()
+                self._save_locked()
+
+    def finish_assistant_done(
+        self, conversation_id: str, message_id: str, reply: str
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            msg["content"] = reply
+            msg["status"] = "done"
+            msg["status_text"] = None
+            msg["error"] = None
+            self._cancel_pending_approvals_locked(msg)
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def finish_assistant_error(
+        self,
+        conversation_id: str,
+        message_id: str,
+        content: str = "",
+        *,
+        status: str = "error",
+    ) -> None:
+        """Terminal error: keep any partial reply in ``content`` and the failure
+        detail in ``error`` so reloads render both distinctly."""
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            error_text = str(content or "").strip()
+            msg["error"] = error_text or None
+            msg["status"] = status
+            msg["status_text"] = None
+            self._cancel_pending_approvals_locked(msg)
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def finish_assistant_stopped(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        reason: str = "user_cancelled",
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            msg["status"] = "stopped"
+            msg["error"] = None
+            msg["status_text"] = (
+                "Stopped by user." if reason == "user_cancelled" else "Cancelled before finishing."
+            )
+            self._cancel_pending_approvals_locked(msg)
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+    def finish_assistant_uncertain(
+        self,
+        conversation_id: str,
+        message_id: str,
+        detail: str = "uncertain outcome",
+    ) -> None:
+        with self._lock:
+            conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
+            warning = f"Uncertain outcome: {detail}. Review what happened before retrying."
+            msg["error"] = warning
+            msg["status"] = "error"
+            msg["status_text"] = None
+            self._cancel_pending_approvals_locked(msg)
+            conv["updated_at"] = _now_secs()
+            self._save_locked()
+
+
+class _RecordingRequest:
+    """TurnRequest proxy that mirrors streamed activity into display history.
+
+    The turn journal stays authoritative for transport/replay; this proxy keeps
+    ``conversations.json`` close enough to the journal that reloading a
+    conversation (or reopening after cancel/error) shows the same partial reply,
+    status text and tool activity. Approval events are mirrored through
+    ``AgentsBackend.observe_turn_event`` because the service owns their ids.
+    """
+
+    def __init__(self, inner: Any, store: ConversationStore) -> None:
+        self._inner = inner
+        self._store = store
+        self.conversation_id = inner.conversation_id
+        self.turn_id = inner.turn_id
+        self.assistant_message_id = inner.assistant_message_id
+        self.text = inner.text
+        self.agent = inner.agent
+        self.agent_id = getattr(inner, "agent_id", str(inner.agent).lower())
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    @property
+    def cancel_event(self) -> Any:
+        return self._inner.cancel_event
+
+    @property
+    def cancelled(self) -> bool:
+        return bool(self._inner.cancelled)
+
+    def is_cancelled(self) -> bool:
+        return bool(self._inner.is_cancelled())
+
+    def emit_delta(self, text: str) -> None:
+        if not text:
+            return
+        self._inner.emit_delta(text)
+        self._store.record_delta(
+            self.conversation_id, self.assistant_message_id, text
+        )
+
+    def emit_status(self, text: str) -> None:
+        if not text:
+            return
+        self._inner.emit_status(text)
+        self._store.record_status(
+            self.conversation_id, self.assistant_message_id, text
+        )
+
+    def emit_tool_call(
+        self,
+        call_id: str,
+        name: str,
+        args: Optional[dict[str, Any]] = None,
+        status: str = "running",
+    ) -> None:
+        self._inner.emit_tool_call(call_id, name, args or {}, status)
+        self._store.record_tool_call(
+            self.conversation_id,
+            self.assistant_message_id,
+            call_id,
+            name,
+            args or {},
+            status,
+        )
+
+    def emit_tool_result(
+        self,
+        call_id: str,
+        name: str,
+        status: str,
+        summary: str,
+    ) -> None:
+        self._inner.emit_tool_result(call_id, name, status, summary)
+        self._store.record_tool_result(
+            self.conversation_id,
+            self.assistant_message_id,
+            call_id,
+            name,
+            status,
+            summary,
+        )
+
+    def request_approval(
+        self,
+        command: str,
+        *,
+        call_id: Optional[str] = None,
+        risk: str = "medium",
+        timeout: float = 120.0,
+    ) -> bool:
+        return bool(
+            self._inner.request_approval(
+                command, call_id=call_id, risk=risk, timeout=timeout
+            )
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Agent loading (lazy; paths and writable data dirs configured once)
+# --------------------------------------------------------------------------- #
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _ensure_agent_paths() -> None:
+    root = _repo_root()
+    wanted = [root, root / "shared", root / "NALA", root / "PARTH"]
+    for path in reversed(wanted):
+        text = str(path)
+        if path.is_dir() and text not in sys.path:
+            sys.path.insert(0, text)
+
+
+def _load_parth() -> Any:
+    global _PARTH_MOD
+    with _IMPORT_LOCK:
+        if _PARTH_MOD is not None:
+            return _PARTH_MOD
+        if "PARTH" in _IMPORT_ERRORS:
+            raise BackendUnavailable(
+                f"PARTH could not be loaded: {_IMPORT_ERRORS['PARTH']}", "import_failed"
+            )
+        _ensure_agent_paths()
+        os.environ.setdefault("PARTH_NO_TTS", "1")
+        os.environ.setdefault("PARTH_NO_PREWARM", "1")
+        try:
+            import PARTH as parth_mod  # type: ignore  # noqa: PLC0415
+        except Exception as exc:  # pragma: no cover - depends on bundle state
+            _IMPORT_ERRORS["PARTH"] = f"{type(exc).__name__}: {exc}"
+            raise BackendUnavailable(
+                f"PARTH could not be loaded: {_IMPORT_ERRORS['PARTH']}", "import_failed"
+            ) from exc
+        _PARTH_MOD = parth_mod
+        return _PARTH_MOD
+
+
+def _load_nala() -> Any:
+    global _NALA_MOD
+    with _IMPORT_LOCK:
+        if _NALA_MOD is not None:
+            return _NALA_MOD
+        if "NALA" in _IMPORT_ERRORS:
+            raise BackendUnavailable(
+                f"NALA could not be loaded: {_IMPORT_ERRORS['NALA']}", "import_failed"
+            )
+        _ensure_agent_paths()
+        try:
+            import NALA as nala_mod  # type: ignore  # noqa: PLC0415
+        except Exception as exc:  # pragma: no cover - depends on bundle state
+            _IMPORT_ERRORS["NALA"] = f"{type(exc).__name__}: {exc}"
+            raise BackendUnavailable(
+                f"NALA could not be loaded: {_IMPORT_ERRORS['NALA']}", "import_failed"
+            ) from exc
+        _NALA_MOD = nala_mod
+        return _NALA_MOD
+
+
+def _seed_file(target: Path, source: Path) -> None:
+    try:
+        if not target.exists() and source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+    except OSError:
+        pass
+
+
+def _configure_parth_dirs(P: Any, data_root: Path) -> None:
+    base = data_root / "parth"
+    jarvis = base / ".jarvis"
+    for path in (base, jarvis, jarvis / "chats", jarvis / "study", jarvis / "uploads"):
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    P.DATA_DIR = jarvis
+    P.CHATS_DIR = jarvis / "chats"
+    P.STUDY_DIR = jarvis / "study"
+    P.UPLOADS_DIR = jarvis / "uploads"
+    P.BACKUP_DIR = base / ".jarvis_backups"
+    P.MEMORY_JSON = jarvis / "memory.json"
+    P.DOCS_DB = jarvis / "docs.db"
+    P.MEMORY_FILE = base / "memory.md"
+    P.LOG_FILE = base / "jarvis_log.txt"
+    try:
+        _seed_file(P.MEMORY_FILE, Path(P.BASE_DIR) / "memory.md")
+    except Exception:
+        pass
+
+
+def _configure_nala_dirs(N: Any, data_root: Path) -> None:
+    base = data_root / "nala"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        N.MEMORY_FILE = base / "memory.md"
+        N.LOG_FILE = base / "jarvis_log.txt"
+        _seed_file(N.MEMORY_FILE, Path(N.BASE_DIR) / "memory.md")
+    except Exception:
+        pass
+
+
+def _workspace_root() -> Path:
+    raw = os.environ.get("YUKTEVA_WORKSPACE", "").strip()
+    if raw:
+        try:
+            path = Path(raw).expanduser()
+            path.mkdir(parents=True, exist_ok=True)
+            return path.resolve()
+        except OSError:
+            pass
+    return Path.home()
+
+
+def _parth_model(P: Any) -> str:
+    return (
+        os.environ.get("YUKTEVA_PARTH_MODEL", "").strip()
+        or str(P.state.get("model") or P.MODEL)
+    )
+
+
+def _nala_model(N: Any) -> str:
+    return (
+        os.environ.get("YUKTEVA_NALA_MODEL", "").strip()
+        or str(N.state.get("model") or N.MODEL)
+    )
+
+
+# --------------------------------------------------------------------------- #
+# AgentsBackend
+# --------------------------------------------------------------------------- #
+
+
+class AgentsBackend(RuntimeBackend):
+    """RuntimeBackend backed by the real PARTH and NALA agents."""
+
+    def __init__(
+        self,
+        journal_file: Optional[str | os.PathLike[str]] = None,
+        *,
+        store_path: Optional[str | os.PathLike[str]] = None,
+        data_dir: Optional[str | os.PathLike[str]] = None,
+        runners: Optional[dict[str, Callable[[TurnRequest, list[dict[str, str]]], TurnResult]]] = None,
+    ) -> None:
+        resolved_store = (
+            Path(store_path) if store_path is not None else _resolve_store_path(journal_file)
+        )
+        self.store = ConversationStore(resolved_store)
+        self._data_dir = (
+            Path(data_dir) if data_dir is not None else resolved_store.parent / "agents"
+        )
+        self._runners = {k.lower(): v for k, v in (runners or {}).items()}
+        self._configured = {"PARTH": False, "NALA": False}
+
+    # -- availability --------------------------------------------------- #
+
+    def warm_up(self) -> None:
+        """Import both agents ahead of the first health probe.
+
+        ``create_server`` calls this for the bundled backend before the ready
+        line is printed so the supervisor's short health timeout never lands
+        on a cold Python import.  Import failures are recorded and reported
+        honestly by :meth:`agent_status` instead of raising.
+        """
+        self.agent_status()
+
+    def agent_status(self) -> dict[str, dict[str, Any]]:
+        status: dict[str, dict[str, Any]] = {}
+        for journal_agent in JOURNAL_AGENTS:
+            api_agent = journal_agent.lower()
+            if api_agent in self._runners:
+                status[journal_agent] = {
+                    "available": True,
+                    "reason": "ready",
+                    "model": os.environ.get(f"YUKTEVA_{journal_agent}_MODEL", "test-runner"),
+                }
+                continue
+            try:
+                if journal_agent == "PARTH":
+                    P = _load_parth()
+                    status[journal_agent] = {
+                        "available": True,
+                        "reason": "ready",
+                        "model": _parth_model(P),
+                    }
+                else:
+                    N = _load_nala()
+                    status[journal_agent] = {
+                        "available": True,
+                        "reason": "ready",
+                        "model": _nala_model(N),
+                    }
+            except BackendUnavailable as exc:
+                status[journal_agent] = {
+                    "available": False,
+                    "reason": exc.reason,
+                    "detail": _short(exc.message, 200),
+                }
+            except Exception as exc:  # pragma: no cover - defensive
+                status[journal_agent] = {
+                    "available": False,
+                    "reason": "import_failed",
+                    "detail": _short(f"{type(exc).__name__}: {exc}", 200),
+                }
+        return status
+
+    # -- conversations -------------------------------------------------- #
+
+    def list_conversations(self) -> list[dict[str, Any]]:
+        return self.store.list_conversations()
+
+    def get_conversation(self, conversation_id: str) -> Optional[dict[str, Any]]:
+        return self.store.get_conversation(conversation_id)
+
+    def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
+        return self.store.create_conversation(agent, title)
+
+    def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
+        return self.store.list_messages(conversation_id)
+
+    # -- history mirror (called by RuntimeService for service-owned ids) -- #
+
+    def observe_turn_event(
+        self,
+        conversation_id: str,
+        turn_id: Optional[str],
+        assistant_message_id: str,
+        event_type: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Mirror approval lifecycle events (whose ids the service owns)."""
+        if not isinstance(data, dict):
+            return
+        if event_type == "turn.confirm":
+            approval_id = str(data.get("id") or data.get("approval_id") or "")
+            if not approval_id:
+                return
+            self.store.record_approval_request(
+                conversation_id,
+                assistant_message_id,
+                approval_id,
+                call_id=data.get("call_id") if isinstance(data.get("call_id"), str) else None,
+                command=str(data.get("prompt") or data.get("command") or ""),
+                risk=str(data.get("risk") or "medium"),
+                expires_at=(
+                    str(data["expires_at"])
+                    if data.get("expires_at") is not None
+                    else None
+                ),
+            )
+        elif event_type == "approval.resolved":
+            approval_id = str(data.get("approval_id") or "")
+            if not approval_id:
+                return
+            self.store.record_approval_resolved(
+                conversation_id,
+                assistant_message_id,
+                approval_id,
+                str(data.get("decision") or "deny"),
+            )
+
+    # -- turns ---------------------------------------------------------- #
+
+    def start_turn(self, request: TurnRequest) -> TurnResult:
+        if request.agent not in JOURNAL_AGENTS:
+            raise BackendUnavailable(
+                f"Unsupported agent: {request.agent}", "unsupported_agent"
+            )
+        if request.agent not in self._runners:
+            if request.agent == "PARTH":
+                _load_parth()
+            else:
+                _load_nala()
+
+        history = self.store.agent_history(request.conversation_id)
+        self.store.append_user_message(
+            request.conversation_id, request.user_message_id, request.text
+        )
+        self.store.start_assistant_message(
+            request.conversation_id,
+            request.assistant_message_id,
+            request.turn_id,
+        )
+        request = _RecordingRequest(request, self.store)  # type: ignore[assignment]
+
+        with _AGENT_LOCK:
+            if request.is_cancelled():
+                self.store.finish_assistant_stopped(
+                    request.conversation_id, request.assistant_message_id
+                )
+                raise TurnCancelled()
+            try:
+                runner = self._runners.get(request.agent.lower())
+                if runner is not None:
+                    result = runner(request, history)
+                elif request.agent == "PARTH":
+                    result = self._run_parth(request, history)
+                else:
+                    result = self._run_nala(request, history)
+            except TurnCancelled:
+                self.store.finish_assistant_stopped(
+                    request.conversation_id, request.assistant_message_id
+                )
+                raise
+            except BackendUnavailable as exc:
+                self.store.finish_assistant_error(
+                    request.conversation_id,
+                    request.assistant_message_id,
+                    exc.message,
+                )
+                raise
+            except Exception as exc:
+                detail = str(exc).strip() or type(exc).__name__
+                self.store.finish_assistant_error(
+                    request.conversation_id,
+                    request.assistant_message_id,
+                    detail,
+                )
+                raise RuntimeError(detail) from exc
+            if not isinstance(result, TurnResult):
+                self.store.finish_assistant_error(
+                    request.conversation_id,
+                    request.assistant_message_id,
+                    "Agent returned an invalid turn result",
+                )
+                raise RuntimeError("Agent returned an invalid turn result")
+            if request.is_cancelled():
+                self.store.finish_assistant_stopped(
+                    request.conversation_id, request.assistant_message_id
+                )
+                raise TurnCancelled()
+            self.store.finish_assistant_done(
+                request.conversation_id, request.assistant_message_id, result.reply
+            )
+            return result
+
+    # -- PARTH ---------------------------------------------------------- #
+
+    def _run_parth(
+        self, request: TurnRequest, history: list[dict[str, str]]
+    ) -> TurnResult:
+        P = _load_parth()
+        with _SESSION_LOCK:
+            if not self._configured["PARTH"]:
+                _configure_parth_dirs(P, self._data_dir)
+                self._configured["PARTH"] = True
+            workspace = _workspace_root()
+            model = _parth_model(P)
+            tool_ctx: dict[str, Any] = {
+                "call_id": None,
+                "name": None,
+                "risk": "medium",
+                "decision": None,
+            }
+
+            def approve(prompt: str) -> bool:
+                if request.is_cancelled():
+                    return False
+                if tool_ctx["call_id"] is not None and tool_ctx["decision"] is not None:
+                    return bool(tool_ctx["decision"])
+                allow = request.request_approval(
+                    str(prompt or "Approve action?"),
+                    call_id=tool_ctx["call_id"],
+                    risk=str(tool_ctx["risk"] or "medium"),
+                )
+                if tool_ctx["call_id"] is not None:
+                    tool_ctx["decision"] = allow
+                return allow
+
+            with contextlib.redirect_stdout(_SinkWriter()):
+                try:
+                    with P.reliability.turn_scope(
+                        agent="parth", conversation_id=request.conversation_id
+                    ) as ctx:
+                        P.state["conversation_id"] = ctx.conversation_id
+                        P.state["turn_id"] = ctx.turn_id or request.turn_id
+                        P.state["cwd"] = workspace
+                        P.state["confirm"] = True
+                        P.state["confirm_ui"] = approve
+                        P.state["speak"] = False
+                        P.state["ui"] = False
+                        P.state["tools"] = True
+                        P.state["model"] = model
+                        P.state["think"] = bool(P.state.get("think", False))
+                        P.state["think_ok"] = bool(P.state.get("think_ok", True))
+                        P.state["tainted"] = False
+                        P.state["untrusted"] = []
+                        P.state["summary"] = ""
+                        P.state["_operations"] = {}
+                        for forget in (
+                            "forget_web_topic",
+                            "forget_file_topic",
+                            "forget_chat_topic",
+                        ):
+                            fn = getattr(P, forget, None)
+                            if callable(fn):
+                                try:
+                                    fn()
+                                except Exception:
+                                    pass
+                        orig_client = P.client
+                        P.client = _CancelAwareClient(orig_client, request.cancel_event)
+                        try:
+                            return self._parth_loop(P, request, history, tool_ctx)
+                        finally:
+                            P.client = orig_client
+                except TurnCancelled:
+                    raise
+                except BackendUnavailable:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(_friendly_agent_error(exc, model)) from exc
+
+    def _parth_loop(
+        self,
+        P: Any,
+        request: TurnRequest,
+        history: list[dict[str, str]],
+        tool_ctx: dict[str, Any],
+    ) -> TurnResult:
+        P.new_turn()
+        ledger = P.EvidenceLedger()
+        tools_on = True
+        msgs, summary = P.compact_with(list(history), "")
+        prior_answer = P.last_assistant_text(msgs)
+        msgs.append({"role": "user", "content": request.text})
+
+        def on_delta(chunk: str) -> None:
+            if chunk:
+                request.emit_delta(chunk)
+
+        def on_status(text: str) -> None:
+            if text:
+                request.emit_status(text)
+
+        def check_cancel() -> None:
+            if request.is_cancelled():
+                raise TurnCancelled()
+
+        def run_tool(name: str, args: Any) -> Any:
+            check_cancel()
+            call_id = f"call-{uuid.uuid4().hex[:16]}"
+            request.emit_tool_call(call_id, str(name), _safe_args(args))
+            tool_ctx.update(
+                call_id=call_id,
+                name=str(name),
+                risk=_risk_for(str(name)),
+                decision=None,
+            )
+            try:
+                result = P.call_tool(name, args)
+            except TurnCancelled:
+                raise
+            except Exception as exc:
+                tool_ctx.update(call_id=None, name=None, decision=None)
+                request.emit_tool_result(
+                    call_id, str(name), "error", _short(f"{type(exc).__name__}: {exc}", 240)
+                )
+                raise
+            finally:
+                tool_ctx.update(call_id=None, name=None, decision=None)
+            if request.is_cancelled():
+                request.emit_tool_result(
+                    call_id, str(name), "cancelled", "Stopped by user."
+                )
+                raise TurnCancelled()
+            status = "error" if _is_tool_error(result) else "done"
+            first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
+            request.emit_tool_result(call_id, str(name), status, _trace_line(first, 240))
+            return result
+
+        if P.state.get("tools", True) and P.AUTO_WEB and P.needs_web(request.text):
+            on_status("searching the web...")
+        web_ctx = P.auto_web_context(request.text) if tools_on else ""
+        check_cancel()
+        file_ctx = P.auto_file_context(request.text, on_status, ledger) if tools_on else ""
+        check_cancel()
+
+        trace: list[dict[str, Any]] = []
+        final_text, seen = "", {}
+        final_truncated = False
+        settled: list[str] = []
+        answered = False
+        turn_chars = 0
+        streamed = [False]
+        policy = P.TurnPolicy(
+            request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on, ledger=ledger
+        ).start()
+        nudges = policy.nudges
+
+        def push(chunk: str) -> None:
+            if chunk:
+                streamed[0] = True
+                on_delta(chunk)
+
+        def extend_answer(text: str, current_msgs: list[dict[str, Any]]) -> str:
+            nonlocal summary
+            for _ in range(2):
+                check_cancel()
+                cont = current_msgs + [
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous answer was cut off at the reply limit. Continue from "
+                            "exactly where it stopped. Do not repeat anything you already wrote, "
+                            "do not restart, and do not add a preamble."
+                        ),
+                    }
+                ]
+                sys_text = P.system_prompt()
+                ctx = P.context_message(cont, P.state.get("study"), summary, ledger)
+                call = P.fit_for_call(cont, sys_text, ctx["content"])
+                push("\n\n")
+                piece: list[str] = []
+                generated = 0
+                for chunk in P.chat_stream(
+                    think=False,
+                    model=P.state["model"],
+                    messages=[{"role": "system", "content": sys_text}] + call + [ctx],
+                    keep_alive=os.environ.get("PARTH_KEEP_ALIVE", "10m"),
+                    options={
+                        "num_ctx": P.state["ctx"],
+                        "temperature": P.TEMPERATURE,
+                        "num_predict": P.MAX_REPLY_TOKENS,
+                    },
+                ):
+                    check_cancel()
+                    if chunk.message.content:
+                        piece.append(chunk.message.content)
+                        push(chunk.message.content)
+                    if getattr(chunk, "eval_count", None):
+                        generated = chunk.eval_count
+                part = "".join(piece).strip()
+                if not part:
+                    break
+                text = text.rstrip() + "\n\n" + part
+                current_msgs[-1]["content"] = text
+                if generated < P.MAX_REPLY_TOKENS:
+                    break
+                on_status("reply was long - still writing...")
+            return text
+
+        for round_no in range(P.MAX_TOOL_ROUNDS):
+            check_cancel()
+            if round_no and streamed[0]:
+                on_delta("\n\n")
+            sys_text = P.system_prompt()
+            ctx = P.context_message(msgs, P.state.get("study"), summary, ledger)
+            if nudges:
+                ctx = {
+                    "role": "system",
+                    "content": ctx["content"] + "\n\n" + "\n".join(nudges),
+                }
+            call_source = P.without_last_assistant(msgs) if policy.drop_repeat else msgs
+            policy.drop_repeat = False
+            call_msgs = P.fit_for_call(call_source, sys_text, ctx["content"])
+            full_call = [{"role": "system", "content": sys_text}] + call_msgs + [ctx]
+            truncated = False
+            for attempt in range(2):
+                parts: list[str] = []
+                native: list[Any] = []
+                printer = P.LivePrinter(emit=push)
+                generated = 0
+                for chunk in P.chat_stream(
+                    think=False if attempt else None,
+                    model=P.state["model"],
+                    messages=full_call,
+                    tools=P.TOOLS if tools_on else None,
+                    keep_alive=os.environ.get("PARTH_KEEP_ALIVE", "10m"),
+                    options={
+                        "num_ctx": P.state["ctx"],
+                        "temperature": P.TEMPERATURE,
+                        "num_predict": P.MAX_REPLY_TOKENS,
+                    },
+                ):
+                    check_cancel()
+                    m = chunk.message
+                    if m.content:
+                        parts.append(m.content)
+                        printer.feed(m.content)
+                    native.extend(m.tool_calls or [])
+                    if getattr(chunk, "prompt_eval_count", None):
+                        P.state["prompt_tokens"] = chunk.prompt_eval_count
+                        P.state["usage_estimated"] = False
+                    if getattr(chunk, "eval_count", None):
+                        P.state["eval_tokens"] = chunk.eval_count
+                        generated = chunk.eval_count
+                printer.finish()
+                check_cancel()
+                truncated = generated >= P.MAX_REPLY_TOKENS
+                if "".join(parts).strip() or native or attempt:
+                    break
+                if not (P.state.get("think") and P.state.get("think_ok")):
+                    break
+                on_status("thinking filled the reply - answering directly...")
+            text = "".join(parts).strip()
+            text = re.sub(
+                r"<tool_response>.*?(?:</tool_response>|$)", "", text, flags=re.DOTALL
+            ).strip()
+            calls = [
+                (tc.function.name, P.norm_args(tc.function.arguments))
+                for tc in native
+            ]
+            if not calls:
+                calls, text = P.extract_tool_calls(text)
+            if not calls:
+                if policy.retry(text):
+                    continue
+                text, settled = policy.settle(text)
+                if "repeat_stop" in settled:
+                    on_status("stopped a repeated answer")
+                answered = True
+            entry: dict[str, Any] = {
+                "role": "assistant",
+                "content": "" if calls else text,
+            }
+            if calls:
+                entry["tool_calls"] = [
+                    {"function": {"name": n, "arguments": a}} for n, a in calls
+                ]
+            msgs.append(entry)
+            final_text, final_truncated = text, truncated
+            if not calls:
+                break
+            for name, args in calls:
+                check_cancel()
+                sig = (name, json.dumps(args, sort_keys=True, default=str))
+                seen[sig] = seen.get(sig, 0) + 1
+                if seen[sig] >= 2:
+                    result: Any = P.DUPLICATE_CALL
+                else:
+                    result = P.label_result(name, args, run_tool(name, args))
+                    result, turn_chars = P.trim_tool_output(result, turn_chars)
+                    P.note_tool_evidence(name, args, result, ledger)
+                    policy.tool_ran(name, args)
+                first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
+                trace.append({"tool": name, "result": _trace_line(first)})
+                msgs.append({"role": "tool", "tool_name": name, "content": str(result)})
+
+        check_cancel()
+        if not answered:
+            final_text, settled = policy.settle(final_text)
+            if settled and final_text:
+                msgs.append({"role": "assistant", "content": final_text})
+                if "repeat_stop" in settled:
+                    on_status("stopped a repeated answer")
+        if (
+            answered
+            and final_truncated
+            and final_text
+            and not settled
+            and _looks_cut_off(final_text)
+        ):
+            final_text = extend_answer(final_text, msgs)
+            check_cancel()
+            msgs[-1]["content"] = final_text
+        P.state["summary"] = summary
+        if final_text:
+            reply = final_text
+        elif trace:
+            reply = "(I hit my tool limit without a final answer.)"
+        else:
+            reply = "(The model returned no answer. Try again, or switch thinking off and resend.)"
+        return TurnResult(reply=reply, trace=trace)
+
+    # -- NALA ----------------------------------------------------------- #
+
+    def _run_nala(
+        self, request: TurnRequest, history: list[dict[str, str]]
+    ) -> TurnResult:
+        N = _load_nala()
+        with _SESSION_LOCK:
+            if not self._configured["NALA"]:
+                _configure_nala_dirs(N, self._data_dir)
+                self._configured["NALA"] = True
+            workspace = _workspace_root()
+            model = _nala_model(N)
+            N.state["root"] = workspace
+            N.state["confirm"] = True
+            N.state["headless"] = False
+            N.state["auto_approve"] = False
+            N.state["read_only"] = False
+            N.state["speak"] = False
+            N.state["model"] = model
+            N.state["last_error"] = None
+            N.state["tainted"] = False
+            N.state["untrusted"] = []
+            N.state["_operations"] = {}
+            N.state["best_of_n"] = 1
+
+            tool_ctx: dict[str, Any] = {
+                "call_id": None,
+                "name": None,
+                "risk": "medium",
+                "decision": None,
+            }
+
+            def approve(prompt: str) -> bool:
+                if request.is_cancelled():
+                    return False
+                if tool_ctx["call_id"] is not None and tool_ctx["decision"] is not None:
+                    return bool(tool_ctx["decision"])
+                allow = request.request_approval(
+                    str(prompt or "Approve action?"),
+                    call_id=tool_ctx["call_id"],
+                    risk=str(tool_ctx["risk"] or "medium"),
+                )
+                if tool_ctx["call_id"] is not None:
+                    tool_ctx["decision"] = allow
+                return allow
+
+            orig_live_printer = N.LivePrinter
+            orig_ask_ok = N.ask_ok
+            orig_call_tool = N.call_tool
+            orig_client = N.client
+            had_input = hasattr(N, "input")
+            orig_input = getattr(N, "input", None)
+
+            class RuntimeLivePrinter(orig_live_printer):  # type: ignore[misc, valid-type]
+                def feed(self, tok: str) -> None:
+                    if self.hidden:
+                        return
+                    self.pending += tok
+                    match = N._TOOL_START.search(self.pending)
+                    if match:
+                        piece = self.pending[: match.start()]
+                        if piece:
+                            request.emit_delta(piece)
+                        self.pending, self.hidden = "", True
+                        return
+                    cut = self._hold_from()
+                    piece = self.pending[:cut]
+                    if piece:
+                        request.emit_delta(piece)
+                    self.pending = self.pending[cut:]
+
+                def finish(self) -> None:
+                    if not self.hidden and self.pending:
+                        request.emit_delta(self.pending)
+                    self.pending = ""
+
+            def runtime_ask_ok(prompt: str, force: bool = False) -> bool:
+                if N.state.get("read_only"):
+                    return False
+                if N.state.get("headless"):
+                    return bool(N.state.get("auto_approve"))
+                if not (force or N.state.get("confirm")):
+                    return True
+                return approve(prompt)
+
+            def runtime_input(_prompt: str = "") -> str:
+                return "yes" if approve(_prompt) else "no"
+
+            def wrapped_call_tool(
+                name: str,
+                args: Any,
+                cancel_event: Any = None,
+                force_event: Any = None,
+            ) -> Any:
+                if request.is_cancelled():
+                    raise TurnCancelled()
+                call_id = f"call-{uuid.uuid4().hex[:16]}"
+                request.emit_tool_call(call_id, str(name), _safe_args(args))
+                tool_ctx.update(
+                    call_id=call_id,
+                    name=str(name),
+                    risk=_risk_for(str(name)),
+                    decision=None,
+                )
+                try:
+                    result = orig_call_tool(
+                        name,
+                        args,
+                        cancel_event=request.cancel_event,
+                        force_event=force_event,
+                    )
+                except TurnCancelled:
+                    raise
+                except Exception as exc:
+                    tool_ctx.update(call_id=None, name=None, decision=None)
+                    request.emit_tool_result(
+                        call_id,
+                        str(name),
+                        "error",
+                        _short(f"{type(exc).__name__}: {exc}", 240),
+                    )
+                    raise
+                finally:
+                    tool_ctx.update(call_id=None, name=None, decision=None)
+                if request.is_cancelled():
+                    request.emit_tool_result(
+                        call_id, str(name), "cancelled", "Stopped by user."
+                    )
+                    raise TurnCancelled()
+                status = "error" if getattr(N, "is_error")(result) else "done"
+                first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
+                request.emit_tool_result(
+                    call_id, str(name), status, _trace_line(first, 240)
+                )
+                return result
+
+            N.LivePrinter = RuntimeLivePrinter
+            N.ask_ok = runtime_ask_ok
+            N.input = runtime_input
+            N.call_tool = wrapped_call_tool
+            N.client = _CancelAwareClient(orig_client, request.cancel_event)
+            try:
+                with contextlib.redirect_stdout(_SinkWriter()):
+                    final_text = N.run_turn(
+                        request.text,
+                        [{"role": m["role"], "content": m["content"]} for m in history],
+                        conversation_id=request.conversation_id,
+                    )
+            except TurnCancelled:
+                raise
+            except BackendUnavailable:
+                raise
+            except Exception as exc:
+                raise RuntimeError(_friendly_agent_error(exc, model)) from exc
+            finally:
+                N.LivePrinter = orig_live_printer
+                N.ask_ok = orig_ask_ok
+                N.call_tool = orig_call_tool
+                N.client = orig_client
+                if had_input:
+                    N.input = orig_input
+                elif hasattr(N, "input"):
+                    try:
+                        delattr(N, "input")
+                    except AttributeError:
+                        pass
+
+            if request.is_cancelled():
+                raise TurnCancelled()
+            last_error = N.state.get("last_error")
+            if last_error:
+                raise RuntimeError(_friendly_agent_error(RuntimeError(str(last_error)), model))
+            reply = final_text if isinstance(final_text, str) else ""
+            if not reply.strip():
+                reply = "(The model returned no answer. Try again.)"
+            return TurnResult(reply=reply, trace=[])

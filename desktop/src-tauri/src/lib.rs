@@ -6,6 +6,7 @@ use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 #[cfg(not(target_os = "android"))]
 mod backend;
+mod runtime_bridge;
 mod runtime_process;
 
 #[tauri::command]
@@ -38,6 +39,16 @@ pub fn run() {
       backend::secrets_set,
       runtime_process::runtime_status,
       runtime_process::runtime_restart,
+      runtime_bridge::runtime_health,
+      runtime_bridge::runtime_conversations_list,
+      runtime_bridge::runtime_conversation_create,
+      runtime_bridge::runtime_conversation_get,
+      runtime_bridge::runtime_messages_list,
+      runtime_bridge::runtime_message_send,
+      runtime_bridge::runtime_approval_resolve,
+      runtime_bridge::runtime_turn_cancel,
+      runtime_bridge::runtime_stream_start,
+      runtime_bridge::runtime_stream_stop,
     ]);
 
   builder
@@ -57,6 +68,10 @@ pub fn run() {
         // the first paint has been presented.
         let runtime = Arc::new(runtime_process::RuntimeManager::new(app.handle().clone()));
         app.manage(runtime.clone());
+        app.manage(Arc::new(runtime_bridge::RuntimeBridge::new(
+          app.handle().clone(),
+          runtime.clone(),
+        )));
 
         let window = app
           .get_webview_window("main")

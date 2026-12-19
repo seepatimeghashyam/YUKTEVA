@@ -3,14 +3,15 @@ import { AGENT_ORDER, type AgentId } from './lib/agents';
 import {
   backend,
   makeId,
+  type ApprovalCard,
   type ConnectionStatus,
   type Conversation,
   type Message,
-  type StreamDelta,
-  type StreamDone,
+  type WireEvent,
 } from './lib/backend';
+import { applyWireEvent, wireEventSeconds } from './lib/chatEvents';
 import { deriveTitle, toErrorMessage } from './lib/format';
-import { useRuntimeStatus } from './lib/runtime';
+import { useRuntimeHealth, useRuntimeStatus } from './lib/runtime';
 import {
   readStoredTheme,
   syncNativeWindowTheme,
@@ -23,6 +24,71 @@ import { NavRail } from './components/NavRail';
 import { SettingsView } from './components/SettingsView';
 
 type Section = 'chat' | 'settings';
+
+interface PendingDelta {
+  conversationId: string;
+  messageId: string | null;
+  turnId: string | null;
+  text: string;
+  timestamp: string;
+}
+
+interface ActiveTurn {
+  conversationId: string;
+  messageId: string;
+  agent: AgentId;
+}
+
+const STREAM_FLUSH_MS = 40;
+
+function previewFromMessages(messages: Message[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const content = messages[index].content.replace(/\s+/g, ' ').trim();
+    if (content) return content.slice(0, 160);
+  }
+  return null;
+}
+
+function parseEventSeq(eventId: string | null): number {
+  if (!eventId) return 0;
+  const separator = eventId.lastIndexOf(':');
+  if (separator < 0) return 0;
+  const seq = Number.parseInt(eventId.slice(separator + 1), 10);
+  return Number.isFinite(seq) ? seq : 0;
+}
+
+function applyWireToConversations(
+  previous: Conversation[],
+  event: WireEvent,
+): Conversation[] {
+  let changed = false;
+  const now = wireEventSeconds(event);
+  const next = previous.map((conversation) => {
+    if (conversation.id !== event.conversation_id) return conversation;
+    const messages = applyWireEvent(conversation.messages, event);
+    if (messages === conversation.messages) return conversation;
+    changed = true;
+    const preview = previewFromMessages(messages);
+    return {
+      ...conversation,
+      messages,
+      message_count: messages.length,
+      ...(preview ? { preview } : {}),
+      updated_at: Math.max(conversation.updated_at, now),
+    };
+  });
+  return changed ? next : previous;
+}
+
+function findApproval(conversations: Conversation[], approvalId: string): ApprovalCard | null {
+  for (const conversation of conversations) {
+    for (const message of conversation.messages) {
+      const approval = message.approvals?.find((item) => item.approval_id === approvalId);
+      if (approval) return approval;
+    }
+  }
+  return null;
+}
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme());
@@ -37,11 +103,51 @@ export default function App() {
   const [status, setStatus] = useState<ConnectionStatus>('loading');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [hydratingIds, setHydratingIds] = useState<Set<string>>(new Set());
+  const [stoppingIds, setStoppingIds] = useState<Set<string>>(new Set());
+
   const runtime = useRuntimeStatus();
+  const runtimeHealth = useRuntimeHealth(runtime.status);
+  const runtimeReady = !runtime.supported || runtime.status?.status === 'ready';
 
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
+  const activeByAgentRef = useRef(activeByAgent);
+  activeByAgentRef.current = activeByAgent;
+  const activeConversationIdRef = useRef<string | null>(null);
+  const canStreamRef = useRef(false);
+  canStreamRef.current = runtimeReady && status === 'ready';
+
+  const hydratedRef = useRef<Set<string>>(new Set());
+  const hydrationPromisesRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const cursorsRef = useRef<Map<string, string | null>>(new Map());
+  const lastSeqRef = useRef<Map<string, number>>(new Map());
+  const reloadingRef = useRef<Set<string>>(new Set());
+  const activeStreamRef = useRef<string | null>(null);
+  const reconnectTimersRef = useRef<Map<string, number>>(new Map());
+  const reconnectAttemptsRef = useRef<Map<string, number>>(new Map());
+  const activeTurnsRef = useRef<Map<string, ActiveTurn>>(new Map());
+  const turnByConversationRef = useRef<Map<string, string>>(new Map());
+  const pendingCancelRef = useRef<Set<string>>(new Set());
   const draftsPendingRef = useRef<Set<AgentId>>(new Set());
+  const lastRuntimeKeyRef = useRef<string | null>(null);
+  const openStreamForRef = useRef<(conversationId: string) => Promise<void>>(async () => {});
+  const reloadHistoryRef = useRef<(conversationId: string) => Promise<void>>(async () => {});
+
+  const activeConversation = useMemo(() => {
+    const id = activeByAgent[activeAgent];
+    if (!id) return null;
+    return conversations.find((conversation) => conversation.id === id) ?? null;
+  }, [activeByAgent, activeAgent, conversations]);
+
+  const agentConversations = useMemo(
+    () =>
+      conversations
+        .filter((conversation) => conversation.agent === activeAgent)
+        .sort((a, b) => b.updated_at - a.updated_at),
+    [conversations, activeAgent],
+  );
 
   /* ----- Theme ---------------------------------------------------------- */
   useEffect(() => {
@@ -57,13 +163,71 @@ export default function App() {
     syncNativeWindowTheme(theme);
   }, [theme]);
 
-  /* ----- Load conversations --------------------------------------------- */
+  /* ----- Reconnect / stream helpers ------------------------------------- */
+  const cancelReconnect = useCallback((conversationId: string) => {
+    const timer = reconnectTimersRef.current.get(conversationId);
+    if (timer !== undefined) window.clearTimeout(timer);
+    reconnectTimersRef.current.delete(conversationId);
+    reconnectAttemptsRef.current.delete(conversationId);
+  }, []);
+
+  const cancelAllReconnects = useCallback(() => {
+    for (const timer of reconnectTimersRef.current.values()) window.clearTimeout(timer);
+    reconnectTimersRef.current.clear();
+    reconnectAttemptsRef.current.clear();
+  }, []);
+
+  const scheduleReconnect = useCallback((conversationId: string) => {
+    if (reconnectTimersRef.current.has(conversationId)) return;
+    const attempt = reconnectAttemptsRef.current.get(conversationId) ?? 0;
+    const delay = Math.min(400 * 2 ** attempt, 8000);
+    reconnectAttemptsRef.current.set(conversationId, attempt + 1);
+    const timer = window.setTimeout(() => {
+      reconnectTimersRef.current.delete(conversationId);
+      if (!canStreamRef.current || activeConversationIdRef.current !== conversationId) return;
+      void openStreamForRef.current(conversationId);
+    }, delay);
+    reconnectTimersRef.current.set(conversationId, timer);
+  }, []);
+
+  const openStreamFor = useCallback(
+    async (conversationId: string) => {
+      if (!canStreamRef.current || activeConversationIdRef.current !== conversationId) return;
+      cancelReconnect(conversationId);
+      activeStreamRef.current = conversationId;
+      try {
+        await backend.openStream(conversationId, cursorsRef.current.get(conversationId) ?? null);
+      } catch (error) {
+        if (activeStreamRef.current === conversationId) activeStreamRef.current = null;
+        if (canStreamRef.current && activeConversationIdRef.current === conversationId) {
+          setNotice(
+            `Couldn't open the live conversation stream: ${toErrorMessage(error)}. Reconnecting…`,
+          );
+          scheduleReconnect(conversationId);
+        }
+      }
+    },
+    [cancelReconnect, scheduleReconnect],
+  );
+  openStreamForRef.current = openStreamFor;
+
+  /* ----- Conversation loading / hydration ------------------------------- */
   const loadConversations = useCallback(async () => {
     setStatus('loading');
     setConnectionError(null);
     try {
       const list = await backend.listConversations();
-      setConversations(list);
+      setConversations((previous) => {
+        const existing = new Map(previous.map((conversation) => [conversation.id, conversation]));
+        return list.map((item) => {
+          const prior = existing.get(item.id);
+          if (!prior) return item;
+          return {
+            ...item,
+            messages: item.messages.length > 0 ? item.messages : prior.messages,
+          };
+        });
+      });
       setActiveByAgent((previous) => {
         const next: Record<AgentId, string | null> = {
           parth: previous.parth,
@@ -87,124 +251,421 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadConversations();
-  }, [loadConversations]);
+  const ensureHydrated = useCallback((conversationId: string): Promise<boolean> => {
+    if (hydratedRef.current.has(conversationId)) return Promise.resolve(true);
+    const inFlight = hydrationPromisesRef.current.get(conversationId);
+    if (inFlight) return inFlight;
 
-  /* ----- Streaming events ----------------------------------------------- */
-  useEffect(() => {
-    let disposed = false;
-    let offDelta: (() => void) | undefined;
-    let offDone: (() => void) | undefined;
+    const promise = (async () => {
+      setHydratingIds((previous) => {
+        const next = new Set(previous);
+        next.add(conversationId);
+        return next;
+      });
+      try {
+        const page = await backend.listMessages(conversationId);
+        setConversations((previous) =>
+          previous.map((conversation) => {
+            if (conversation.id !== conversationId) return conversation;
+            const preview = previewFromMessages(page.messages);
+            return {
+              ...conversation,
+              messages: page.messages,
+              message_count: page.messages.length,
+              ...(preview ? { preview } : {}),
+            };
+          }),
+        );
+        hydratedRef.current.add(conversationId);
+        cursorsRef.current.set(conversationId, page.last_event_id);
+        lastSeqRef.current.set(conversationId, parseEventSeq(page.last_event_id));
+        return true;
+      } catch (error) {
+        setNotice(`Couldn't load this conversation: ${toErrorMessage(error)}`);
+        return false;
+      } finally {
+        hydrationPromisesRef.current.delete(conversationId);
+        setHydratingIds((previous) => {
+          if (!previous.has(conversationId)) return previous;
+          const next = new Set(previous);
+          next.delete(conversationId);
+          return next;
+        });
+      }
+    })();
+    hydrationPromisesRef.current.set(conversationId, promise);
+    return promise;
+  }, []);
 
-    // Buffer incoming deltas and repaint the streaming message at ~25 Hz,
-    // aligned to animation frames. Text still types smoothly, while markdown
-    // and syntax highlighting are not re-parsed 60 times a second — that kept
-    // streaming CPU and allocation churn (and memory) far too high.
-    const STREAM_FLUSH_MS = 40;
-    const pending = new Map<string, string>();
-    let frame: number | null = null;
-    let lastFlush = 0;
+  const reloadHistory = useCallback(
+    async (conversationId: string) => {
+      if (reloadingRef.current.has(conversationId)) return;
+      reloadingRef.current.add(conversationId);
+      let page: Awaited<ReturnType<typeof backend.listMessages>> | null = null;
+      try {
+        cancelReconnect(conversationId);
+        if (activeStreamRef.current === conversationId) {
+          activeStreamRef.current = null;
+          await backend.closeStream(conversationId);
+        }
+        page = await backend.listMessages(conversationId);
+        const nextPage = page;
+        setConversations((previous) =>
+          previous.map((conversation) => {
+            if (conversation.id !== conversationId) return conversation;
+            const preview = previewFromMessages(nextPage.messages);
+            return {
+              ...conversation,
+              messages: nextPage.messages,
+              message_count: nextPage.messages.length,
+              ...(preview ? { preview } : {}),
+            };
+          }),
+        );
+        hydratedRef.current.add(conversationId);
+        cursorsRef.current.set(conversationId, nextPage.last_event_id);
+        lastSeqRef.current.set(conversationId, parseEventSeq(nextPage.last_event_id));
+        setNotice('Conversation history was refreshed from the local journal.');
+      } catch (error) {
+        setNotice(`Couldn't refresh this conversation: ${toErrorMessage(error)}`);
+      } finally {
+        reloadingRef.current.delete(conversationId);
+      }
+      if (
+        page &&
+        canStreamRef.current &&
+        activeConversationIdRef.current === conversationId
+      ) {
+        await openStreamForRef.current(conversationId);
+      }
+    },
+    [cancelReconnect],
+  );
+  reloadHistoryRef.current = reloadHistory;
 
-    const flush = () => {
-      if (pending.size === 0) return;
-      const batch = new Map(pending);
-      pending.clear();
+  const removeStopping = useCallback((messageId: string | null) => {
+    if (!messageId) return;
+    setStoppingIds((previous) => {
+      if (!previous.has(messageId)) return previous;
+      const next = new Set(previous);
+      next.delete(messageId);
+      return next;
+    });
+  }, []);
 
+  const setApprovalState = useCallback(
+    (approvalId: string, updater: (approval: ApprovalCard) => ApprovalCard) => {
       setConversations((previous) => {
         let changed = false;
         const next = previous.map((conversation) => {
-          const hasTarget = conversation.messages.some(
-            (message) => batch.has(message.id) && message.status === 'streaming',
-          );
-          if (!hasTarget) return conversation;
+          let conversationChanged = false;
+          const messages = conversation.messages.map((message) => {
+            if (!message.approvals?.some((approval) => approval.approval_id === approvalId)) {
+              return message;
+            }
+            conversationChanged = true;
+            return {
+              ...message,
+              approvals: message.approvals.map((approval) =>
+                approval.approval_id === approvalId ? updater(approval) : approval,
+              ),
+            };
+          });
+          if (!conversationChanged) return conversation;
           changed = true;
-          return {
-            ...conversation,
-            messages: conversation.messages.map((message) => {
-              if (message.status !== 'streaming') return message;
-              const delta = batch.get(message.id);
-              if (!delta) return message;
-              return { ...message, content: message.content + delta };
-            }),
-          };
+          return { ...conversation, messages };
         });
         return changed ? next : previous;
+      });
+    },
+    [],
+  );
+
+  /* ----- Runtime lifecycle ---------------------------------------------- */
+  useEffect(() => {
+    if (!runtime.supported) return;
+    if (!runtimeReady) {
+      cancelAllReconnects();
+      if (activeStreamRef.current) {
+        const current = activeStreamRef.current;
+        activeStreamRef.current = null;
+        void backend.closeStream(current);
+      }
+      const state = runtime.status?.status;
+      if (state === 'error' || state === 'stopped') {
+        setConnectionError(
+          runtime.status?.error ?? runtime.error ?? 'The local runtime is not running.',
+        );
+        setStatus('error');
+      } else {
+        setConnectionError(null);
+        setStatus('loading');
+      }
+      return;
+    }
+    const key = `${runtime.status?.endpoint ?? ''}:${runtime.status?.pid ?? ''}:${
+      runtime.status?.restartCount ?? 0
+    }`;
+    if (lastRuntimeKeyRef.current !== key) {
+      lastRuntimeKeyRef.current = key;
+      hydratedRef.current.clear();
+      hydrationPromisesRef.current.clear();
+      cursorsRef.current.clear();
+      lastSeqRef.current.clear();
+    }
+    void loadConversations();
+  }, [
+    runtime.supported,
+    runtimeReady,
+    runtime.status?.status,
+    runtime.status?.endpoint,
+    runtime.status?.pid,
+    runtime.status?.restartCount,
+    runtime.status?.error,
+    runtime.error,
+    loadConversations,
+    cancelAllReconnects,
+  ]);
+
+  useEffect(() => {
+    if (runtime.supported) return;
+    void loadConversations();
+  }, [runtime.supported, loadConversations]);
+
+  /* ----- Runtime event stream ------------------------------------------- */
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const pendingDeltas = new Map<string, PendingDelta>();
+    let frame: number | null = null;
+    let lastFlush = 0;
+
+    const flushDeltas = () => {
+      if (pendingDeltas.size === 0) return;
+      const batch = Array.from(pendingDeltas.values());
+      pendingDeltas.clear();
+      setConversations((previous) => {
+        let next = previous;
+        for (const item of batch) {
+          const synthetic: WireEvent = {
+            event_id: null,
+            seq: null,
+            conversation_id: item.conversationId,
+            turn_id: item.turnId,
+            type: 'message.delta',
+            timestamp: item.timestamp,
+            data: { message_id: item.messageId ?? '', text: item.text },
+          };
+          next = applyWireToConversations(next, synthetic);
+        }
+        return next;
       });
     };
 
     const pump = (now: number) => {
       frame = null;
-      if (pending.size === 0) return;
+      if (pendingDeltas.size === 0) return;
       if (now - lastFlush < STREAM_FLUSH_MS) {
         frame = window.requestAnimationFrame(pump);
         return;
       }
       lastFlush = now;
-      flush();
-      if (pending.size > 0) frame = window.requestAnimationFrame(pump);
+      flushDeltas();
+      if (pendingDeltas.size > 0) frame = window.requestAnimationFrame(pump);
     };
 
     const scheduleFlush = () => {
       if (frame === null) frame = window.requestAnimationFrame(pump);
     };
 
-    const handleDelta = (event: StreamDelta) => {
-      pending.set(event.messageId, (pending.get(event.messageId) ?? '') + event.text);
-      scheduleFlush();
+    const handleWireEvent = (event: WireEvent) => {
+      const conversationId = event.conversation_id;
+      if (reloadingRef.current.has(conversationId)) return;
+
+      if (event.seq !== null) {
+        const lastSeq = lastSeqRef.current.get(conversationId) ?? 0;
+        if (event.seq <= lastSeq) return;
+        lastSeqRef.current.set(conversationId, event.seq);
+      }
+      if (event.event_id) cursorsRef.current.set(conversationId, event.event_id);
+
+      if (event.type === 'session.info') {
+        const infoStatus = typeof event.data.status === 'string' ? event.data.status : '';
+        const message = typeof event.data.message === 'string' ? event.data.message : '';
+        if (infoStatus === 'history_expired') {
+          for (const [key, item] of pendingDeltas) {
+            if (item.conversationId === conversationId) pendingDeltas.delete(key);
+          }
+          setNotice('Conversation history changed; reloading from the local journal…');
+          void reloadHistoryRef.current(conversationId);
+        } else if (message) {
+          setNotice(message);
+        }
+        return;
+      }
+
+      if (event.type === 'message.delta') {
+        const messageId =
+          typeof event.data.message_id === 'string' ? event.data.message_id : null;
+        const text = typeof event.data.text === 'string' ? event.data.text : '';
+        if (!text) return;
+        const key = `${conversationId}:${event.turn_id ?? ''}:${messageId ?? ''}`;
+        const pending = pendingDeltas.get(key);
+        if (pending) {
+          pending.text += text;
+        } else {
+          pendingDeltas.set(key, {
+            conversationId,
+            messageId,
+            turnId: event.turn_id,
+            text,
+            timestamp: event.timestamp,
+          });
+        }
+        scheduleFlush();
+        return;
+      }
+
+      // Preserve event order: any buffered text belongs before tool/status or
+      // terminal events, which must also see the latest message content.
+      flushDeltas();
+      setConversations((previous) => applyWireToConversations(previous, event));
+
+      const messageId =
+        typeof event.data.message_id === 'string' ? event.data.message_id : null;
+      if (
+        event.type === 'message.done' ||
+        event.type === 'message.error' ||
+        event.type === 'turn.cancelled' ||
+        event.type === 'turn.uncertain'
+      ) {
+        if (event.turn_id) {
+          activeTurnsRef.current.delete(event.turn_id);
+          if (turnByConversationRef.current.get(conversationId) === event.turn_id) {
+            turnByConversationRef.current.delete(conversationId);
+          }
+        }
+        pendingCancelRef.current.delete(conversationId);
+        removeStopping(messageId);
+      }
     };
 
-    const handleDone = (event: StreamDone) => {
-      pending.delete(event.messageId);
-      const now = Math.floor(Date.now() / 1000);
-      setConversations((previous) =>
-        previous.map((conversation) =>
-          conversation.messages.some((message) => message.id === event.messageId)
-            ? {
-                ...conversation,
-                updated_at: now,
-                messages: conversation.messages.map((message) =>
-                  message.id === event.messageId
-                    ? { ...message, content: event.reply, status: 'done' as const }
-                    : message,
-                ),
-              }
-            : conversation,
-        ),
-      );
-    };
-
-    void backend.onDelta(handleDelta).then((unlisten) => {
-      if (disposed) unlisten();
-      else offDelta = unlisten;
-    });
-    void backend.onDone(handleDone).then((unlisten) => {
-      if (disposed) unlisten();
-      else offDone = unlisten;
-    });
+    void backend
+      .onEvent((adapterEvent) => {
+        if (disposed) return;
+        if (adapterEvent.type === 'stream') {
+          const { conversationId, state, error } = adapterEvent;
+          if (state === 'open') {
+            reconnectAttemptsRef.current.delete(conversationId);
+            setNotice((previous) =>
+              previous && /(?:live conversation stream|stream closed|stream error)/i.test(previous)
+                ? null
+                : previous,
+            );
+            return;
+          }
+          if (
+            activeConversationIdRef.current === conversationId &&
+            canStreamRef.current
+          ) {
+            if (activeStreamRef.current === conversationId) {
+              activeStreamRef.current = null;
+            }
+            if (state === 'error') {
+              setNotice(
+                error
+                  ? `Live conversation stream error: ${error}. Reconnecting…`
+                  : 'The live conversation stream was interrupted. Reconnecting…',
+              );
+            } else {
+              setNotice('The live conversation stream closed. Reconnecting…');
+            }
+            scheduleReconnect(conversationId);
+          }
+          return;
+        }
+        handleWireEvent(adapterEvent.event);
+      })
+      .then((unlistenFn) => {
+        if (disposed) unlistenFn();
+        else unlisten = unlistenFn;
+      })
+      .catch((error) => {
+        if (!disposed) {
+          setNotice(`Couldn't subscribe to runtime events: ${toErrorMessage(error)}`);
+        }
+      });
 
     return () => {
       disposed = true;
       if (frame !== null) window.cancelAnimationFrame(frame);
-      pending.clear();
-      offDelta?.();
-      offDone?.();
+      pendingDeltas.clear();
+      unlisten?.();
     };
-  }, []);
+  }, [scheduleReconnect, removeStopping]);
 
-  /* ----- Sending -------------------------------------------------------- */
+  /* ----- Active conversation stream ------------------------------------- */
+  useEffect(() => {
+    const id = activeConversation?.id ?? null;
+    const previous = activeConversationIdRef.current;
+    if (previous === id) return;
+    activeConversationIdRef.current = id;
+    if (previous) {
+      cancelReconnect(previous);
+      if (activeStreamRef.current === previous) {
+        activeStreamRef.current = null;
+        void backend.closeStream(previous);
+      }
+    }
+  }, [activeConversation?.id, cancelReconnect]);
+
+  useEffect(() => {
+    const id = activeConversation?.id ?? null;
+    if (!id || !runtimeReady || status !== 'ready') {
+      if (status !== 'ready' || !runtimeReady) {
+        cancelAllReconnects();
+        if (activeStreamRef.current) {
+          const current = activeStreamRef.current;
+          activeStreamRef.current = null;
+          void backend.closeStream(current);
+        }
+      }
+      return;
+    }
+    let cancelled = false;
+    const open = async () => {
+      const hydrated = await ensureHydrated(id);
+      if (!hydrated || cancelled || activeConversationIdRef.current !== id) return;
+      if (!canStreamRef.current) return;
+      await openStreamFor(id);
+    };
+    void open();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeConversation?.id,
+    status,
+    runtimeReady,
+    ensureHydrated,
+    openStreamFor,
+    cancelAllReconnects,
+  ]);
+
+  /* ----- Sending / stopping --------------------------------------------- */
   const handleSend = useCallback(
     async (raw: string) => {
       const text = raw.trim();
       if (!text) return;
 
       const agent = activeAgent;
+      const activeId = activeByAgentRef.current[agent];
       const live = conversationsRef.current;
-      const activeId = activeByAgent[agent];
       let conversation = activeId
         ? (live.find((item) => item.id === activeId) ?? null)
         : null;
 
+      if (conversation && hydratingIds.has(conversation.id)) return;
       // Never allow two replies to overlap in the same conversation.
       if (conversation?.messages.some((message) => message.status === 'streaming')) return;
 
@@ -215,9 +676,13 @@ export default function App() {
         draftsPendingRef.current.add(agent);
         try {
           const created = await backend.createConversation('New conversation', agent);
-          conversation = created;
-          setConversations((previous) => [created, ...previous]);
-          setActiveByAgent((previous) => ({ ...previous, [agent]: created.id }));
+          const fresh: Conversation = { ...created, messages: [] };
+          hydratedRef.current.add(fresh.id);
+          cursorsRef.current.set(fresh.id, null);
+          lastSeqRef.current.set(fresh.id, 0);
+          setConversations((previous) => [fresh, ...previous]);
+          setActiveByAgent((previous) => ({ ...previous, [agent]: fresh.id }));
+          conversation = fresh;
         } catch (error) {
           setSendError(toErrorMessage(error));
           return;
@@ -246,6 +711,9 @@ export default function App() {
         status: 'streaming',
         attachments: [],
         created_at: now + 1,
+        toolCalls: [],
+        approvals: [],
+        statusText: null,
       };
 
       setConversations((previous) =>
@@ -258,6 +726,8 @@ export default function App() {
                     ? deriveTitle(text)
                     : item.title,
                 updated_at: now,
+                preview: text.replace(/\s+/g, ' ').slice(0, 160),
+                message_count: item.messages.length + 2,
                 messages: [...item.messages, userMessage, assistantMessage],
               }
             : item,
@@ -265,14 +735,46 @@ export default function App() {
       );
 
       try {
-        await backend.sendMessage({
+        const accepted = await backend.sendMessage({
           conversationId,
           text,
           userMessageId,
           assistantMessageId,
         });
+        activeTurnsRef.current.set(accepted.turn_id, {
+          conversationId,
+          messageId: accepted.assistant_message_id,
+          agent,
+        });
+        turnByConversationRef.current.set(conversationId, accepted.turn_id);
+        setConversations((previous) =>
+          previous.map((item) =>
+            item.id === conversationId
+              ? {
+                  ...item,
+                  messages: item.messages.map((entry) =>
+                    entry.id === accepted.assistant_message_id
+                      ? { ...entry, turnId: accepted.turn_id }
+                      : entry,
+                  ),
+                }
+              : item,
+          ),
+        );
+
+        if (pendingCancelRef.current.has(conversationId)) {
+          pendingCancelRef.current.delete(conversationId);
+          try {
+            await backend.cancelTurn(accepted.turn_id);
+          } catch (error) {
+            removeStopping(accepted.assistant_message_id);
+            setSendError(`Couldn't stop this reply: ${toErrorMessage(error)}`);
+          }
+        }
       } catch (error) {
         const message = toErrorMessage(error);
+        pendingCancelRef.current.delete(conversationId);
+        removeStopping(assistantMessageId);
         setSendError(message);
         setConversations((previous) =>
           previous.map((item) =>
@@ -283,8 +785,9 @@ export default function App() {
                     entry.id === assistantMessageId
                       ? {
                           ...entry,
-                          content: `Couldn't send this message: ${message}`,
+                          error: `Couldn't send this message: ${message}`,
                           status: 'error' as const,
+                          statusText: null,
                         }
                       : entry,
                   ),
@@ -294,7 +797,63 @@ export default function App() {
         );
       }
     },
-    [activeAgent, activeByAgent],
+    [activeAgent, hydratingIds, removeStopping],
+  );
+
+  const handleStop = useCallback(async () => {
+    const conversationId = activeConversationIdRef.current;
+    if (!conversationId) return;
+    const conversation = conversationsRef.current.find((item) => item.id === conversationId);
+    const streaming = conversation?.messages.find(
+      (message) => message.role === 'assistant' && message.status === 'streaming',
+    );
+    const streamingId = streaming?.id ?? null;
+    if (streamingId) {
+      setStoppingIds((previous) => {
+        const next = new Set(previous);
+        next.add(streamingId);
+        return next;
+      });
+    }
+    const turnId = turnByConversationRef.current.get(conversationId);
+    if (!turnId) {
+      // The send request may still be in flight; cancel once it is accepted.
+      pendingCancelRef.current.add(conversationId);
+      return;
+    }
+    try {
+      await backend.cancelTurn(turnId);
+    } catch (error) {
+      pendingCancelRef.current.delete(conversationId);
+      if (streamingId) removeStopping(streamingId);
+      setSendError(`Couldn't stop this reply: ${toErrorMessage(error)}`);
+    }
+  }, [removeStopping]);
+
+  const handleResolveApproval = useCallback(
+    async (approvalId: string, decision: 'allow' | 'deny') => {
+      const existing = findApproval(conversationsRef.current, approvalId);
+      if (!existing || existing.submitting) return;
+      setApprovalState(approvalId, (approval) => {
+        const { error: _error, ...rest } = approval;
+        return { ...rest, submitting: true };
+      });
+      try {
+        await backend.resolveApproval(approvalId, decision);
+        setApprovalState(approvalId, (approval) =>
+          approval.status === 'pending' && approval.submitting
+            ? { ...approval, submitting: false }
+            : approval,
+        );
+      } catch (error) {
+        setApprovalState(approvalId, (approval) => ({
+          ...approval,
+          submitting: false,
+          error: toErrorMessage(error),
+        }));
+      }
+    },
+    [setApprovalState],
   );
 
   /* ----- Navigation ----------------------------------------------------- */
@@ -321,6 +880,14 @@ export default function App() {
   const toggleSettings = useCallback(() => {
     setSection((previous) => (previous === 'settings' ? 'chat' : 'settings'));
   }, []);
+
+  const handleRetryConnection = useCallback(() => {
+    if (runtime.supported && !runtimeReady) {
+      void runtime.restart();
+      return;
+    }
+    void loadConversations();
+  }, [loadConversations, runtime, runtimeReady]);
 
   /* ----- Keyboard shortcuts --------------------------------------------- */
   useEffect(() => {
@@ -352,19 +919,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleNewChat, handleSelectAgent, section, toggleSettings]);
 
-  /* ----- Derived -------------------------------------------------------- */
-  const activeConversation = useMemo(() => {
-    const id = activeByAgent[activeAgent];
-    if (!id) return null;
-    return conversations.find((conversation) => conversation.id === id) ?? null;
-  }, [activeByAgent, activeAgent, conversations]);
-
-  const agentConversations = useMemo(
-    () =>
-      conversations
-        .filter((conversation) => conversation.agent === activeAgent)
-        .sort((a, b) => b.updated_at - a.updated_at),
-    [conversations, activeAgent],
+  const isMock = backend.isMock;
+  const hydratingActive = Boolean(
+    activeConversation && hydratingIds.has(activeConversation.id),
   );
 
   return (
@@ -385,6 +942,8 @@ export default function App() {
             conversations={agentConversations}
             activeId={activeConversation?.id ?? null}
             status={status}
+            isMock={isMock}
+            health={runtimeHealth.health}
             onSelect={handleSelectConversation}
             onNew={handleNewChat}
             onOpenSettings={() => setSection('settings')}
@@ -395,9 +954,19 @@ export default function App() {
             status={status}
             connectionError={connectionError}
             sendError={sendError}
+            notice={notice}
+            hydrating={hydratingActive}
+            isMock={isMock}
+            health={runtimeHealth.health}
+            stoppingMessageIds={stoppingIds}
             onDismissSendError={() => setSendError(null)}
+            onDismissNotice={() => setNotice(null)}
             onSend={handleSend}
-            onRetryConnection={() => void loadConversations()}
+            onStop={() => void handleStop()}
+            onResolveApproval={(approvalId, decision) =>
+              void handleResolveApproval(approvalId, decision)
+            }
+            onRetryConnection={handleRetryConnection}
             onOpenSettings={() => setSection('settings')}
           />
         </>
@@ -409,9 +978,12 @@ export default function App() {
           onSelectAgent={setActiveAgent}
           connectionStatus={status}
           connectionError={connectionError}
-          onRetryConnection={() => void loadConversations()}
+          onRetryConnection={handleRetryConnection}
           onBack={() => setSection('chat')}
           transportLabel={backend.transportLabel}
+          isMock={isMock}
+          health={runtimeHealth.health}
+          healthError={runtimeHealth.error}
           runtime={runtime.status}
           runtimeError={runtime.error}
           runtimeRestarting={runtime.restarting}

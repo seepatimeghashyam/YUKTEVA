@@ -1,4 +1,4 @@
-"""Phase 2 tests for the YUKTEVA runtime sidecar transport."""
+"""Runtime sidecar transport tests (frozen v1 protocol, wired + unwired)."""
 
 from __future__ import annotations
 
@@ -22,13 +22,7 @@ from runtime import server as runtime_server  # noqa: E402
 TOKEN = "test-runtime-token"
 
 
-@pytest.fixture
-def runtime_server_instance(tmp_path):
-    srv = runtime_server.create_server(
-        token=TOKEN,
-        port=0,
-        journal_file=tmp_path / "turn_events.jsonl",
-    )
+def _serve(srv):
     thread = threading.Thread(
         target=srv.serve_forever,
         kwargs={"poll_interval": 0.01},
@@ -41,6 +35,30 @@ def runtime_server_instance(tmp_path):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2)
+
+
+@pytest.fixture
+def runtime_server_instance(tmp_path):
+    # Default production wiring: the real PARTH/NALA backend driver.
+    srv = runtime_server.create_server(
+        token=TOKEN,
+        port=0,
+        journal_file=tmp_path / "turn_events.jsonl",
+    )
+    yield from _serve(srv)
+
+
+@pytest.fixture
+def unwired_server_instance(tmp_path):
+    from runtime.backend import RuntimeBackend
+
+    srv = runtime_server.create_server(
+        token=TOKEN,
+        port=0,
+        backend=RuntimeBackend(),
+        journal_file=tmp_path / "turn_events.jsonl",
+    )
+    yield from _serve(srv)
 
 
 def _request(port: int, path: str, token: str | None = TOKEN) -> tuple[int, dict]:
@@ -80,15 +98,29 @@ def test_health_requires_token(runtime_server_instance):
         conn.close()
 
 
-def test_health_reports_honest_phase2_capabilities(runtime_server_instance):
+def test_health_reports_wired_phase4_capabilities(runtime_server_instance):
     port = runtime_server_instance.server_port
     status, payload = _request(port, "/health")
     assert status == 200
     assert payload["status"] == "ok"
     assert payload["service"] == "yukteva-runtime"
-    assert payload["version"] == runtime_server.RUNTIME_VERSION == "0.2.0"
+    assert payload["version"] == runtime_server.RUNTIME_VERSION == "0.4.0"
     assert payload["protocol_version"] == runtime_server.PROTOCOL_VERSION == 1
-    assert payload["phase"] == 2
+    assert payload["phase"] == 4
+    assert payload["mock"] is False
+    assert payload["turns_available"] is True
+    assert set(payload["agents"]) == {"parth", "nala"}
+    for api_agent, info in payload["agents"].items():
+        assert info["available"] is True, (api_agent, info)
+        assert info["reason"] == "ready"
+        assert isinstance(info.get("model"), str) and info["model"]
+
+
+def test_health_reports_unwired_backend_honestly(unwired_server_instance):
+    port = unwired_server_instance.server_port
+    status, payload = _request(port, "/health")
+    assert status == 200
+    assert payload["phase"] == 4
     assert payload["mock"] is False
     assert payload["turns_available"] is False
     assert set(payload["agents"]) == {"parth", "nala"}
@@ -128,8 +160,8 @@ def test_unknown_routes_and_method_mismatches(runtime_server_instance):
     info.value.close()
 
 
-def test_unwired_backend_is_honestly_503(runtime_server_instance):
-    port = runtime_server_instance.server_port
+def test_unwired_backend_is_honestly_503(unwired_server_instance):
+    port = unwired_server_instance.server_port
     status, payload = _request(port, "/v1/conversations")
     assert status == 503
     assert payload["error"]["code"] == "backend_unavailable"
@@ -193,7 +225,8 @@ def test_cli_ready_line_and_health_roundtrip(tmp_path):
         status, payload = _request(ready["port"], "/health")
         assert status == 200
         assert payload["status"] == "ok"
-        assert payload["phase"] == 2
+        assert payload["phase"] == 4
+        assert payload["version"] == "0.4.0"
 
         status, _ = _request(ready["port"], "/health", token=None)
         assert status == 401

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { backend, type RuntimeHealth } from './backend';
 import { toErrorMessage } from './format';
 
 export type RuntimeState = 'starting' | 'ready' | 'restarting' | 'error' | 'stopped';
@@ -137,6 +138,55 @@ export function useRuntimeStatus(): UseRuntimeStatusResult {
     supported: runtimeBridge.supported,
     restart,
   };
+}
+
+export interface UseRuntimeHealthResult {
+  health: RuntimeHealth | null;
+  error: string | null;
+  refresh: () => Promise<void>;
+}
+
+/**
+ * Reads `/health` through the active backend adapter. In the desktop app it
+ * waits until the supervised sidecar is ready and refreshes whenever the
+ * supervisor reports a new runtime instance; in the browser preview it reads
+ * the mock health report so the UI stays honestly labeled.
+ */
+export function useRuntimeHealth(runtimeStatus: RuntimeStatus | null): UseRuntimeHealthResult {
+  const [health, setHealth] = useState<RuntimeHealth | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
+
+  const enabled = !runtimeBridge.supported || runtimeStatus?.status === 'ready';
+  const readyKey =
+    runtimeBridge.supported && runtimeStatus?.status === 'ready'
+      ? `${runtimeStatus.endpoint ?? ''}:${runtimeStatus.pid ?? ''}:${runtimeStatus.restartCount}`
+      : null;
+
+  const refresh = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    try {
+      const next = await backend.health();
+      if (requestIdRef.current !== requestId) return;
+      setHealth(next);
+      setError(null);
+    } catch (cause) {
+      if (requestIdRef.current !== requestId) return;
+      setError(toErrorMessage(cause));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      requestIdRef.current += 1;
+      setHealth(null);
+      setError(null);
+      return;
+    }
+    void refresh();
+  }, [enabled, readyKey, refresh]);
+
+  return { health, error, refresh };
 }
 
 export const RUNTIME_STATE_LABELS: Record<RuntimeState, string> = {

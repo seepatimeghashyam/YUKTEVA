@@ -25,10 +25,11 @@ const SUGGESTION_ICONS: Record<SuggestionIcon, LucideIcon> = {
 
 interface EmptyStateProps {
   agent: AgentId;
+  isMock?: boolean;
   onSuggestion: (prompt: string) => void;
 }
 
-export function EmptyState({ agent, onSuggestion }: EmptyStateProps) {
+export function EmptyState({ agent, isMock = true, onSuggestion }: EmptyStateProps) {
   const meta = AGENTS[agent];
   const isParth = agent === 'parth';
 
@@ -108,7 +109,9 @@ export function EmptyState({ agent, onSuggestion }: EmptyStateProps) {
       </div>
 
       <p className="empty-note mt-4 text-[10.5px] text-ink-3">
-        Development mock runtime · replies are simulated until the {meta.name} backend is connected
+        {isMock
+          ? `Browser preview mock · replies are simulated until the desktop app is connected to ${meta.name}`
+          : `Local runtime · messages stream from ${meta.name} on this device`}
       </p>
     </div>
   );

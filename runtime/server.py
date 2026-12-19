@@ -1,4 +1,4 @@
-"""YUKTEVA local runtime service (Phase 2 protocol).
+"""YUKTEVA local runtime service (Phase 4: wired PARTH/NALA backend).
 
 A loopback-only HTTP/SSE service that the Tauri desktop shell launches as a
 sidecar:
@@ -437,8 +437,9 @@ def create_server(
     """Create (but do not start) a runtime server bound to a loopback host.
 
     ``port=0`` asks the OS for a free port; read it from ``server.server_port``.
-    Tests inject a fake backend/journal; production uses the default unwired
-    backend until Phase 4 wires PARTH/NALA.
+    Tests inject a fake backend/service/journal. Production (``backend is
+    None``) uses the real PARTH/NALA backend; pass ``backend=RuntimeBackend()``
+    explicitly for the honest unwired backend.
     """
     if host not in _LOOPBACK_HOSTS:
         raise ValueError(f"runtime must bind to a loopback host, got {host!r}")
@@ -448,6 +449,13 @@ def create_server(
     if not (0 <= int(port) <= 65535):
         raise ValueError(f"port out of range: {port}")
     if service is None:
+        if backend is None:
+            from .agents_backend import AgentsBackend
+
+            backend = AgentsBackend(journal_file=journal_file)
+            # Warm the lazy agent imports before the ready line so the
+            # supervisor's health probe never waits on a cold import.
+            backend.warm_up()
         service = RuntimeService(
             backend=backend,
             journal_file=journal_file,

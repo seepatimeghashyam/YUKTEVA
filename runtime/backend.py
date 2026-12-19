@@ -63,6 +63,11 @@ class TurnRequest:
     def cancelled(self) -> bool:
         return self._cancel_event.is_set()
 
+    @property
+    def cancel_event(self) -> Any:
+        """Cooperative cancellation signal (a ``threading.Event``)."""
+        return self._cancel_event
+
     def is_cancelled(self) -> bool:
         return self._cancel_event.is_set()
 

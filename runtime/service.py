@@ -52,6 +52,7 @@ from .protocol import (
     MAX_APPROVAL_COMMAND_CHARS,
     PROTOCOL_VERSION,
     RISK_LEVELS,
+    RUNTIME_PHASE,
     RUNTIME_VERSION,
     ProtocolError,
     sse_comment,
@@ -202,7 +203,7 @@ class RuntimeService:
             "service": "yukteva-runtime",
             "version": RUNTIME_VERSION,
             "protocol_version": PROTOCOL_VERSION,
-            "phase": 2,
+            "phase": RUNTIME_PHASE,
             "mock": False,
             "turns_available": turns_available,
             "agents": agents,
@@ -494,6 +495,25 @@ class RuntimeService:
         if active.persistence_error is not None:
             raise active.persistence_error
 
+    def _observe_turn_event(
+        self, active: _ActiveTurn, event_type: str, data: dict[str, Any]
+    ) -> None:
+        """Notify the backend's display-history mirror (best effort)."""
+        hook = getattr(self.backend, "observe_turn_event", None)
+        if not callable(hook):
+            return
+        try:
+            hook(
+                active.conversation_id,
+                active.turn_id,
+                active.assistant_message_id,
+                event_type,
+                data,
+            )
+        except Exception:
+            # Display-history mirroring must never break journaled turn events.
+            pass
+
     def _flush_delta_locked(self, active: _ActiveTurn) -> None:
         if not active.delta_buffer:
             return
@@ -657,6 +677,17 @@ class RuntimeService:
             active.approvals[approval_id] = approval
             self._approvals[approval_id] = approval
             self._broadcast_locked(active.conversation_id)
+            self._observe_turn_event(
+                active,
+                "turn.confirm",
+                {
+                    "id": approval_id,
+                    "prompt": description,
+                    "call_id": call_id,
+                    "risk": risk,
+                    "expires_at": expires_at,
+                },
+            )
 
             while approval.status == "pending" and not active.cancel_event.is_set():
                 remaining = approval.deadline - time.monotonic()
@@ -703,6 +734,15 @@ class RuntimeService:
         approval.decision = decision
         self._approvals.pop(approval.approval_id, None)
         self._broadcast_locked(active.conversation_id)
+        self._observe_turn_event(
+            active,
+            "approval.resolved",
+            {
+                "approval_id": approval.approval_id,
+                "decision": decision,
+                "reason": reason,
+            },
+        )
 
     def resolve_approval(self, approval_id: str, decision: str) -> dict[str, Any]:
         with self._cond:
@@ -735,6 +775,11 @@ class RuntimeService:
             approval.status = "resolved"
             approval.decision = decision
             self._broadcast_locked(active.conversation_id)
+            self._observe_turn_event(
+                active,
+                "approval.resolved",
+                {"approval_id": approval_id, "decision": decision},
+            )
             self._cond.notify_all()
         return {"approval_id": approval_id, "decision": decision}
 

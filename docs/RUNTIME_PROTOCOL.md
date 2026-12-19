@@ -1,15 +1,17 @@
 # YUKTEVA Runtime Protocol (v1)
 
-**Status:** Frozen for Phases 3–4 (implemented in `runtime/protocol.py`,
-`runtime/service.py`, `runtime/server.py`).
-**Protocol version:** `1` (`protocol_version`; runtime version `0.2.0`)
+**Status:** Frozen v1 contract; Phase 4 wires the real PARTH/NALA backend
+(implemented in `runtime/protocol.py`, `runtime/service.py`,
+`runtime/server.py`, `runtime/agents_backend.py`).
+**Protocol version:** `1` (`protocol_version`; runtime version `0.4.0`)
 
 The desktop shell talks only to this loopback HTTP/SSE runtime. The runtime
-owns transport, durable turn events, approvals, cancellation and replay; a
-backend driver (`runtime/backend.py`) owns conversations, messages and agent
-turn loops. In Phase 2 the bundled backend is still unwired and reports that
-honestly (HTTP 503 / `available: false`); Phase 4 plugs PARTH and NALA into the
-`TurnRequest` boundary without changing this contract.
+owns transport, durable turn events, approvals, cancellation and replay; the
+backend driver (`runtime/agents_backend.py`) owns conversations, messages and
+the real PARTH/NALA turn loops. Phase 4 plugs both agents into the
+`TurnRequest` boundary without changing this contract. An explicitly injected
+unwired `RuntimeBackend` still reports `available: false` / HTTP 503 honestly;
+nothing is faked in either mode.
 
 ---
 
@@ -22,7 +24,7 @@ honestly (HTTP 503 / `available: false`); Phase 4 plugs PARTH and NALA into the
 - Parent handshake: the runtime prints one line on stdout when listening:
 
   ```
-  YUKTEVA_RUNTIME_READY {"event":"ready","host":"127.0.0.1","port":51234,"pid":1234,"service":"yukteva-runtime","version":"0.2.0","protocol_version":1}
+  YUKTEVA_RUNTIME_READY {"event":"ready","host":"127.0.0.1","port":51234,"pid":1234,"service":"yukteva-runtime","version":"0.4.0","protocol_version":1}
   ```
 
   A parent-supplied token (`--token` or `YUKTEVA_RUNTIME_TOKEN`) is never
@@ -71,27 +73,33 @@ local service probes). All routes require auth unless noted.
 {
   "status": "ok",
   "service": "yukteva-runtime",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "protocol_version": 1,
-  "phase": 2,
+  "phase": 4,
   "mock": false,
-  "turns_available": false,
+  "turns_available": true,
   "agents": {
-    "parth": {"available": false, "reason": "not_wired"},
-    "nala": {"available": false, "reason": "not_wired"}
+    "parth": {"available": true, "reason": "ready", "model": "qwen3.5-9b-text"},
+    "nala": {"available": true, "reason": "ready", "model": "ornith-1.5-9b-text"}
   }
 }
 ```
 
-Agent keys are lowercase (`parth`, `nala`), matching the desktop UI. With the
-default unwired backend both agents are unavailable and `turns_available` is
-`false`; nothing is faked. The desktop settings/connection indicator should
-treat `turns_available: false` as "runtime reachable, agents not wired yet".
+Agent keys are lowercase (`parth`, `nala`), matching the desktop UI. The
+production server uses the real agents backend; an agent that fails to import
+reports `{"available": false, "reason": "import_failed", "detail": "..."}` and
+`turns_available` becomes `false` only when both are unavailable. A turn with
+Ollama stopped still starts and fails honestly with `message.error` instead of
+pretending to answer. The desktop settings/connection indicator must treat
+`turns_available: false` as "runtime reachable, agents unavailable" and show
+the reason rather than a mock reply.
 
 ### `GET /v1/conversations`
 
-`200 {"conversations": [Conversation, ...]}` — metadata list, newest first is
-backend-defined. Unwired backend → `503 backend_unavailable`.
+`200 {"conversations": [Conversation, ...]}` — newest first. The real backend
+stores conversations and display messages atomically in
+`<journal dir>/conversations.json` (beside, never inside, the turn journal).
+An explicitly injected unwired backend → `503 backend_unavailable`.
 
 `Conversation`:
 
@@ -129,7 +137,12 @@ Response `201 Conversation`.
 ```
 
 `Message` matches the desktop `Message` shape (`role` in `user|assistant|system`,
-`status` in `done|streaming|error`). `last_event_id` is the latest persisted
+`status` in `done|streaming|stopped|error`). Assistant messages additionally
+persist optional `turn_id`, `tool_calls` (`[{call_id, name, args, status,
+summary}]`), `approvals` (`[{approval_id, call_id, command, risk, expires_at,
+status}]`), `status_text`, and `error`. On failure or cancellation the partial
+reply streamed so far stays in `content`; `error` carries the failure detail and
+`status_text` carries the stop reason. `last_event_id` is the latest persisted
 turn-journal event for the conversation (or `null`), so a client can subscribe
 to `/events` with `Last-Event-ID` and miss nothing.
 
@@ -169,7 +182,15 @@ delivered on the conversation's SSE stream:
 
 A second message while a turn is active in the same conversation returns
 `409 turn_in_progress`. The turn journal persists `turn.start` before `202` is
-returned. Unwired backend → `503 backend_unavailable`.
+returned. The user message and a streaming assistant placeholder
+(`status: "streaming"`) are persisted to the conversation store immediately;
+the assistant message is mirrored from turn activity (`content`, `status_text`,
+`tool_calls`, `approvals`) and finalized on success (`status: "done"`),
+cancel (`status: "stopped"`, stop reason in `status_text`) or failure
+(`status: "error"`, detail in `error`). Partial reply text is preserved in all
+terminal states so reloads match what was on screen. Agent turns are serialized
+because both agents keep module-global state. An explicitly injected unwired
+backend → `503 backend_unavailable`.
 
 ### `GET /v1/conversations/{conversation_id}/events` (SSE)
 
@@ -253,14 +274,23 @@ Persisted events always have `id:` and a non-null `event_id`; ephemeral
 
 ### Mapping to the desktop `BackendAdapter`
 
-`desktop/src/lib/backend.ts` already defines the presentation boundary:
-`onDelta({messageId, text})` ← `message.delta` (`messageId = data.message_id`);
-`onDone({messageId, reply})` ← `message.done`. `turn.start` / `message.status`
-map to connection/status indicators; `tool.call` / `tool.result` to tool
-activity cards; `approval.request` / `approval.resolved` to approval cards;
-`message.error` / `turn.cancelled` to terminal error/cancelled states. The
-desktop never writes a second journal: history comes from
-`GET .../messages`, live/replay events come from the runtime journal.
+`desktop/src/lib/backend.ts` defines the presentation boundary. The adapter
+exposes `onEvent(handler)` (plus `listConversations`, lazy `listMessages`,
+`sendMessage`, `cancelTurn`, `resolveApproval`) and delivers decoded
+`WireEvent` frames; `desktop/src/lib/chatEvents.ts` reduces them into message
+state (coalescing `message.delta` text on animation frames, handling
+`message.done` as authoritative, preserving partial text on
+`message.error`/`turn.cancelled`/`turn.uncertain`, and mapping `tool.call` /
+`tool.result` and `approval.request` / `approval.resolved` to activity and
+approval cards). `message.status` updates the progress label and
+`session.info` updates connection notices (including ephemeral
+`history_expired`, which triggers a `GET .../messages` reload and cursor
+reset). The desktop never writes a second journal: history comes from
+`GET .../messages` (including partial reply, `tool_calls`, `approvals`,
+`status_text` and `error` on reload), and live/replay events come from the
+runtime journal. The Rust bridge (`runtime_bridge.rs`) keeps the bearer token
+inside the shell and forwards decoded SSE events to the WebView; the token is
+never exposed to the frontend, logged, or written to disk.
 
 ---
 
@@ -300,25 +330,39 @@ due.
 
 ---
 
-## 6. Backend driver boundary (Phase 4 hook)
+## 6. Backend driver boundary (Phase 4 wiring)
 
-Implement `RuntimeBackend` (`runtime/backend.py`):
+`RuntimeBackend` (`runtime/backend.py`) is the only boundary between transport
+and agents:
 
 - `agent_status()`, `list_conversations()`, `get_conversation(id)`,
   `create_conversation(agent, title)`, `list_messages(id)`,
   `start_turn(request: TurnRequest) -> TurnResult`.
-- Inside `start_turn`, the driver may call `request.emit_delta(text)`,
+- Inside `start_turn`, the driver calls `request.emit_delta(text)`,
   `request.emit_status(text)`, `request.emit_tool_call(...)`,
   `request.emit_tool_result(...)`, `request.request_approval(command,
-  call_id=..., risk=..., timeout=...) -> bool`, and must poll
+  call_id=..., risk=..., timeout=...) -> bool`, and polls
   `request.is_cancelled()` (raising `TurnCancelled` is clean) so Stop is
   honored. Raising `BackendUnavailable` maps to an honest
   `backend_unavailable` error; any other exception is persisted as
   `turn.error` with `code: "runtime_error"`.
-- Phase 4 will wrap PARTH's `run_turn(..., on_delta, on_status, image,
-  image_label, is_cancelled)` and NALA's turn loop behind this interface and
-  route `ask_ok`/`run_command` confirmation prompts through
-  `request.request_approval`. Real agent imports stay lazy until then.
+- `runtime/agents_backend.py::AgentsBackend` implements it for real:
+  - PARTH runs inside `PARTH.reliability.turn_scope` using PARTH's own
+    `chat_stream`, prompt/compaction, tool policy and evidence ledger. Its
+    `confirm_ui` hook routes dangerous-tool prompts to
+    `request.request_approval`; `run_command`/`write_file` confirmations are
+    deduplicated to one explicit decision per tool call.
+  - NALA runs inside `NALA.run_turn` with runtime hooks for streamed deltas,
+    tool events, approvals (`ask_ok` + verification prompt), cooperative
+    cancellation (`cancel_event` reaches `run_command`) and error
+    propagation. NALA's stdout is discarded during a turn so the sidecar
+    ready-line/pipe protocol stays clean.
+  - Imports stay lazy until `/health` or the first turn. Writable agent data
+    (memory, logs, backups, chats) is redirected under the runtime data
+    directory; bundled persona/config files stay read-only resources.
+  - A cancel during an outstanding approval resolves it as `cancelled`; a
+    cancel during streaming stops the Ollama stream and rolls back NALA's
+    in-memory turn. Partial deltas already persisted remain valid and honest.
 
 ---
 
@@ -358,8 +402,14 @@ Implement `RuntimeBackend` (`runtime/backend.py`):
   turnsAvailable, restartCount, error}`; states
   `starting | ready | restarting | error | stopped`; Tauri commands
   `runtime_status`, `runtime_restart`; event `runtime-status`. The Settings →
-  Runtime sidecar card renders this snapshot. Turns stay unwired until
-  Phase 4 (`turnsAvailable: false`; chat still uses the development mock).
+  Runtime sidecar card renders this snapshot. Phase 4 adds token-safe bridge
+  commands (`runtime_conversations_list`, `runtime_conversation_create`,
+  `runtime_messages_list`, `runtime_message_send`,
+  `runtime_approval_resolve`, `runtime_turn_cancel`, `runtime_stream_start`,
+  `runtime_stream_stop`) and a `runtime-event` event carrying decoded SSE
+  frames. The chat view uses these commands, so the Tauri app talks to the
+  real agents. The browser preview adapter remains an explicitly labeled
+  development mock; it is never presented as the real runtime.
 - **Shutdown:** the sidecar is assigned to a Windows Job Object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (fallback `taskkill /T /F`), and the
   manager closes it on `RunEvent::Exit` and `Drop`. Closing the window — or

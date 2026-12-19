@@ -31,6 +31,14 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     assert "runtime_entry.py" in spec
     assert 'collect_submodules("runtime")' in spec
     assert "shared.turn_journal" in spec
+    assert 'collect_submodules("shared")' in spec
+    # Phase 4: real agents and their import-time modules are bundled.
+    for marker in ('"PARTH"', '"NALA"', '"docs"', '"process_runner"', '"reliability"', '"guard"'):
+        assert marker in spec, f"spec must bundle {marker}"
+    # Read-only agent resources must be packaged where frozen __file__ paths
+    # expect them (PARTH loads reliability.py via importlib from its own dir).
+    for resource in ("persona.md", "memory.md", "reliability.py", "config.json"):
+        assert resource in spec, f"spec must stage {resource}"
     assert "exclude_binaries=True" in spec
     assert "COLLECT(" in spec
     assert 'name="yukteva-runtime"' in spec

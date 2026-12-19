@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  Info,
   Loader2,
   RotateCw,
   WifiOff,
   X,
 } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
-import type { ConnectionStatus, Conversation } from '../lib/backend';
+import type {
+  ConnectionStatus,
+  Conversation,
+  RuntimeHealth,
+} from '../lib/backend';
 import { Composer } from './Composer';
 import { EmptyState } from './EmptyState';
 import { MessageItem } from './MessageItem';
@@ -19,8 +24,16 @@ interface ChatViewProps {
   status: ConnectionStatus;
   connectionError: string | null;
   sendError: string | null;
+  notice: string | null;
+  hydrating: boolean;
+  isMock: boolean;
+  health: RuntimeHealth | null;
+  stoppingMessageIds: Set<string>;
   onDismissSendError: () => void;
+  onDismissNotice: () => void;
   onSend: (text: string) => Promise<void>;
+  onStop: () => void;
+  onResolveApproval: (approvalId: string, decision: 'allow' | 'deny') => void;
   onRetryConnection: () => void;
   onOpenSettings: () => void;
 }
@@ -31,8 +44,16 @@ export function ChatView({
   status,
   connectionError,
   sendError,
+  notice,
+  hydrating,
+  isMock,
+  health,
+  stoppingMessageIds,
   onDismissSendError,
+  onDismissNotice,
   onSend,
+  onStop,
+  onResolveApproval,
   onRetryConnection,
   onOpenSettings,
 }: ChatViewProps) {
@@ -40,6 +61,9 @@ export function ChatView({
   const isParth = agent === 'parth';
   const messages = conversation?.messages ?? [];
   const isStreaming = messages.some((message) => message.status === 'streaming');
+  const isStopping = messages.some(
+    (message) => message.status === 'streaming' && stoppingMessageIds.has(message.id),
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -80,6 +104,26 @@ export function ChatView({
     : 'border-teal/25 bg-teal/10 text-teal';
   const agentDot = isParth ? 'bg-gold' : 'bg-teal';
 
+  const connectionChip = (() => {
+    if (status === 'error') return { dot: 'bg-danger', label: 'Runtime offline' };
+    if (status === 'loading') return { dot: 'bg-ink-3', label: 'Connecting…' };
+    if (isMock) return { dot: 'bg-gold', label: 'Preview mock' };
+    if (health && !health.turns_available) return { dot: 'bg-danger', label: 'Agents unavailable' };
+    return { dot: 'bg-ok', label: 'Local runtime' };
+  })();
+
+  const composer = (streaming: boolean, stopping: boolean) => (
+    <Composer
+      key={`${agent}:${conversation?.id ?? 'new'}`}
+      agent={agent}
+      isStreaming={streaming}
+      isStopping={stopping}
+      onSend={onSend}
+      onStop={onStop}
+      isMock={isMock}
+    />
+  );
+
   return (
     <main
       className={`flex h-full min-w-0 flex-1 flex-col ${
@@ -106,8 +150,8 @@ export function ChatView({
           title="Open runtime settings"
           className="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface-2/70 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors duration-200 hover:border-line-strong hover:text-ink"
         >
-          <span className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-danger' : 'bg-gold'}`} />
-          {status === 'error' ? 'Runtime offline' : status === 'loading' ? 'Connecting…' : 'Development mock'}
+          <span className={`h-1.5 w-1.5 rounded-full ${connectionChip.dot}`} />
+          {connectionChip.label}
         </button>
       </header>
 
@@ -116,13 +160,32 @@ export function ChatView({
           <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-danger">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate" title={sendError}>
-              Couldn&apos;t send message: {sendError}
+              {sendError}
             </span>
             <button
               type="button"
               onClick={onDismissSendError}
               aria-label="Dismiss error"
               className="rounded-md p-1 transition-colors hover:bg-danger/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <div className="shrink-0 border-b border-gold/20 bg-gold/[0.08] px-6 py-2.5">
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-ink-2">
+            <Info className="h-3.5 w-3.5 shrink-0 text-gold" />
+            <span className="min-w-0 flex-1 truncate" title={notice}>
+              {notice}
+            </span>
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              aria-label="Dismiss notice"
+              className="rounded-md p-1 transition-colors hover:bg-gold/10"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -137,7 +200,9 @@ export function ChatView({
             <div>
               <p className="text-[13px] font-medium text-ink">Starting YUKTEVA</p>
               <p className="mt-1 text-[11.5px] text-ink-3">
-                Connecting to the development runtime…
+                {isMock
+                  ? 'Loading the browser preview adapter…'
+                  : 'Connecting to the local runtime…'}
               </p>
             </div>
           </div>
@@ -152,8 +217,9 @@ export function ChatView({
               Couldn&apos;t reach the local runtime
             </h2>
             <p className="mt-2 text-[12.5px] leading-relaxed text-ink-2">
-              The desktop shell is running, but the backend boundary did not answer. Nothing was
-              sent, and no message was faked.
+              {isMock
+                ? 'The preview adapter did not answer. Nothing was sent, and no message was faked.'
+                : 'The desktop shell is running, but the local runtime did not answer. Nothing was sent, and no message was faked.'}
             </p>
             {connectionError && (
               <pre className="mt-3 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-bg/60 px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-ink-3">
@@ -170,6 +236,18 @@ export function ChatView({
             </button>
           </div>
         </div>
+      ) : conversation && hydrating && !hasMessages ? (
+        <>
+          <div className="flex flex-1 items-center justify-center px-6">
+            <div className="flex flex-col items-center gap-3 text-center">
+              <Loader2
+                className={`h-5 w-5 animate-spin ${isParth ? 'text-gold' : 'text-teal'}`}
+              />
+              <p className="text-[12.5px] text-ink-2">Loading conversation…</p>
+            </div>
+          </div>
+          {composer(false, false)}
+        </>
       ) : conversation && hasMessages ? (
         <>
           <div className="relative min-h-0 flex-1">
@@ -181,7 +259,12 @@ export function ChatView({
             >
               <div className="mx-auto w-full max-w-[760px] space-y-7 px-6 py-8">
                 {messages.map((message) => (
-                  <MessageItem key={message.id} message={message} agent={agent} />
+                  <MessageItem
+                    key={message.id}
+                    message={message}
+                    agent={agent}
+                    onResolveApproval={onResolveApproval}
+                  />
                 ))}
               </div>
             </div>
@@ -198,24 +281,18 @@ export function ChatView({
             )}
           </div>
 
-          <Composer
-            key={`${agent}:${conversation.id}`}
-            agent={agent}
-            isStreaming={isStreaming}
-            onSend={onSend}
-          />
+          {composer(isStreaming, isStopping)}
         </>
       ) : (
         <>
           <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
-            <EmptyState agent={agent} onSuggestion={(prompt) => void onSend(prompt)} />
+            <EmptyState
+              agent={agent}
+              isMock={isMock}
+              onSuggestion={(prompt) => void onSend(prompt)}
+            />
           </div>
-          <Composer
-            key={`${agent}:new`}
-            agent={agent}
-            isStreaming={false}
-            onSend={onSend}
-          />
+          {composer(false, false)}
         </>
       )}
     </main>

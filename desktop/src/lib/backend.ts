@@ -3,13 +3,36 @@ import { listen } from '@tauri-apps/api/event';
 import type { AgentId } from './agents';
 
 export type MessageRole = 'user' | 'assistant' | 'system';
-export type MessageStatus = 'done' | 'streaming' | 'error';
+export type MessageStatus = 'done' | 'streaming' | 'error' | 'stopped';
 export type ConnectionStatus = 'loading' | 'ready' | 'error';
 
 export interface Attachment {
   id: string;
   kind: string;
   name: string;
+}
+
+export interface ToolActivity {
+  call_id: string;
+  name: string;
+  args: Record<string, unknown>;
+  status: 'running' | 'done' | 'error' | 'cancelled' | string;
+  summary?: string | null;
+}
+
+export type ApprovalStatus = 'pending' | 'allow' | 'deny' | 'cancelled' | 'expired';
+
+export interface ApprovalCard {
+  approval_id: string;
+  call_id: string | null;
+  command: string;
+  risk: string;
+  expires_at: string | null;
+  /** UI guard while the decision request is in flight. */
+  submitting?: boolean;
+  /** Honest failure detail if the decision could not be delivered. */
+  error?: string;
+  status: ApprovalStatus;
 }
 
 export interface Message {
@@ -19,6 +42,13 @@ export interface Message {
   status: MessageStatus;
   attachments: Attachment[];
   created_at: number;
+  /** Runtime turn that produced this assistant message (when known). */
+  turnId?: string;
+  toolCalls?: ToolActivity[];
+  approvals?: ApprovalCard[];
+  statusText?: string | null;
+  /** Failure detail for an assistant message with `status: 'error'`. */
+  error?: string;
 }
 
 export interface Conversation {
@@ -28,17 +58,30 @@ export interface Conversation {
   messages: Message[];
   created_at: number;
   updated_at: number;
+  /** Last-message preview supplied by the runtime metadata list. */
+  preview?: string;
+  message_count?: number;
 }
 
-export interface StreamDelta {
-  messageId: string;
-  text: string;
+/** One decoded frame from the runtime SSE stream (frozen v1 wire event). */
+export interface WireEvent {
+  event_id: string | null;
+  seq: number | null;
+  conversation_id: string;
+  turn_id: string | null;
+  type: string;
+  timestamp: string;
+  data: Record<string, unknown>;
 }
 
-export interface StreamDone {
-  messageId: string;
-  reply: string;
-}
+export type AdapterEvent =
+  | { type: 'wire'; event: WireEvent }
+  | {
+      type: 'stream';
+      conversationId: string;
+      state: 'open' | 'closed' | 'error';
+      error: string | null;
+    };
 
 export interface SendMessageInput {
   conversationId: string;
@@ -47,23 +90,101 @@ export interface SendMessageInput {
   assistantMessageId: string;
 }
 
+export interface AcceptedTurn {
+  accepted: true;
+  conversation_id: string;
+  turn_id: string;
+  agent: AgentId;
+  user_message_id: string;
+  assistant_message_id: string;
+  stream_url: string;
+}
+
+export interface MessagePage {
+  conversation_id: string;
+  messages: Message[];
+  last_event_id: string | null;
+}
+
+export interface AgentHealth {
+  available: boolean;
+  reason: string;
+  model?: string;
+  detail?: string;
+}
+
+export interface RuntimeHealth {
+  status: string;
+  version: string;
+  protocol_version: number;
+  phase: number;
+  mock: boolean;
+  turns_available: boolean;
+  agents: Record<AgentId, AgentHealth>;
+}
+
+export class BackendError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = 'backend_error') {
+    super(message);
+    this.name = 'BackendError';
+    this.code = code;
+  }
+}
+
+export function toBackendError(cause: unknown, fallbackCode = 'backend_error'): BackendError {
+  if (cause instanceof BackendError) return cause;
+  if (typeof cause === 'string') {
+    const trimmed = cause.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { code?: unknown; message?: unknown };
+        if (parsed && typeof parsed === 'object') {
+          const message = typeof parsed.message === 'string' ? parsed.message : trimmed;
+          const code = typeof parsed.code === 'string' ? parsed.code : fallbackCode;
+          return new BackendError(message, code);
+        }
+      } catch {
+        // Fall through to the plain string message.
+      }
+    }
+    return new BackendError(trimmed || 'Unknown error', fallbackCode);
+  }
+  if (cause && typeof cause === 'object') {
+    const record = cause as { message?: unknown; code?: unknown };
+    if (typeof record.message === 'string') {
+      const code = typeof record.code === 'string' ? record.code : fallbackCode;
+      return new BackendError(record.message, code);
+    }
+  }
+  if (cause instanceof Error) return new BackendError(cause.message, fallbackCode);
+  return new BackendError('Unknown error', fallbackCode);
+}
+
 /**
- * The replaceable boundary between the desktop UI and a reasoning runtime.
+ * The replaceable boundary between the desktop UI and the reasoning runtime.
  *
- * Today both implementations are development mocks:
- *  - `tauri`: calls the Rust commands in `src-tauri/src/backend.rs`
- *  - `browser`: an in-page mock used only when previewing the UI in a browser
- *
- * A real PARTH/NALA HTTP/SSE adapter can implement this same interface later.
+ *  - `tauri`: the real local runtime sidecar over the token-safe Rust bridge
+ *    (`runtime_bridge.rs` -> loopback HTTP/SSE, frozen v1 protocol).
+ *  - `browser`: an in-page preview mock used only when the UI is opened in a
+ *    plain browser. It is labeled as mock everywhere and never pretends to be
+ *    the real agents.
  */
 export interface BackendAdapter {
   readonly kind: 'tauri' | 'browser';
+  readonly isMock: boolean;
   readonly transportLabel: string;
   listConversations(): Promise<Conversation[]>;
+  listMessages(conversationId: string): Promise<MessagePage>;
   createConversation(title: string, agent: AgentId): Promise<Conversation>;
-  sendMessage(input: SendMessageInput): Promise<Message>;
-  onDelta(handler: (event: StreamDelta) => void): Promise<() => void>;
-  onDone(handler: (event: StreamDone) => void): Promise<() => void>;
+  sendMessage(input: SendMessageInput): Promise<AcceptedTurn>;
+  cancelTurn(turnId: string): Promise<void>;
+  resolveApproval(approvalId: string, decision: 'allow' | 'deny'): Promise<void>;
+  openStream(conversationId: string, afterEventId: string | null): Promise<void>;
+  closeStream(conversationId: string): Promise<void>;
+  health(): Promise<RuntimeHealth>;
+  onEvent(handler: (event: AdapterEvent) => void): Promise<() => void>;
 }
 
 function isTauriRuntime(): boolean {
@@ -74,44 +195,386 @@ function isTauriRuntime(): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Tauri adapter — bridges to the Rust development mock commands/events.
+// Normalization helpers
 // ---------------------------------------------------------------------------
 
+function normalizeAgent(value: unknown): AgentId {
+  return value === 'nala' ? 'nala' : 'parth';
+}
+
+function normalizeToolCall(raw: unknown): ToolActivity | null {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const callId = typeof record.call_id === 'string' ? record.call_id : '';
+  if (!callId) return null;
+  const args =
+    record.args && typeof record.args === 'object' && !Array.isArray(record.args)
+      ? (record.args as Record<string, unknown>)
+      : {};
+  return {
+    call_id: callId,
+    name: typeof record.name === 'string' ? record.name : '',
+    args,
+    status:
+      typeof record.status === 'string' && record.status ? record.status : 'running',
+    summary: typeof record.summary === 'string' ? record.summary : null,
+  };
+}
+
+function normalizeApproval(raw: unknown): ApprovalCard | null {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const approvalId = typeof record.approval_id === 'string' ? record.approval_id : '';
+  if (!approvalId) return null;
+  const rawStatus = record.status;
+  const status: ApprovalStatus =
+    rawStatus === 'pending' ||
+    rawStatus === 'allow' ||
+    rawStatus === 'deny' ||
+    rawStatus === 'cancelled' ||
+    rawStatus === 'expired'
+      ? rawStatus
+      : rawStatus === 'canceled'
+        ? 'cancelled'
+        : 'pending';
+  const approval: ApprovalCard = {
+    approval_id: approvalId,
+    call_id: typeof record.call_id === 'string' ? record.call_id : null,
+    command: typeof record.command === 'string' ? record.command : '',
+    risk: typeof record.risk === 'string' && record.risk ? record.risk : 'medium',
+    expires_at: typeof record.expires_at === 'string' ? record.expires_at : null,
+    status,
+  };
+  if (record.submitting === true) approval.submitting = true;
+  if (typeof record.error === 'string' && record.error) approval.error = record.error;
+  return approval;
+}
+
+export function normalizeMessage(raw: unknown): Message {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  let status: MessageStatus =
+    record.status === 'streaming' || record.status === 'error' || record.status === 'stopped'
+      ? record.status
+      : 'done';
+  let content = typeof record.content === 'string' ? record.content : '';
+  let statusText =
+    typeof record.status_text === 'string'
+      ? record.status_text
+      : typeof record.statusText === 'string'
+        ? record.statusText
+        : null;
+  // Older stores recorded a cancel as an error with this fixed text; present it
+  // as the neutral "stopped" state instead of a red failure.
+  if (status === 'error' && content.trim() === 'Stopped by user.') {
+    status = 'stopped';
+    content = '';
+    statusText = statusText ?? 'Stopped by user.';
+  }
+  // Newer stores keep the partial reply in `content` and the failure detail in
+  // `error`. Legacy records have no `error` key and put the detail in `content`.
+  let messageError =
+    typeof record.error === 'string' && record.error.trim()
+      ? record.error.trim()
+      : typeof record.error_text === 'string' && record.error_text.trim()
+        ? record.error_text.trim()
+        : null;
+  if (status === 'error' && !messageError && !('error' in record) && content.trim()) {
+    messageError = content.trim();
+    content = '';
+  }
+  const rawToolCalls = Array.isArray(record.tool_calls)
+    ? record.tool_calls
+    : Array.isArray(record.toolCalls)
+      ? record.toolCalls
+      : [];
+  const rawApprovals = Array.isArray(record.approvals) ? record.approvals : [];
+  const turnId =
+    typeof record.turn_id === 'string'
+      ? record.turn_id
+      : typeof record.turnId === 'string'
+        ? record.turnId
+        : undefined;
+  const message: Message = {
+    id: String(record.id ?? ''),
+    role:
+      record.role === 'user' ? 'user' : record.role === 'system' ? 'system' : 'assistant',
+    content,
+    status,
+    attachments: Array.isArray(record.attachments)
+      ? (record.attachments as Attachment[])
+      : [],
+    created_at:
+      typeof record.created_at === 'number'
+        ? record.created_at
+        : Math.floor(Date.now() / 1000),
+    toolCalls: rawToolCalls
+      .map(normalizeToolCall)
+      .filter((call): call is ToolActivity => call !== null),
+    approvals: rawApprovals
+      .map(normalizeApproval)
+      .filter((approval): approval is ApprovalCard => approval !== null),
+    statusText,
+  };
+  if (turnId) message.turnId = turnId;
+  if (status === 'error' && messageError) message.error = messageError;
+  return message;
+}
+
+function normalizeConversation(raw: unknown): Conversation {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const messages = Array.isArray(record.messages)
+    ? record.messages.map(normalizeMessage)
+    : [];
+  const conversation: Conversation = {
+    id: String(record.id ?? ''),
+    title:
+      typeof record.title === 'string' && record.title.trim()
+        ? record.title
+        : 'New conversation',
+    agent: normalizeAgent(record.agent),
+    messages,
+    created_at: typeof record.created_at === 'number' ? record.created_at : 0,
+    updated_at: typeof record.updated_at === 'number' ? record.updated_at : 0,
+  };
+  if (typeof record.preview === 'string') conversation.preview = record.preview;
+  if (typeof record.message_count === 'number') {
+    conversation.message_count = record.message_count;
+  }
+  return conversation;
+}
+
+function normalizeHealth(raw: unknown): RuntimeHealth {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const agentsRaw = (record.agents && typeof record.agents === 'object'
+    ? record.agents
+    : {}) as Record<string, unknown>;
+  const agent = (id: AgentId): AgentHealth => {
+    const info = (agentsRaw[id] && typeof agentsRaw[id] === 'object'
+      ? agentsRaw[id]
+      : {}) as Record<string, unknown>;
+    return {
+      available: info.available === true,
+      reason: typeof info.reason === 'string' ? info.reason : 'unknown',
+      ...(typeof info.model === 'string' ? { model: info.model } : {}),
+      ...(typeof info.detail === 'string' ? { detail: info.detail } : {}),
+    };
+  };
+  return {
+    status: typeof record.status === 'string' ? record.status : 'unknown',
+    version: typeof record.version === 'string' ? record.version : 'unknown',
+    protocol_version:
+      typeof record.protocol_version === 'number' ? record.protocol_version : 0,
+    phase: typeof record.phase === 'number' ? record.phase : 0,
+    mock: record.mock === true,
+    turns_available: record.turns_available === true,
+    agents: { parth: agent('parth'), nala: agent('nala') },
+  };
+}
+
+function normalizeWireEvent(raw: unknown, fallbackConversationId: string): WireEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const data =
+    record.data && typeof record.data === 'object'
+      ? (record.data as Record<string, unknown>)
+      : {};
+  return {
+    event_id: typeof record.event_id === 'string' ? record.event_id : null,
+    seq: typeof record.seq === 'number' ? record.seq : null,
+    conversation_id:
+      typeof record.conversation_id === 'string' && record.conversation_id
+        ? record.conversation_id
+        : fallbackConversationId,
+    turn_id: typeof record.turn_id === 'string' ? record.turn_id : null,
+    type: typeof record.type === 'string' ? record.type : 'session.info',
+    timestamp:
+      typeof record.timestamp === 'string' ? record.timestamp : new Date().toISOString(),
+    data,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tauri adapter — token-safe Rust bridge -> real local PARTH/NALA runtime.
+// ---------------------------------------------------------------------------
+
+interface RustEventPayload {
+  streamId: string;
+  conversationId: string;
+  event: unknown;
+}
+
+interface RustStreamPayload {
+  streamId: string;
+  conversationId: string;
+  state: string;
+  error: string | null;
+}
+
 function createTauriAdapter(): BackendAdapter {
+  const handlers = new Set<(event: AdapterEvent) => void>();
+  const streams = new Map<string, string>();
+
+  const dispatch = (event: AdapterEvent) => {
+    for (const handler of [...handlers]) {
+      try {
+        handler(event);
+      } catch (error) {
+        console.error('Backend event handler failed', error);
+      }
+    }
+  };
+
+  let listenersPromise: Promise<void> | null = null;
+  const ensureListeners = () => {
+    if (!listenersPromise) {
+      listenersPromise = (async () => {
+        await listen<RustEventPayload>('runtime-event', (message) => {
+          const payload = message.payload;
+          if (!payload) return;
+          const conversationId = String(payload.conversationId ?? '');
+          // Ignore frames from a superseded stream for the same conversation.
+          if (streams.get(conversationId) !== payload.streamId) return;
+          const event = normalizeWireEvent(payload.event, conversationId);
+          if (event) dispatch({ type: 'wire', event });
+        });
+        await listen<RustStreamPayload>('runtime-stream', (message) => {
+          const payload = message.payload;
+          if (!payload) return;
+          const conversationId = String(payload.conversationId ?? '');
+          if (streams.get(conversationId) !== payload.streamId) return;
+          const state =
+            payload.state === 'open' || payload.state === 'error' ? payload.state : 'closed';
+          dispatch({
+            type: 'stream',
+            conversationId,
+            state,
+            error: typeof payload.error === 'string' ? payload.error : null,
+          });
+        });
+      })().catch((error) => {
+        listenersPromise = null;
+        throw toBackendError(error, 'listener_failed');
+      });
+    }
+    return listenersPromise;
+  };
+
+  const call = async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+    try {
+      return await invoke<T>(command, args);
+    } catch (cause) {
+      throw toBackendError(cause, command);
+    }
+  };
+
   return {
     kind: 'tauri',
-    transportLabel: 'Tauri command bridge',
+    isMock: false,
+    transportLabel: 'Local runtime bridge',
 
     async listConversations() {
-      return invoke<Conversation[]>('conversations_list');
+      const response = await call<{ conversations?: unknown[] }>('runtime_conversations_list');
+      return (response?.conversations ?? []).map(normalizeConversation);
+    },
+
+    async listMessages(conversationId) {
+      const response = await call<{
+        conversation_id?: string;
+        messages?: unknown[];
+        last_event_id?: string | null;
+      }>('runtime_messages_list', { conversationId });
+      return {
+        conversation_id: response?.conversation_id ?? conversationId,
+        messages: (response?.messages ?? []).map(normalizeMessage),
+        last_event_id:
+          typeof response?.last_event_id === 'string' ? response.last_event_id : null,
+      };
     },
 
     async createConversation(title, agent) {
-      return invoke<Conversation>('conversation_create', { title, agent });
+      const response = await call<unknown>('runtime_conversation_create', { title, agent });
+      return { ...normalizeConversation(response), messages: [] };
     },
 
     async sendMessage({ conversationId, text, userMessageId, assistantMessageId }) {
-      return invoke<Message>('message_send', {
+      const response = await call<Record<string, unknown>>('runtime_message_send', {
         conversationId,
         text,
         userMessageId,
         assistantMessageId,
       });
+      if (!response || response.accepted !== true || typeof response.turn_id !== 'string') {
+        throw new BackendError('The runtime did not accept the message.', 'invalid_response');
+      }
+      return {
+        accepted: true,
+        conversation_id: String(response.conversation_id ?? conversationId),
+        turn_id: response.turn_id,
+        agent: normalizeAgent(response.agent),
+        user_message_id: String(response.user_message_id ?? userMessageId),
+        assistant_message_id: String(response.assistant_message_id ?? assistantMessageId),
+        stream_url: String(response.stream_url ?? ''),
+      };
     },
 
-    async onDelta(handler) {
-      return listen<StreamDelta>('stream-delta', (event) => handler(event.payload));
+    async cancelTurn(turnId) {
+      await call('runtime_turn_cancel', { turnId });
     },
 
-    async onDone(handler) {
-      return listen<StreamDone>('stream-done', (event) => handler(event.payload));
+    async resolveApproval(approvalId, decision) {
+      await call('runtime_approval_resolve', { approvalId, decision });
+    },
+
+    async openStream(conversationId, afterEventId) {
+      await ensureListeners();
+      const previous = streams.get(conversationId);
+      const streamId = makeId('stream');
+      streams.set(conversationId, streamId);
+      if (previous) {
+        // Let the shell close the superseded reader; Rust also replaces any
+        // reader for the same conversation.
+        void call('runtime_stream_stop', { streamId: previous }).catch(() => {});
+      }
+      try {
+        await call('runtime_stream_start', {
+          conversationId,
+          streamId,
+          afterEventId: afterEventId ?? null,
+        });
+      } catch (error) {
+        if (streams.get(conversationId) === streamId) streams.delete(conversationId);
+        throw error;
+      }
+    },
+
+    async closeStream(conversationId) {
+      const streamId = streams.get(conversationId);
+      streams.delete(conversationId);
+      if (!streamId) return;
+      try {
+        await call('runtime_stream_stop', { streamId });
+      } catch {
+        // The runtime may already be gone; closing is best-effort.
+      }
+    },
+
+    async health() {
+      const response = await call<unknown>('runtime_health');
+      return normalizeHealth(response);
+    },
+
+    async onEvent(handler) {
+      await ensureListeners();
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+      };
     },
   };
 }
 
 // ---------------------------------------------------------------------------
-// Browser preview adapter — mirrors the Rust mock so the UI can be previewed
-// and tested in a plain browser. Never used inside the Tauri desktop shell.
+// Browser preview adapter — an explicitly labeled in-page mock. Never used
+// inside the Tauri desktop shell. Emits the same wire-event shapes as the
+// real runtime so the UI's streaming/tool/cancel code paths are exercised.
 // ---------------------------------------------------------------------------
 
 function mockReply(agent: AgentId, prompt: string): string {
@@ -122,10 +585,10 @@ function mockReply(agent: AgentId, prompt: string): string {
     '',
     `> ${snippet}`,
     '',
-    `This response comes from YUKTEVA's built-in development adapter, so no model was called and nothing left your machine. When the real ${name} runtime is connected over HTTP/SSE, its answers will stream into this same view.`,
+    `This response comes from YUKTEVA's browser preview mock, so no model was called and nothing left your machine. In the desktop app, the real ${name} runtime streams its answer into this same view.`,
     '',
     '```ts',
-    '// development adapter — clearly labeled, never presented as real',
+    '// browser preview mock — clearly labeled, never presented as real',
     'const runtime = "mock";',
     'export const ready = runtime !== "real";',
     '```',
@@ -136,12 +599,41 @@ function mockReply(agent: AgentId, prompt: string): string {
   ].join('\n');
 }
 
+interface MockTurn {
+  conversationId: string;
+  messageId: string;
+  timers: number[];
+  cancelled: boolean;
+}
+
 function createBrowserAdapter(): BackendAdapter {
   const now = Math.floor(Date.now() / 1000);
-  const deltaHandlers = new Set<(event: StreamDelta) => void>();
-  const doneHandlers = new Set<(event: StreamDone) => void>();
-
+  const handlers = new Set<(event: AdapterEvent) => void>();
   const conversations = new Map<string, Conversation>();
+  const activeTurns = new Map<string, MockTurn>();
+
+  const dispatch = (event: AdapterEvent) => {
+    for (const handler of [...handlers]) handler(event);
+  };
+
+  const emitWire = (event: WireEvent) => {
+    dispatch({ type: 'wire', event });
+  };
+
+  const wire = (
+    conversationId: string,
+    turnId: string,
+    type: string,
+    data: Record<string, unknown>,
+  ): WireEvent => ({
+    event_id: null,
+    seq: null,
+    conversation_id: conversationId,
+    turn_id: turnId,
+    type,
+    timestamp: new Date().toISOString(),
+    data,
+  });
 
   const seed: Conversation[] = [
     {
@@ -150,6 +642,8 @@ function createBrowserAdapter(): BackendAdapter {
       agent: 'parth',
       created_at: now - 420,
       updated_at: now - 400,
+      preview: 'YUKTEVA is split into three layers…',
+      message_count: 2,
       messages: [
         {
           id: 'u-b-1',
@@ -171,19 +665,7 @@ function createBrowserAdapter(): BackendAdapter {
             '2. **Orchestration** — `PARTH` for reasoning and research, `NALA` for engineering and tools',
             '3. **Runtime** — adapters for models, tools, and explicit approvals',
             '',
-            '```ts',
-            'type AgentId = "parth" | "nala";',
-            '',
-            'export function route(task: Task): AgentId {',
-            '  return task.kind === "research" ? "parth" : "nala";',
-            '}',
-            '```',
-            '',
-            '> The desktop shell only talks to a replaceable backend boundary, so the development mock can be swapped for a real HTTP/SSE runtime without touching the UI.',
-            '',
-            '- **PARTH** keeps a calm, research-first voice with gold accents',
-            '- **NALA** works close to code and tools with teal accents',
-            '- Tool calls never run silently — every action needs approval',
+            '> The desktop shell only talks to a replaceable backend boundary, so the browser preview mock can be swapped for the real local runtime without touching the UI.',
           ].join('\n'),
           status: 'done',
           attachments: [],
@@ -197,6 +679,8 @@ function createBrowserAdapter(): BackendAdapter {
       agent: 'nala',
       created_at: now - 960,
       updated_at: now - 940,
+      preview: 'Use the local runtime sidecar and a per-user installer…',
+      message_count: 2,
       messages: [
         {
           id: 'u-b-2',
@@ -210,19 +694,15 @@ function createBrowserAdapter(): BackendAdapter {
           id: 'a-b-2',
           role: 'assistant',
           content: [
-            'Use the Tauri bundler with the **NSIS** target and keep the build reproducible:',
+            'Ship a per-user installer that bundles the desktop shell and the local runtime sidecar:',
             '',
             '```powershell',
-            '# from desktop/src-tauri',
-            'cargo tauri build',
+            'python scripts/build_installer.py',
             '```',
             '',
-            'The output lands in `src-tauri/target/release/bundle/`:',
-            '',
-            '- `nsis/YUKTEVA_1.0.0_x64-setup.exe` — per-user installer, no admin prompt',
-            '- `yukteva.exe` — the standalone binary',
-            '',
-            'Before tagging a release, build with `--debug` first to confirm the frontend is embedded and the app boots with no dev server running.',
+            '- `yukteva.exe` — the standalone desktop binary',
+            '- `runtime/yukteva-runtime.exe` — the bundled PARTH/NALA runtime',
+            '- No admin prompt, and your local conversations stay on this machine',
           ].join('\n'),
           status: 'done',
           attachments: [],
@@ -231,29 +711,40 @@ function createBrowserAdapter(): BackendAdapter {
       ],
     },
   ];
+  for (const conversation of seed) {
+    conversations.set(conversation.id, {
+      ...conversation,
+      messages: conversation.messages.map(normalizeMessage),
+    });
+  }
 
-  for (const conversation of seed) conversations.set(conversation.id, conversation);
-
-  const emitDone = (messageId: string, reply: string) => {
-    for (const conversation of conversations.values()) {
-      const target = conversation.messages.find((m) => m.id === messageId);
-      if (target) {
-        target.content = reply;
-        target.status = 'done';
-        conversation.updated_at = Math.floor(Date.now() / 1000);
-      }
-    }
-    for (const handler of [...doneHandlers]) handler({ messageId, reply });
+  const findConversation = (conversationId: string): Conversation => {
+    const conversation = conversations.get(conversationId);
+    if (!conversation) throw new BackendError('Conversation not found', 'conversation_not_found');
+    return conversation;
   };
 
   return {
     kind: 'browser',
-    transportLabel: 'Browser preview adapter',
+    isMock: true,
+    transportLabel: 'Browser preview (mock)',
 
     async listConversations() {
       return [...conversations.values()]
-        .map((c) => ({ ...c, messages: c.messages.map((m) => ({ ...m })) }))
+        .map((conversation) => ({
+          ...conversation,
+          messages: conversation.messages.map((message) => ({ ...message })),
+        }))
         .sort((a, b) => b.updated_at - a.updated_at);
+    },
+
+    async listMessages(conversationId) {
+      const conversation = findConversation(conversationId);
+      return {
+        conversation_id: conversationId,
+        messages: conversation.messages.map((message) => ({ ...message })),
+        last_event_id: null,
+      };
     },
 
     async createConversation(title, agent) {
@@ -265,17 +756,19 @@ function createBrowserAdapter(): BackendAdapter {
         messages: [],
         created_at: timestamp,
         updated_at: timestamp,
+        preview: '',
+        message_count: 0,
       };
       conversations.set(conversation.id, conversation);
       return { ...conversation, messages: [] };
     },
 
     async sendMessage({ conversationId, text, userMessageId, assistantMessageId }) {
-      const conversation = conversations.get(conversationId);
-      if (!conversation) throw new Error('Conversation not found');
-
+      const conversation = findConversation(conversationId);
       const timestamp = Math.floor(Date.now() / 1000);
       const trimmed = text.trim();
+      const turnId = makeId('turn-mock');
+
       const userMessage: Message = {
         id: userMessageId,
         role: 'user',
@@ -298,40 +791,113 @@ function createBrowserAdapter(): BackendAdapter {
         conversation.title = trimmed.slice(0, 48);
       }
       conversation.updated_at = timestamp;
+      conversation.preview = trimmed.slice(0, 160);
+      conversation.message_count = conversation.messages.length;
 
       const reply = mockReply(conversation.agent, trimmed);
       const chars = Array.from(reply);
       const chunkSize = 3;
       let cursor = 0;
+      const turn: MockTurn = {
+        conversationId,
+        messageId: assistantMessageId,
+        timers: [],
+        cancelled: false,
+      };
+      activeTurns.set(turnId, turn);
+
+      emitWire(wire(conversationId, turnId, 'turn.start', { agent: conversation.agent }));
 
       const tick = () => {
+        if (turn.cancelled) return;
         if (cursor >= chars.length) {
-          emitDone(assistantMessageId, reply);
+          assistantMessage.content = reply;
+          assistantMessage.status = 'done';
+          conversation.updated_at = Math.floor(Date.now() / 1000);
+          conversation.preview = reply.replace(/\s+/g, ' ').slice(0, 160);
+          activeTurns.delete(turnId);
+          emitWire(wire(conversationId, turnId, 'message.done', {
+            message_id: assistantMessageId,
+            reply,
+          }));
           return;
         }
         const delta = chars.slice(cursor, cursor + chunkSize).join('');
         cursor += chunkSize;
         assistantMessage.content += delta;
         conversation.updated_at = Math.floor(Date.now() / 1000);
-        for (const handler of [...deltaHandlers]) {
-          handler({ messageId: assistantMessageId, text: delta });
-        }
-        window.setTimeout(tick, 14);
+        emitWire(wire(conversationId, turnId, 'message.delta', {
+          message_id: assistantMessageId,
+          text: delta,
+        }));
+        turn.timers.push(window.setTimeout(tick, 14));
       };
+      turn.timers.push(window.setTimeout(tick, 220));
 
-      window.setTimeout(tick, 220);
-
-      return { ...assistantMessage };
+      return {
+        accepted: true,
+        conversation_id: conversationId,
+        turn_id: turnId,
+        agent: conversation.agent,
+        user_message_id: userMessageId,
+        assistant_message_id: assistantMessageId,
+        stream_url: `/v1/conversations/${conversationId}/events`,
+      };
     },
 
-    async onDelta(handler) {
-      deltaHandlers.add(handler);
-      return () => deltaHandlers.delete(handler);
+    async cancelTurn(turnId) {
+      const turn = activeTurns.get(turnId);
+      if (!turn || turn.cancelled) return;
+      turn.cancelled = true;
+      for (const timer of turn.timers) window.clearTimeout(timer);
+      activeTurns.delete(turnId);
+      const conversation = conversations.get(turn.conversationId);
+      const message = conversation?.messages.find((item) => item.id === turn.messageId);
+      if (message) {
+        message.status = 'stopped';
+        message.content = message.content.trim();
+      }
+      emitWire(wire(turn.conversationId, turnId, 'turn.cancelled', {
+        message_id: turn.messageId,
+        reason: 'user_cancelled',
+      }));
     },
 
-    async onDone(handler) {
-      doneHandlers.add(handler);
-      return () => doneHandlers.delete(handler);
+    async resolveApproval() {
+      throw new BackendError(
+        'Approvals are only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async openStream() {
+      // The mock has no SSE stream; events are dispatched directly.
+    },
+
+    async closeStream() {
+      // Nothing to close for the in-page mock.
+    },
+
+    async health() {
+      return {
+        status: 'ok',
+        version: 'browser-preview',
+        protocol_version: 1,
+        phase: 4,
+        mock: true,
+        turns_available: true,
+        agents: {
+          parth: { available: true, reason: 'mock_preview', model: 'simulated (not a real model)' },
+          nala: { available: true, reason: 'mock_preview', model: 'simulated (not a real model)' },
+        },
+      };
+    },
+
+    async onEvent(handler) {
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+      };
     },
   };
 }

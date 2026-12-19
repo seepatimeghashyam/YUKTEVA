@@ -548,6 +548,11 @@ impl RuntimeManager {
     lock_or_recover(&self.inner).status.clone()
   }
 
+  /// Per-launch bearer token for the loopback bridge. Never log or emit it.
+  pub(crate) fn token(&self) -> &str {
+    &self.token
+  }
+
   pub fn request_restart(&self) -> Result<(), String> {
     if self.stop.load(Ordering::SeqCst) {
       return Err("Runtime is shutting down".to_string());
@@ -1079,13 +1084,13 @@ mod tests {
   fn parses_a_valid_ready_line() {
     let line = format!(
       "{READY_PREFIX}{}",
-      r#"{"event":"ready","host":"127.0.0.1","port":51234,"pid":4242,"service":"yukteva-runtime","version":"0.2.0","protocol_version":1}"#
+      r#"{"event":"ready","host":"127.0.0.1","port":51234,"pid":4242,"service":"yukteva-runtime","version":"0.4.0","protocol_version":1}"#
     );
     let ready = parse_ready_line(&line).expect("valid ready line");
     assert_eq!(ready.host, "127.0.0.1");
     assert_eq!(ready.port, 51234);
     assert_eq!(ready.pid, Some(4242));
-    assert_eq!(ready.version.as_deref(), Some("0.2.0"));
+    assert_eq!(ready.version.as_deref(), Some("0.4.0"));
     assert_eq!(ready.protocol_version, Some(1));
   }
 
@@ -1121,13 +1126,13 @@ mod tests {
     // `{}` has no status field, so it is not an honest ok payload.
     assert!(parse_health_response(ok).is_err());
 
-    let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{\"status\":\"ok\",\"phase\":2,\"mock\":false,\"turns_available\":false,\"version\":\"0.2.0\",\"protocol_version\":1}";
+    let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{\"status\":\"ok\",\"phase\":4,\"mock\":false,\"turns_available\":true,\"version\":\"0.4.0\",\"protocol_version\":1}";
     let health = parse_health_response(ok).expect("valid health");
     assert_eq!(health.status.as_deref(), Some("ok"));
-    assert_eq!(health.phase, Some(2));
+    assert_eq!(health.phase, Some(4));
     assert_eq!(health.mock, Some(false));
-    assert_eq!(health.turns_available, Some(false));
-    assert_eq!(health.version.as_deref(), Some("0.2.0"));
+    assert_eq!(health.turns_available, Some(true));
+    assert_eq!(health.version.as_deref(), Some("0.4.0"));
     assert_eq!(health.protocol_version, Some(1));
 
     let unauthorized = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}";
@@ -1162,18 +1167,18 @@ mod tests {
       endpoint: Some("http://127.0.0.1:1234".to_string()),
       port: Some(1234),
       pid: Some(99),
-      version: Some("0.2.0".to_string()),
+      version: Some("0.4.0".to_string()),
       protocol_version: Some(1),
-      phase: Some(2),
+      phase: Some(4),
       mock: Some(false),
-      turns_available: Some(false),
+      turns_available: Some(true),
       restart_count: 1,
       error: None,
     };
     let value = serde_json::to_value(&status).expect("serialize");
     assert_eq!(value["status"], "ready");
     assert_eq!(value["protocolVersion"], 1);
-    assert_eq!(value["turnsAvailable"], false);
+    assert_eq!(value["turnsAvailable"], true);
     assert_eq!(value["restartCount"], 1);
   }
 }

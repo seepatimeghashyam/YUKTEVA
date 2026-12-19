@@ -38,8 +38,13 @@ export function deriveTitle(text: string): string {
 /** A plain-text preview for the conversation list, stripped of markdown noise. */
 export function conversationPreview(conversation: Conversation): string {
   const last = [...conversation.messages].reverse().find((m) => m.content.trim().length > 0);
-  if (!last) return 'No messages yet';
-  return stripMarkdown(last.content).slice(0, 96) || 'No messages yet';
+  if (last) return stripMarkdown(last.content).slice(0, 96) || 'No messages yet';
+  // The runtime list endpoint returns metadata only (message bodies load
+  // lazily), so fall back to the server-provided preview for unopened chats.
+  if (conversation.preview && conversation.preview.trim()) {
+    return stripMarkdown(conversation.preview).slice(0, 96) || 'No messages yet';
+  }
+  return 'No messages yet';
 }
 
 function stripMarkdown(source: string): string {
