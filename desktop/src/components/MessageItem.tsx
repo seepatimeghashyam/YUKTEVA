@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
+import { getCachedAttachmentUrl } from '../lib/attachmentCache';
 import { backend, type Attachment, type Message } from '../lib/backend';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatClockTime, formatTokenCount } from '../lib/format';
@@ -34,22 +35,21 @@ function MessageAttachment({ attachment }: { attachment: Attachment }) {
 
   useEffect(() => {
     let cancelled = false;
-    let url: string | null = null;
     setSrc(null);
     setFailed(false);
     if (attachment.kind !== 'image') {
       setFailed(true);
       return;
     }
-    void backend
-      .getAttachment(attachment.id)
-      .then((result) => {
+    void getCachedAttachmentUrl(attachment.id, (attachmentId) =>
+      backend.getAttachment(attachmentId).then((result) => result.blob),
+    )
+      .then((url) => {
         if (cancelled) return;
-        if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        if (!url) {
           setFailed(true);
           return;
         }
-        url = URL.createObjectURL(result.blob);
         setSrc(url);
       })
       .catch(() => {
@@ -57,9 +57,7 @@ function MessageAttachment({ attachment }: { attachment: Attachment }) {
       });
     return () => {
       cancelled = true;
-      if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(url);
-      }
+      // The bounded attachment cache owns and revokes blob URLs.
     };
   }, [attachment.id, attachment.kind]);
 

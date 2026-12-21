@@ -291,9 +291,10 @@ when you learn something durable or finish a slice of work. Keep it concise.
   agents before ready (keep health probe honest, consider idle/lazy costs).
 - Batch plan (implement one at a time): 1) lazy markdown/KaTeX (done);
   2) disk bounds for uploads/deleted backups (done); 3) conversation store write
-  amplification (done); 4) attachment preview cache/downscaling; 5) conversation
-  features (rename/search, export/import, study due badges); 6) agent quality
-  follow-ups (PARTH streaming/slash-command parity, NALA eval telemetry).
+  amplification (done); 4) attachment preview cache/downscaling (done);
+  5) conversation features (rename/search, export/import, study due badges);
+  6) agent quality follow-ups (PARTH streaming/slash-command parity, NALA eval
+  telemetry).
 - Batch 1 done (`docs/AGENT_NOTES.md` updated): split heavy markdown stack into
   `MarkdownContent.tsx` loaded via `React.lazy` from `MarkdownRenderer.tsx` with
   plain-text Suspense fallback; moved `normalizeMathDelimiters` to
@@ -321,6 +322,20 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `tests/test_runtime_conversation_store_writes.py`; `python -m pytest -q tests`:
   1051 passed / 2 skipped; Ruff clean. Rebuilt/reinstalled/relaunched app; no
   protocol changes.
+- Batch 4 done: new `desktop/src/lib/attachmentCache.ts` owns a bounded (24
+  entries) LRU cache of blob URLs keyed by attachment id, deduplicates
+  concurrent loads, and revokes evicted/cleared URLs; `MessageItem.tsx` now
+  reads previews through it instead of creating/revoking per mount.
+  `desktop/src/lib/attachments.ts` adds best-effort `prepareImageForUpload`
+  (decodes via `createImageBitmap`/Image, downscales longest side to 2048px
+  or re-encodes >3MB static PNG/JPEG/WebP at quality 0.85, falls back to the
+  original whenever decoding is unavailable or the result is not smaller;
+  GIF/BMP/small images untouched). `Composer.tsx` adds a persisted
+  "Downscale" toggle (default on), skips processing in browser mock preview,
+  and shows an honest note (downscaled sizes or original kept).
+  Tests in `attachmentCache.test.ts`, `attachments.test.ts`, `ui.test.tsx`;
+  frontend 91 passing, `npm run check`/`npm run build` clean. Rebuilt,
+  reinstalled, and relaunched installed app.
 
 ## Research backlog / ideas (validate before implementing)
 

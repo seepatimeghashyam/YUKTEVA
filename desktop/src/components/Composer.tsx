@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
-import { AlertTriangle, ArrowUp, ImagePlus, Loader2, Mic, Square, X } from 'lucide-react';
+import { AlertTriangle, ArrowUp, ImageDown, ImagePlus, Loader2, Mic, Square, X } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
 import type {
   Attachment,
@@ -7,7 +7,7 @@ import type {
   VoiceStatus,
   VoiceTranscription,
 } from '../lib/backend';
-import { IMAGE_ACCEPT } from '../lib/attachments';
+import { IMAGE_ACCEPT, prepareImageForUpload } from '../lib/attachments';
 import { toErrorMessage } from '../lib/format';
 import { voiceUnavailableMessage } from '../lib/voice';
 import {
@@ -55,6 +55,22 @@ function revokePreviewUrl(url: string | null): void {
 }
 
 const MAX_TEXTAREA_HEIGHT = 168;
+const DOWNSCALE_PREF_KEY = 'yukteva:downscale-large-images';
+
+function readDownscalePreference(): boolean {
+  try {
+    const stored = window.localStorage.getItem(DOWNSCALE_PREF_KEY);
+    return stored === null ? true : stored !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
 
 function formatElapsed(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
@@ -82,6 +98,8 @@ export function Composer({
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
+  const [attachmentNote, setAttachmentNote] = useState<string | null>(null);
+  const [downscaleImages, setDownscaleImages] = useState(readDownscalePreference);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -131,8 +149,21 @@ export function Composer({
     uploadSeqRef.current += 1;
     setUploadingAttachment(false);
     setAttachment(null);
+    setAttachmentNote(null);
     setPreview(null);
     setAttachError(null);
+  };
+
+  const toggleDownscale = () => {
+    setDownscaleImages((previous) => {
+      const next = !previous;
+      try {
+        window.localStorage.setItem(DOWNSCALE_PREF_KEY, next ? '1' : '0');
+      } catch {
+        // Preference persistence is best effort.
+      }
+      return next;
+    });
   };
 
   const handleFiles = async (files: File[]) => {
@@ -155,12 +186,32 @@ export function Composer({
     const seq = uploadSeqRef.current + 1;
     uploadSeqRef.current = seq;
     setAttachError(null);
+    setAttachmentNote(null);
     setUploadingAttachment(true);
     try {
-      const result = await onAttachFile(file);
+      const prepared = isMock
+        ? {
+            file,
+            downscaled: false,
+            originalBytes: file.size,
+            bytes: file.size,
+            reason: 'disabled' as const,
+          }
+        : await prepareImageForUpload(file, { downscale: downscaleImages });
+      if (uploadSeqRef.current !== seq) return;
+      const result = await onAttachFile(prepared.file);
       if (uploadSeqRef.current !== seq) return;
       setAttachment(result.attachment);
-      setPreview(createPreviewUrl(file));
+      setPreview(createPreviewUrl(prepared.file));
+      if (prepared.downscaled) {
+        setAttachmentNote(
+          `Downscaled ${formatFileSize(prepared.originalBytes)} → ${formatFileSize(prepared.bytes)} before upload`,
+        );
+      } else if (!isMock && !downscaleImages) {
+        setAttachmentNote('Original image kept (downscaling off)');
+      } else if (!isMock && prepared.reason === 'not_smaller') {
+        setAttachmentNote('Original image kept (downscaling would not reduce size)');
+      }
     } catch (cause) {
       if (uploadSeqRef.current === seq) setAttachError(toErrorMessage(cause));
     } finally {
@@ -329,6 +380,7 @@ export function Composer({
 
     setValue('');
     setAttachment(null);
+    setAttachmentNote(null);
     setPreview(null);
     const element = textareaRef.current;
     if (element) {
@@ -464,7 +516,7 @@ export function Composer({
                       : 'Saving to the local runtime'
                     : isMock
                       ? 'Mock preview attachment'
-                      : 'Image attached · one image per message'}
+                      : attachmentNote ?? 'Image attached · one image per message'}
                 </p>
               </div>
               {!uploadingAttachment && (
@@ -550,30 +602,53 @@ export function Composer({
                 }}
               />
               {!isStreaming && !recording && (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploadingAttachment || transcribing}
-                  aria-label="Attach image"
-                  title={
-                    isMock
-                      ? 'Image uploads need the desktop app and the local runtime'
-                      : 'Attach an image (or paste / drop one)'
-                  }
-                  className={`grid h-9 w-9 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
-                    attachment
-                      ? isParth
-                        ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15 active:scale-95'
-                        : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15 active:scale-95'
-                      : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2 active:scale-95'
-                  }`}
-                >
-                  {uploadingAttachment ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ImagePlus className="h-[17px] w-[17px]" />
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleDownscale}
+                    aria-pressed={downscaleImages}
+                    aria-label="Downscale large images before upload"
+                    title={
+                      downscaleImages
+                        ? 'Large images are downscaled to 2048px before upload. Click to keep originals.'
+                        : 'Originals are uploaded unchanged. Click to downscale large images.'
+                    }
+                    className={`inline-flex h-9 items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-medium transition-all duration-200 active:scale-95 ${
+                      downscaleImages
+                        ? isParth
+                          ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15'
+                          : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15'
+                        : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2'
+                    }`}
+                  >
+                    <ImageDown className="h-[15px] w-[15px]" />
+                    <span className="hidden sm:inline">Downscale</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploadingAttachment || transcribing}
+                    aria-label="Attach image"
+                    title={
+                      isMock
+                        ? 'Image uploads need the desktop app and the local runtime'
+                        : 'Attach an image (or paste / drop one)'
+                    }
+                    className={`grid h-9 w-9 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                      attachment
+                        ? isParth
+                          ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15 active:scale-95'
+                          : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15 active:scale-95'
+                        : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2 active:scale-95'
+                    }`}
+                  >
+                    {uploadingAttachment ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ImagePlus className="h-[17px] w-[17px]" />
+                    )}
+                  </button>
+                </>
               )}
 
               {!isStreaming &&

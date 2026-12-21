@@ -14,6 +14,7 @@ import {
   type RuntimeHealth,
   type VoiceStatus,
 } from '../lib/backend';
+import { clearAttachmentUrlCache } from '../lib/attachmentCache';
 import type { RuntimeStatus } from '../lib/runtime';
 import type { RuntimeSettingsController } from '../lib/useRuntimeSettings';
 import type { StudyController } from '../lib/useStudy';
@@ -21,6 +22,8 @@ import type { StudyController } from '../lib/useStudy';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  clearAttachmentUrlCache();
+  window.localStorage.removeItem('yukteva:downscale-large-images');
 });
 
 describe('NavRail', () => {
@@ -469,11 +472,30 @@ describe('Composer image attachments', () => {
     expect(alert.textContent).toMatch(/Only images can be attached/i);
     expect(onAttachFile).not.toHaveBeenCalled();
   });
+
+  it('toggles and persists optional image downscaling', () => {
+    render(
+      <Composer
+        agent="parth"
+        isStreaming={false}
+        isMock={false}
+        onSend={() => {}}
+        onAttachFile={vi.fn()}
+      />,
+    );
+    const toggle = screen.getByRole('button', {
+      name: 'Downscale large images before upload',
+    });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(window.localStorage.getItem('yukteva:downscale-large-images')).toBe('0');
+  });
 });
 
 describe('MessageItem attachments', () => {
-  it('loads authenticated thumbnails, opens a preview, and revokes blob URLs', async () => {
-    vi.spyOn(backend, 'getAttachment').mockResolvedValue({
+  it('loads cached authenticated thumbnails, opens a preview, and revokes on cache clear', async () => {
+    const getAttachment = vi.spyOn(backend, 'getAttachment').mockResolvedValue({
       blob: new Blob(['image-bytes'], { type: 'image/png' }),
       mime: 'image/png',
       bytes: 11,
@@ -494,19 +516,15 @@ describe('MessageItem attachments', () => {
     });
 
     try {
-      const { unmount } = render(
-        <MessageItem
-          agent="parth"
-          message={{
-            id: 'u-image',
-            role: 'user',
-            content: '',
-            status: 'done',
-            attachments: [{ id: 'img-1', kind: 'image', name: 'photo.png' }],
-            created_at: 100,
-          }}
-        />,
-      );
+      const message: Message = {
+        id: 'u-image',
+        role: 'user',
+        content: '',
+        status: 'done',
+        attachments: [{ id: 'img-1', kind: 'image', name: 'photo.png' }],
+        created_at: 100,
+      };
+      const { unmount } = render(<MessageItem agent="parth" message={message} />);
       const thumb = await screen.findByRole('button', { name: 'Open image photo.png' });
       expect(screen.getByRole('img', { name: 'photo.png' })).toBeTruthy();
       fireEvent.click(thumb);
@@ -514,6 +532,15 @@ describe('MessageItem attachments', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(screen.queryByRole('dialog')).toBeNull();
       unmount();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+
+      const remounted = render(<MessageItem agent="parth" message={message} />);
+      expect(await screen.findByRole('img', { name: 'photo.png' })).toBeTruthy();
+      expect(getAttachment).toHaveBeenCalledTimes(1);
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      remounted.unmount();
+
+      clearAttachmentUrlCache();
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-image');
     } finally {
       if (descriptor) Object.defineProperty(URL, 'createObjectURL', descriptor);
