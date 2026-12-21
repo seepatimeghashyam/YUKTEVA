@@ -24,6 +24,8 @@ when you learn something durable or finish a slice of work. Keep it concise.
   - `src/lib/backend.ts` — `BackendAdapter` boundary; Tauri adapter + browser mock.
   - `src/lib/attachments.ts` — client image validation, filename normalization,
     base64 encoding, upload helper.
+  - `src/lib/markdownMath.ts` — pure `normalizeMathDelimiters` helper with no
+    markdown/React imports (safe for startup and tests).
   - `src/lib/useStudy.ts`, `src/lib/useRuntimeSettings.ts` — lazy view-open
     controllers for study and model/runtime settings.
   - `src-tauri/src/runtime_bridge.rs` — token-safe Rust bridge to sidecar HTTP/SSE.
@@ -179,6 +181,10 @@ when you learn something durable or finish a slice of work. Keep it concise.
   user attachments load authenticated blobs via `backend.getAttachment`, create
   and revoke object URLs, open a lightbox preview, and fall back to a filename
   chip when the image cannot be loaded.
+- `MarkdownRenderer.tsx`: lightweight `React.lazy` wrapper around
+  `MarkdownContent.tsx` (react-markdown, remark/rehype plugins, KaTeX CSS) with
+  a plain-text `Suspense` fallback; keeps the markdown chunk (~615 kB) and CSS
+  out of startup/preload.
 - `SettingsView.tsx`: theme, agent, connection, runtime sidecar, voice sections,
   plus model/runtime section via `modelSettings` controller prop (model select +
   Use model, tools/think switches, unload, error/message feedback).
@@ -268,12 +274,23 @@ when you learn something durable or finish a slice of work. Keep it concise.
   ops/provenance/stt/tts/reliability; docs/CI/Ruff updated. Full Python suite
   passing, Ruff clean. No app rebuild needed (no runtime/frontend code changed).
 - Research notes (candidate optimizations/features): lazy-load markdown/KaTeX
-  in desktop (`MarkdownRenderer` statically pulls ~615 kB chunk + KaTeX CSS at
-  startup); lazily prune unreferenced uploads under
+  in desktop (done in Batch 1 below); lazily prune unreferenced uploads under
   `journal/agents/parth/.jarvis/uploads` and cap `deleted_conversations/`
   backups; `ConversationStore` rewrites whole `conversations.json` per append
   (consider per-conversation files/compaction); startup warm-up imports both
   agents before ready (keep health probe honest, consider idle/lazy costs).
+- Batch plan (implement one at a time): 1) lazy markdown/KaTeX (done);
+  2) disk bounds for uploads/deleted backups; 3) conversation store write
+  amplification; 4) attachment preview cache/downscaling; 5) conversation
+  features (rename/search, export/import, study due badges); 6) agent quality
+  follow-ups (PARTH streaming/slash-command parity, NALA eval telemetry).
+- Batch 1 done (`docs/AGENT_NOTES.md` updated): split heavy markdown stack into
+  `MarkdownContent.tsx` loaded via `React.lazy` from `MarkdownRenderer.tsx` with
+  plain-text Suspense fallback; moved `normalizeMathDelimiters` to
+  `desktop/src/lib/markdownMath.ts` and re-exported it. Frontend tests 84
+  passing (`npm run check`, `npm test`, `npm run build`); `dist/index.html` now
+  preloads only index/react/vendor (no markdown JS/CSS). Rebuilt/reinstalled/
+  relaunched app via `npm run tauri:build`.
 
 ## Research backlog / ideas (validate before implementing)
 
