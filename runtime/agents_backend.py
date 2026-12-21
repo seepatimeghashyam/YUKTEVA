@@ -345,23 +345,100 @@ def _prune_deleted_backups(
     return removed
 
 
+INFLIGHT_SAVE_INTERVAL_SECONDS = 0.5
+
+
 class ConversationStore:
-    """Atomic JSON conversation store beside the runtime journal."""
+    """Atomic JSON conversation store beside the runtime journal.
+
+    Full durable saves are reserved for conversation/user/terminal/approval
+    mutations. High-frequency streaming updates are mirrored to a small
+    inflight snapshot file so a crash still recovers partial replies, status
+    and tool activity without rewriting the whole store for every update.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {"version": 1, "conversations": {}}
-        self._last_delta_save = 0.0
+        self._generation = 0
+        self._inflight: dict[str, dict[str, Any]] = {}
+        self._inflight_dirty = False
+        self._last_inflight_save = float("-inf")
         self._load()
         try:
             _prune_deleted_backups(self.path.parent / "deleted_conversations")
         except Exception:
             pass
 
+    def _inflight_path(self) -> Path:
+        return self.path.with_name(f"{self.path.name}.inflight")
+
+    def _discard_inflight_locked(self) -> None:
+        self._inflight = {}
+        self._inflight_dirty = False
+        try:
+            self._inflight_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _apply_inflight_locked(self) -> int:
+        """Merge a matching-generation inflight snapshot into memory.
+
+        Returns the number of streaming assistant messages it refreshed. A
+        stale snapshot (from before a newer durable save) is simply removed.
+        """
+        path = self._inflight_path()
+        try:
+            if not path.is_file():
+                return 0
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._discard_inflight_locked()
+            return 0
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if (
+            not isinstance(raw, dict)
+            or raw.get("generation") != self._generation
+            or not isinstance(entries, dict)
+        ):
+            self._discard_inflight_locked()
+            return 0
+        applied = 0
+        for conversation_id, snapshots in entries.items():
+            if not isinstance(conversation_id, str) or not isinstance(snapshots, dict):
+                continue
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                continue
+            messages = conv.get("messages")
+            if not isinstance(messages, list):
+                continue
+            for message_id, snapshot in snapshots.items():
+                if not isinstance(message_id, str) or not isinstance(snapshot, dict):
+                    continue
+                if snapshot.get("status") != "streaming":
+                    continue
+                found = False
+                for msg in messages:
+                    if isinstance(msg, dict) and msg.get("id") == message_id:
+                        if msg.get("status") == "streaming":
+                            msg.clear()
+                            msg.update(copy.deepcopy(snapshot))
+                            applied += 1
+                        found = True
+                        break
+                if not found:
+                    messages.append(copy.deepcopy(snapshot))
+                    applied += 1
+        if applied == 0:
+            self._discard_inflight_locked()
+        return applied
+
     def _load(self) -> None:
         with self._lock:
             if not self.path.exists():
+                self._discard_inflight_locked()
                 return
             loaded = False
             try:
@@ -369,6 +446,14 @@ class ConversationStore:
                 conversations = raw.get("conversations") if isinstance(raw, dict) else None
                 if not isinstance(conversations, dict):
                     raise ValueError("conversations must be an object")
+                generation = raw.get("generation") if isinstance(raw, dict) else None
+                if (
+                    isinstance(generation, bool)
+                    or not isinstance(generation, int)
+                    or generation < 0
+                ):
+                    generation = 0
+                self._generation = generation
                 self._data = {"version": 1, "conversations": conversations}
                 loaded = True
             except Exception:
@@ -381,8 +466,13 @@ class ConversationStore:
                     self.path.replace(backup)
                 except OSError:
                     pass
+                self._generation = 0
                 self._data = {"version": 1, "conversations": {}}
-            if loaded and self._recover_interrupted_locked(self._data["conversations"]):
+            if not loaded:
+                self._discard_inflight_locked()
+                return
+            self._apply_inflight_locked()
+            if self._recover_interrupted_locked(self._data["conversations"]):
                 # Persist the recovery so later reloads see the same state even
                 # if this process is killed again before the next turn starts.
                 try:
@@ -424,16 +514,26 @@ class ConversationStore:
 
     def _save_locked(self) -> None:
         temp: Optional[Path] = None
+        next_generation = self._generation + 1
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.path.with_name(f"{self.path.name}.tmp-{uuid.uuid4().hex[:10]}")
-            payload = json.dumps(self._data, ensure_ascii=False, separators=(",", ":"))
+            payload = json.dumps(
+                {
+                    "version": 1,
+                    "generation": next_generation,
+                    "conversations": self._data["conversations"],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
             with temp.open("w", encoding="utf-8", newline="\n") as fh:
                 fh.write(payload)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(temp, self.path)
-            self._last_delta_save = time.monotonic()
+            self._generation = next_generation
+            self._discard_inflight_locked()
         except OSError as exc:
             if temp is not None:
                 try:
@@ -443,6 +543,55 @@ class ConversationStore:
             raise BackendUnavailable(
                 f"Could not persist conversations: {exc}", "store_error"
             ) from exc
+
+    def _write_inflight_locked(self, now: Optional[float] = None) -> None:
+        if not self._inflight_dirty:
+            return
+        self._last_inflight_save = time.monotonic() if now is None else now
+        temp: Optional[Path] = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_name(
+                f"{self.path.name}.inflight.tmp-{uuid.uuid4().hex[:10]}"
+            )
+            payload = json.dumps(
+                {
+                    "version": 1,
+                    "generation": self._generation,
+                    "entries": self._inflight,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            with temp.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+                fh.flush()
+            os.replace(temp, self._inflight_path())
+            self._inflight_dirty = False
+        except OSError:
+            # Inflight snapshots are an optimization for crash recovery, not
+            # authoritative state; a failed write must not break the live turn.
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _snapshot_inflight_locked(
+        self, conversation_id: str, msg: dict[str, Any]
+    ) -> None:
+        if msg.get("status") != "streaming":
+            # Late updates against an already-terminal message keep their old
+            # durable semantics instead of being treated as a streaming hint.
+            self._save_locked()
+            return
+        self._inflight.setdefault(conversation_id, {})[
+            str(msg.get("id") or "")
+        ] = copy.deepcopy(msg)
+        self._inflight_dirty = True
+        now = time.monotonic()
+        if now - self._last_inflight_save >= INFLIGHT_SAVE_INTERVAL_SECONDS:
+            self._write_inflight_locked(now)
 
     def _public_conversation_locked(self, conv: dict[str, Any]) -> dict[str, Any]:
         """Metadata view (no message bodies): messages load via list_messages."""
@@ -708,11 +857,10 @@ class ConversationStore:
                 return
             msg["content"] = str(msg.get("content") or "") + text
             conv["updated_at"] = _now_secs()
-            # Token deltas arrive at ~12 Hz; coalesce disk writes while keeping
-            # the in-memory history exact for live reloads. Terminal/status/tool
-            # events save immediately.
-            if time.monotonic() - self._last_delta_save >= 0.5:
-                self._save_locked()
+            # Token deltas arrive at ~12 Hz; keep live in-memory history exact
+            # and mirror only a throttled inflight snapshot. Terminal/approval
+            # events perform a full durable save.
+            self._snapshot_inflight_locked(conversation_id, msg)
 
     def record_status(self, conversation_id: str, message_id: str, text: str) -> None:
         with self._lock:
@@ -721,7 +869,7 @@ class ConversationStore:
                 return
             msg["status_text"] = text or None
             conv["updated_at"] = _now_secs()
-            self._save_locked()
+            self._snapshot_inflight_locked(conversation_id, msg)
 
     def record_tool_call(
         self,
@@ -758,7 +906,7 @@ class ConversationStore:
                     }
                 )
             conv["updated_at"] = _now_secs()
-            self._save_locked()
+            self._snapshot_inflight_locked(conversation_id, msg)
 
     def record_tool_result(
         self,
@@ -796,7 +944,7 @@ class ConversationStore:
                     }
                 )
             conv["updated_at"] = _now_secs()
-            self._save_locked()
+            self._snapshot_inflight_locked(conversation_id, msg)
 
     def record_approval_request(
         self,

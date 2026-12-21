@@ -75,13 +75,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `get_attachment`, `study_state`, `study_action`, `list_models`, `set_model`,
   `unload_model`, `get_settings`, `update_settings`, `delete_conversation`.
 - `runtime/agents_backend.py`:
-  - `ConversationStore` persists `conversations.json` under `data_dir/agents/`.
-    `append_user_message(..., attachments=None)` persists attachments;
-    `agent_history` includes prior user messages' `image`/`image_name` metadata
-    from stored attachments. `delete_conversation` backs up + removes + rolls
-    back on save failure; `_prune_deleted_backups` caps `deleted_conversations/`
-    at 50 newest backups and 30 days on store load and each delete.
-    `referenced_attachment_ids()` feeds upload pruning.
+  - `ConversationStore` persists `conversations.json` under `data_dir/agents/`
+    with a top-level `generation`; full fsynced saves happen for
+    conversation/user/terminal/approval mutations, while non-terminal streaming
+    updates mirror a throttled small `conversations.json.inflight` snapshot
+    merged on reload before interrupted-turn recovery (stale generations are
+    discarded). `append_user_message(..., attachments=None)` persists
+    attachments; `agent_history` includes prior user messages'
+    `image`/`image_name` metadata from stored attachments.
+    `delete_conversation` backs up + removes + rolls back on save failure;
+    `_prune_deleted_backups` caps `deleted_conversations/` at 50 newest backups
+    and 30 days on store load and each delete. `referenced_attachment_ids()`
+    feeds upload pruning.
   - `AgentsBackend` lazily prunes unreferenced uploads older than 30 days on
     startup and (throttled) before uploads; referenced message attachments stay.
   - `_configure_parth_dirs(P, data_root)` points `P.DATA_DIR`, `P.CHATS_DIR`,
@@ -286,7 +291,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
   agents before ready (keep health probe honest, consider idle/lazy costs).
 - Batch plan (implement one at a time): 1) lazy markdown/KaTeX (done);
   2) disk bounds for uploads/deleted backups (done); 3) conversation store write
-  amplification; 4) attachment preview cache/downscaling; 5) conversation
+  amplification (done); 4) attachment preview cache/downscaling; 5) conversation
   features (rename/search, export/import, study due badges); 6) agent quality
   follow-ups (PARTH streaming/slash-command parity, NALA eval telemetry).
 - Batch 1 done (`docs/AGENT_NOTES.md` updated): split heavy markdown stack into
@@ -304,6 +309,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `tests/test_runtime_storage_bounds.py`; `python -m pytest -q tests`: 1046
   passed / 2 skipped; Ruff clean. Rebuilt/reinstalled/relaunched app; no protocol
   changes.
+- Batch 3 done: `ConversationStore` now reserves full durable fsynced
+  `conversations.json` saves (with additive top-level `generation`) for
+  conversation/user/terminal/approval mutations. Streaming `record_delta`,
+  `record_status`, `record_tool_call`, `record_tool_result` update memory and
+  write only a throttled (0.5s) small `conversations.json.inflight` snapshot for
+  the active streaming message; failed snapshots are best effort and never break
+  a turn. Reload merges matching-generation inflight state before interrupted
+  recovery (appending a message if needed); stale-generation sidecars are
+  ignored/removed so terminal/approval saves always win. New tests
+  `tests/test_runtime_conversation_store_writes.py`; `python -m pytest -q tests`:
+  1051 passed / 2 skipped; Ruff clean. Rebuilt/reinstalled/relaunched app; no
+  protocol changes.
 
 ## Research backlog / ideas (validate before implementing)
 
