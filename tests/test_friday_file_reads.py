@@ -6,15 +6,16 @@ answered "Unit 2_KBR_FFs.pdf" with "KBR = Key Block Registers" the same way.
 """
 
 import pytest
-
-import parth_ui as ui
+from parth_turn_harness import ParthTurnHarness
 
 
 @pytest.fixture
 def server(parth, monkeypatch):
-    monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui.P, "context_message", lambda *a, **k: {"role": "system", "content": ""})
-    return ui
+    harness = ParthTurnHarness(parth)
+    monkeypatch.setattr(
+        harness.P, "context_message", lambda *a, **k: {"role": "system", "content": ""}
+    )
+    return harness
 
 
 class _Fn:
@@ -187,8 +188,8 @@ class TestTheTurnIsRetried:
         assert "number systems" not in reply
 
 
-def test_the_system_prompt_forbids_describing_a_file_from_its_name():
-    prompt = ui.P.system_prompt()
+def test_the_system_prompt_forbids_describing_a_file_from_its_name(server):
+    prompt = server.P.system_prompt()
 
     assert "filename" in prompt.lower()
     assert "read" in prompt.lower()

@@ -7,8 +7,6 @@ from types import SimpleNamespace
 import pytest
 import stt
 
-import parth_ui as ui
-
 
 def test_decode_payload_accepts_base64_and_mime():
     blob = b"RIFFfakewav"
@@ -234,48 +232,3 @@ def test_transcribe_never_raises_on_engine_error(monkeypatch):
     text, err = stt.transcribe("clip.webm")
 
     assert text == "" and "decoder exploded" in err
-
-
-def test_stt_result_reports_a_missing_engine(monkeypatch):
-    monkeypatch.setattr(ui, "stt", None)
-
-    code, payload = ui.stt_result({})
-
-    assert code == 200 and payload["ok"] is False
-    assert "not installed" in payload["error"]
-
-
-def test_stt_result_rejects_bad_payload(monkeypatch):
-    fake = SimpleNamespace(
-        decode_payload=lambda data: (b"", "", "bad audio data"),
-        suffix_for=lambda mime: ".wav",
-        transcribe=lambda path: ("", "unused"),
-    )
-    monkeypatch.setattr(ui, "stt", fake)
-
-    code, payload = ui.stt_result({"audio": "x"})
-
-    assert code == 400 and payload["error"] == "bad audio data"
-
-
-def test_stt_result_writes_a_temp_file_and_returns_text(monkeypatch, tmp_path):
-    seen = {}
-
-    def transcribe(path):
-        seen["path"] = path
-        seen["exists"] = __import__("pathlib").Path(path).is_file()
-        seen["bytes"] = __import__("pathlib").Path(path).read_bytes()
-        return "turn on the lights", ""
-
-    fake = SimpleNamespace(
-        decode_payload=lambda data: (b"audio-bytes", "audio/webm", ""),
-        suffix_for=lambda mime: ".webm",
-        transcribe=transcribe,
-    )
-    monkeypatch.setattr(ui, "stt", fake)
-
-    code, payload = ui.stt_result({"audio": "unused"})
-
-    assert code == 200 and payload == {"ok": True, "text": "turn on the lights", "error": ""}
-    assert seen["exists"] and seen["bytes"] == b"audio-bytes"
-    assert seen["path"].endswith(".webm")

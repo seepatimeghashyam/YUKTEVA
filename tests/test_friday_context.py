@@ -1,6 +1,6 @@
 """Token-aware context fitting before each model call."""
 
-import parth_ui as ui
+from runtime.agents_backend import _looks_cut_off
 
 
 def _chunk(content=""):
@@ -216,7 +216,8 @@ def test_stream_reply_does_not_shrink_the_callers_history(parth, monkeypatch):
     assert messages[1]["content"] == big
 
 
-def test_ui_run_turn_fits_history_before_streaming(parth, monkeypatch):
+def test_ui_run_turn_fits_history_before_streaming(turn_harness, monkeypatch):
+    P = turn_harness.P
     calls = []
 
     def spy(messages, system_text, ctx_text):
@@ -227,19 +228,18 @@ def test_ui_run_turn_fits_history_before_streaming(parth, monkeypatch):
         def chat(self, **_kw):
             return iter([_chunk("hi")])
 
-    monkeypatch.setitem(ui.STATE, "messages", [])
-    monkeypatch.setitem(ui.STATE, "summary", "")
-    monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setattr(ui.P, "auto_image_for", lambda *_a, **_k: ("", "", ""))
-    monkeypatch.setattr(ui.P, "auto_web_context", lambda *_a, **_k: "")
-    monkeypatch.setattr(ui.P, "needs_web", lambda *_a, **_k: False)
-    monkeypatch.setattr(ui.P, "fit_for_call", spy)
-    monkeypatch.setattr(ui.P, "context_message",
+    monkeypatch.setitem(turn_harness.STATE, "messages", [])
+    monkeypatch.setitem(turn_harness.STATE, "summary", "")
+    monkeypatch.setattr(P, "auto_web_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(P, "needs_web", lambda *_a, **_k: False)
+    monkeypatch.setattr(P, "auto_file_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(P, "fit_for_call", spy)
+    monkeypatch.setattr(P, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(ui.P, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(ui.P, "chat_stream", lambda **_kw: iter([_chunk("hi")]))
+    monkeypatch.setattr(P, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(P, "chat_stream", lambda **_kw: iter([_chunk("hi")]))
 
-    ui.run_turn("hello")
+    turn_harness.run_turn("hello")
 
     assert calls and calls[0][0] == "stable"
 
@@ -329,18 +329,19 @@ def test_stream_reply_retries_without_thinking_when_it_answers_nothing(parth, mo
 
 
 # ------------------------------------------------- the thinking switch reaches the call
-def _wire_turn(monkeypatch, stream):
-    """Point one UI turn at a fake model, with no real screen, web or disk access."""
-    monkeypatch.setitem(ui.STATE, "messages", [])
-    monkeypatch.setitem(ui.STATE, "summary", "")
-    monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setattr(ui.P, "auto_image_for", lambda *_a, **_k: ("", "", ""))
-    monkeypatch.setattr(ui.P, "auto_web_context", lambda *_a, **_k: "")
-    monkeypatch.setattr(ui.P, "needs_web", lambda *_a, **_k: False)
-    monkeypatch.setattr(ui.P, "context_message",
+def _wire_turn(harness, monkeypatch, stream):
+    """Point one PARTH turn at a fake model, with no real screen, web or disk access."""
+    P = harness.P
+    monkeypatch.setitem(harness.STATE, "messages", [])
+    monkeypatch.setitem(harness.STATE, "summary", "")
+    monkeypatch.setattr(P, "auto_image_for", lambda *_a, **_k: ("", "", ""))
+    monkeypatch.setattr(P, "auto_web_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(P, "needs_web", lambda *_a, **_k: False)
+    monkeypatch.setattr(P, "auto_file_context", lambda *_a, **_k: "")
+    monkeypatch.setattr(P, "context_message",
                         lambda *_a, **_k: {"role": "system", "content": "volatile"})
-    monkeypatch.setattr(ui.P, "system_prompt", lambda: "stable")
-    monkeypatch.setattr(ui.P, "chat_stream", stream)
+    monkeypatch.setattr(P, "system_prompt", lambda: "stable")
+    monkeypatch.setattr(P, "chat_stream", stream)
 
 
 def test_chat_stream_forwards_think_off_for_one_call(parth, monkeypatch):
@@ -360,18 +361,19 @@ def test_chat_stream_forwards_think_off_for_one_call(parth, monkeypatch):
     assert seen["think"] is False
 
 
-def test_ui_run_turn_retries_without_thinking_when_it_answers_nothing(parth, monkeypatch):
+def test_ui_run_turn_retries_without_thinking_when_it_answers_nothing(turn_harness, monkeypatch):
+    P = turn_harness.P
     thinks = []
 
     def fake_stream(**kw):
         thinks.append(kw.get("think"))
         return iter([_chunk("" if len(thinks) == 1 else "answer")])
 
-    _wire_turn(monkeypatch, fake_stream)
-    monkeypatch.setitem(parth.state, "think", True)
-    monkeypatch.setitem(parth.state, "think_ok", True)
+    _wire_turn(turn_harness, monkeypatch, fake_stream)
+    monkeypatch.setitem(P.state, "think", True)
+    monkeypatch.setitem(P.state, "think_ok", True)
 
-    text, _trace = ui.run_turn("hello")
+    text, _trace = turn_harness.run_turn("hello")
 
     assert thinks == [None, False]
     assert text == "answer"
@@ -384,48 +386,50 @@ def _tok_chunk(text, count):
     return chunk
 
 
-def test_ui_continues_an_answer_that_hits_the_reply_limit(parth, monkeypatch):
+def test_ui_continues_an_answer_that_hits_the_reply_limit(turn_harness, monkeypatch):
+    P = turn_harness.P
     calls = []
 
     def fake_stream(**kw):
         calls.append(kw)
         if len(calls) == 1:
-            return iter([_tok_chunk("First half of the answer", parth.MAX_REPLY_TOKENS)])
+            return iter([_tok_chunk("First half of the answer", P.MAX_REPLY_TOKENS)])
         return iter([_tok_chunk("and the rest.", 3)])
 
-    _wire_turn(monkeypatch, fake_stream)
+    _wire_turn(turn_harness, monkeypatch, fake_stream)
 
-    text, _trace = ui.run_turn("explain it")
+    text, _trace = turn_harness.run_turn("explain it")
 
     assert text == "First half of the answer\n\nand the rest."
     assert len(calls) == 2
     joined = " ".join(m.get("content", "") for m in calls[1]["messages"])
     assert "cut off" in joined          # told to continue, not to start over
-    assert ui.STATE["messages"][-1]["content"] == text
+    assert turn_harness.STATE["messages"][-1]["content"] == text
 
 
-def test_a_finished_answer_is_not_continued_even_at_the_cap(parth, monkeypatch):
+def test_a_finished_answer_is_not_continued_even_at_the_cap(turn_harness, monkeypatch):
+    P = turn_harness.P
     calls = []
 
     def fake_stream(**kw):
         calls.append(kw)
-        return iter([_tok_chunk("All done.", parth.MAX_REPLY_TOKENS)])
+        return iter([_tok_chunk("All done.", P.MAX_REPLY_TOKENS)])
 
-    _wire_turn(monkeypatch, fake_stream)
+    _wire_turn(turn_harness, monkeypatch, fake_stream)
 
-    text, _trace = ui.run_turn("hi")
+    text, _trace = turn_harness.run_turn("hi")
 
     assert text == "All done."
     assert len(calls) == 1
 
 
 def test_a_reply_that_stops_mid_sentence_is_recognised(parth):
-    assert ui._looks_cut_off("the table shows") is True
-    assert ui._looks_cut_off("that is the whole answer.") is False
-    assert ui._looks_cut_off("") is False
+    assert _looks_cut_off("the table shows") is True
+    assert _looks_cut_off("that is the whole answer.") is False
+    assert _looks_cut_off("") is False
 
 
-def test_a_settled_partial_answer_is_not_continued_at_the_cap(parth, monkeypatch):
+def test_a_settled_partial_answer_is_not_continued_at_the_cap(turn_harness, monkeypatch):
     # The partial note ends "...and N more" - no sentence punctuation - so the
     # cut-off detector fired on policy text and _extend_answer asked the model
     # to continue a reply the settle rules had just replaced.
@@ -433,9 +437,9 @@ def test_a_settled_partial_answer_is_not_continued_at_the_cap(parth, monkeypatch
 
     def fake_stream(**kw):
         calls.append(kw)
-        return iter([_tok_chunk("The notes cover", parth.MAX_REPLY_TOKENS)])
+        return iter([_tok_chunk("The notes cover", turn_harness.P.MAX_REPLY_TOKENS)])
 
-    _wire_turn(monkeypatch, fake_stream)
+    _wire_turn(turn_harness, monkeypatch, fake_stream)
 
     def fake_files(_query, _on_status=None, ledger=None):
         if ledger is not None:
@@ -445,9 +449,9 @@ def test_a_settled_partial_answer_is_not_continued_at_the_cap(parth, monkeypatch
             ledger.note(paths[1], "snippet", "app", 600)
         return "[FILES NOW - partial]"
 
-    monkeypatch.setattr(parth, "auto_file_context", fake_files)
+    monkeypatch.setattr(turn_harness.P, "auto_file_context", fake_files)
 
-    text, _trace = ui.run_turn("summarise every file in this folder")
+    text, _trace = turn_harness.run_turn("summarise every file in this folder")
 
     assert len(calls) == 1                      # no continuation round
     assert text.endswith("and 1 more")           # the settled note, not a new piece

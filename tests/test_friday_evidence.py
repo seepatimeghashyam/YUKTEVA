@@ -12,8 +12,6 @@ inherit or reset each other's evidence.
 
 import pytest
 
-import parth_ui as ui
-
 NEEDS_READ = "summarise the notes in that folder"
 
 
@@ -900,10 +898,11 @@ def test_the_console_path_names_partial_reads(parth, tmp_path, monkeypatch):
     assert parth.PARTIAL_NOTE in history[-1]["content"]
 
 
-def test_the_browser_path_names_partial_reads(parth, tmp_path, monkeypatch):
+def test_the_browser_path_names_partial_reads(turn_harness, tmp_path, monkeypatch):
+    parth = turn_harness.P
     note = _write(tmp_path, "unit 4.txt", "Unit 4 : Structure of Computers")
-    monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui, "persist_chat", lambda *a, **k: None)
+    monkeypatch.setitem(turn_harness.STATE, "messages", [])
+    monkeypatch.setitem(turn_harness.STATE, "summary", "")
     monkeypatch.setattr(parth, "can_see_images", lambda: False)
     monkeypatch.setattr(parth, "auto_file_context", _opening_context(parth, note))
     monkeypatch.setattr(parth, "auto_web_context", lambda *a, **k: "")
@@ -913,7 +912,7 @@ def test_the_browser_path_names_partial_reads(parth, tmp_path, monkeypatch):
                         _scripted("I read every file in full.",
                                   "Still only the openings."))
 
-    text, _trace = ui.run_turn("summarise every file in this folder")
+    text, _trace = turn_harness.run_turn("summarise every file in this folder")
 
     assert parth.PARTIAL_NOTE in text
 

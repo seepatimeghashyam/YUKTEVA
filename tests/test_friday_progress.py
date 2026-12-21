@@ -1,15 +1,16 @@
 """Repeated and promise-only replies are detected and retried instead of shown twice."""
 
 import pytest
-
-import parth_ui as ui
+from parth_turn_harness import ParthTurnHarness
 
 
 @pytest.fixture
 def server(parth, monkeypatch):
-    monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui.P, "context_message", lambda *a, **k: {"role": "system", "content": ""})
-    return ui
+    harness = ParthTurnHarness(parth)
+    monkeypatch.setattr(
+        harness.P, "context_message", lambda *a, **k: {"role": "system", "content": ""}
+    )
+    return harness
 
 
 class _Msg:
@@ -39,36 +40,36 @@ def _scripted(*texts):
     return stream
 
 
-def test_is_continuation_accepts_short_approvals():
+def test_is_continuation_accepts_short_approvals(parth):
     for text in ("yes", "yes, do it", "go ahead", "Continue!", "okay proceed", "keep going."):
-        assert ui.P.is_continuation(text), text
+        assert parth.is_continuation(text), text
     for text in ("yes but check the logs first", "what is next", "no", ""):
-        assert not ui.P.is_continuation(text), text
+        assert not parth.is_continuation(text), text
 
 
-def test_promises_action_finds_the_offer():
-    assert ui.P.promises_action("I'll scan those folders for you.")
-    assert ui.P.promises_action("Let me search the web for that.")
-    assert not ui.P.promises_action("I'll think about it.")
-    assert not ui.P.promises_action("Should I search the web?")
+def test_promises_action_finds_the_offer(parth):
+    assert parth.promises_action("I'll scan those folders for you.")
+    assert parth.promises_action("Let me search the web for that.")
+    assert not parth.promises_action("I'll think about it.")
+    assert not parth.promises_action("Should I search the web?")
 
 
-def test_plan_only_is_detected():
-    assert ui.P.is_plan_only("Sure, let me check the internet for that.")
-    assert ui.P.is_plan_only("Alright, I'll look through the files.")
-    assert not ui.P.is_plan_only("The files are in the project folder.")
-    assert not ui.P.is_plan_only("Let me check - is that what you meant?")
-    assert not ui.P.is_plan_only("Alright, I checked: 19.7 GB free on C.")
+def test_plan_only_is_detected(parth):
+    assert parth.is_plan_only("Sure, let me check the internet for that.")
+    assert parth.is_plan_only("Alright, I'll look through the files.")
+    assert not parth.is_plan_only("The files are in the project folder.")
+    assert not parth.is_plan_only("Let me check - is that what you meant?")
+    assert not parth.is_plan_only("Alright, I checked: 19.7 GB free on C.")
 
 
-def test_similar_reply_compares_word_sets():
+def test_similar_reply_compares_word_sets(parth):
     a = "Spain won the 2026 World Cup after beating Argentina."
-    assert ui.P.similar_reply(a, "Spain won the 2026 World Cup after beating Argentina.")
-    assert ui.P.similar_reply(a, "Spain won the 2026 World Cup, beating Argentina.")
-    assert not ui.P.similar_reply(a, "It is 22 degrees and sunny in Tokyo.")
+    assert parth.similar_reply(a, "Spain won the 2026 World Cup after beating Argentina.")
+    assert parth.similar_reply(a, "Spain won the 2026 World Cup, beating Argentina.")
+    assert not parth.similar_reply(a, "It is 22 degrees and sunny in Tokyo.")
 
 
-def test_last_assistant_text_skips_tool_rows():
+def test_last_assistant_text_skips_tool_rows(parth):
     msgs = [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "first"},
@@ -76,10 +77,10 @@ def test_last_assistant_text_skips_tool_rows():
         {"role": "assistant", "content": "latest"},
     ]
 
-    assert ui.P.last_assistant_text(msgs) == "latest"
+    assert parth.last_assistant_text(msgs) == "latest"
 
 
-def test_similar_reply_catches_a_reworded_rerun():
+def test_similar_reply_catches_a_reworded_rerun(parth):
     """The real loop scored 0.79 word overlap, under the old 0.85 bar."""
     a = ("Alright, Meghashyam. You want the raw stuff without the repetition? Here we go.\n\n"
          "Damn it. Damn the endless code, damn the looming deadlines, damn this battery "
@@ -94,10 +95,10 @@ def test_similar_reply_catches_a_reworded_rerun():
          "curse at the universe for making things so complicated.\n\n"
          "Now... are we done with this rant? Or do you want me to help you tackle something actual?")
 
-    assert ui.P.similar_reply(b, a)
+    assert parth.similar_reply(b, a)
 
 
-def test_similar_reply_allows_a_new_answer_on_the_same_topic():
+def test_similar_reply_allows_a_new_answer_on_the_same_topic(parth):
     a = ("The battery lasts about six hours under light load. Charging from empty takes "
          "roughly ninety minutes with the supplied adapter. Heavy gaming cuts both numbers "
          "down sharply.")
@@ -105,7 +106,7 @@ def test_similar_reply_allows_a_new_answer_on_the_same_topic():
          "Keep it plugged in while gaming, because the adapter supplies more than the "
          "battery alone can deliver.")
 
-    assert not ui.P.similar_reply(b, a)
+    assert not parth.similar_reply(b, a)
 
 
 def test_a_stopped_turn_is_dropped_and_never_saved(server, monkeypatch):
@@ -256,7 +257,7 @@ def test_switched_off_tools_keep_the_repeat_guard_but_no_tool_nudges(server, mon
                for m in stream.calls[1]["messages"])
 
 
-def test_without_last_assistant_removes_only_the_newest_reply():
+def test_without_last_assistant_removes_only_the_newest_reply(parth):
     msgs = [
         {"role": "user", "content": "a"},
         {"role": "assistant", "content": "old answer"},
@@ -265,19 +266,19 @@ def test_without_last_assistant_removes_only_the_newest_reply():
         {"role": "tool", "tool_name": "x", "content": "data"},
     ]
 
-    out = ui.P.without_last_assistant(msgs)
+    out = parth.without_last_assistant(msgs)
 
     assert [m["content"] for m in out] == ["a", "old answer", "b", "data"]
     assert msgs[-2]["content"] == "new answer"      # the saved chat is untouched
 
 
 @pytest.mark.parametrize("text", ["say that again", "repeat it", "what did you just say"])
-def test_asked_to_repeat_is_respected(text):
-    assert ui.P.asked_to_repeat(text)
+def test_asked_to_repeat_is_respected(parth, text):
+    assert parth.asked_to_repeat(text)
 
 
-def test_asked_to_repeat_ignores_a_normal_request():
-    assert not ui.P.asked_to_repeat("show me the files in Downloads")
+def test_asked_to_repeat_ignores_a_normal_request(parth):
+    assert not parth.asked_to_repeat("show me the files in Downloads")
 
 
 def test_open_chat_forgets_the_previous_web_topic(server):

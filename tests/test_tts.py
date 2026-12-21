@@ -3,14 +3,10 @@
 import io
 import json
 import sys
-import threading
 import wave
-from types import SimpleNamespace
 
 import pytest
 import tts_speak
-
-import parth_ui as ui
 
 
 @pytest.mark.parametrize("requested,sherpa,model,sapi,expected", [
@@ -36,89 +32,6 @@ def test_probe_prints_one_json_line(monkeypatch, capsys):
 
     out = capsys.readouterr().out.strip()
     assert json.loads(out)["engine"] == "sapi"
-
-
-def test_server_probe_is_in_process(monkeypatch):
-    """Probing must not spawn a second Python: sherpa is imported here anyway."""
-    monkeypatch.setattr(ui.tts_speak, "pick_engine", lambda *a: "neural")
-    monkeypatch.setattr(ui.tts_speak, "_engine_label", lambda _e: "Neural voice (v.onnx)")
-
-    def no_spawn(*_a, **_k):
-        raise AssertionError("_probe must not spawn a subprocess")
-
-    monkeypatch.setattr(ui.subprocess, "run", no_spawn)
-
-    engine, label = ui.TTS.__new__(ui.TTS)._probe()
-
-    assert engine == "neural" and "v.onnx" in label
-
-
-def test_server_probe_falls_back_when_the_backend_raises(monkeypatch):
-    def boom(*_a):
-        raise RuntimeError("sherpa broke")
-
-    monkeypatch.setattr(ui.tts_speak, "pick_engine", boom)
-
-    assert ui.TTS.__new__(ui.TTS)._probe() == ("none", "none")
-
-
-def test_neural_speak_keeps_one_warm_engine(monkeypatch):
-    built, seen = [], []
-
-    class FakeAudio:
-        samples = [0.0, 0.5]
-        sample_rate = 22050
-
-    class FakeEngine:
-        def __init__(self):
-            built.append(1)
-
-        def generate(self, text, sid=0, speed=1.0):
-            seen.append((text, sid, speed))
-            return FakeAudio()
-
-    monkeypatch.setattr(ui.tts_speak, "build_neural", lambda: FakeEngine())
-    tts = ui.TTS.__new__(ui.TTS)
-    tts.backend, tts.voice, tts.speed, tts.label = "neural", "neural", 1.0, "x"
-    tts._neural, tts._neural_lock = None, threading.Lock()
-
-    first, mime = tts.speak("hello *world*")
-    tts.speak("again")
-
-    assert first.startswith(b"RIFF") and mime == "audio/wav"
-    assert len(built) == 1
-    assert seen[0][0] == "hello world"
-    assert seen[1][0] == "again"
-
-
-def test_prewarm_voice_loads_tts_then_stt(monkeypatch):
-    calls = []
-    monkeypatch.setattr(ui, "TTS_ENGINE", SimpleNamespace(
-        backend="neural", _neural_audio=lambda text: calls.append("tts")))
-    monkeypatch.setattr(ui, "stt", SimpleNamespace(
-        available=lambda: True, _load=lambda: calls.append("stt")))
-
-    ui.prewarm_voice()
-
-    assert calls == ["tts", "stt"]
-
-
-def test_sapi_speak_passes_voice_and_rate(monkeypatch):
-    seen = {}
-
-    class _Done:
-        stdout = b"RIFFyyyy"
-
-    def run(cmd, **kw):
-        seen["cmd"] = cmd
-        return _Done()
-
-    monkeypatch.setattr(ui.subprocess, "run", run)
-    tts = ui.TTS.__new__(ui.TTS)
-    tts.backend, tts.voice, tts.speed = "sapi", "voice-id", 1.2
-
-    assert tts.speak("hi")[0] == b"RIFFyyyy"
-    assert seen["cmd"][-2:] == ["voice-id", "210"]
 
 
 def test_find_piper_discovers_a_voice_folder(tmp_path, monkeypatch):

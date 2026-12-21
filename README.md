@@ -86,17 +86,11 @@ python -m runtime.server --journal-file .jarvis/turn_events.jsonl
 The sidecar prints one `YUKTEVA_RUNTIME_READY {...}` line with host, port and
 (if auto-generated) token. All API requests require that bearer token.
 
-### Legacy browser UI (deprecated)
+### Desktop UI
 
-`PARTH/parth_ui.py` + `PARTH/chat.html` remain available for PARTH voice/upload
-and screen-capture workflows that have not yet been ported to the desktop app:
-
-```powershell
-python PARTH/parth_ui.py        # http://127.0.0.1:8765
-```
-
-It is kept only while those features reach desktop parity, and its tests remain
-in the suite.
+The Tauri desktop app is the YUKTEVA UI; the legacy PARTH browser UI
+(`PARTH/parth_ui.py` + `PARTH/chat.html`) was retired after voice, uploads,
+study, settings and conversation management reached desktop parity.
 
 ## Agents
 
@@ -104,7 +98,6 @@ in the suite.
 
 ```powershell
 python PARTH/PARTH.py           # terminal
-python PARTH/parth_ui.py        # legacy browser UI
 ```
 
 PARTH handles natural dialogue, reasoning, teaching, research, context and
@@ -127,7 +120,7 @@ knowledge management. Highlights:
   presets (`peer`, `warm`, `copilot`, `dry`, `mentor`).
 - **Terminal commands:** `/body`, `/persona`, `/vibe`, `/think`, `/model`,
   `/ctx`, `/memory`, `/chats`, `/image`, `/screen`, `/study`, `/unload`.
-- **Voice (legacy UI):** optional local speech-to-text with faster-whisper and
+- **Voice:** optional local speech-to-text with faster-whisper and
   offline/OS text-to-speech through `PARTH/stt.py` and `PARTH/tts_speak.py`.
 
 ### NALA — engineering and execution
@@ -191,7 +184,7 @@ at ~28.6 tok/s. Only one model fits in VRAM at a time, so run NALA *or* PARTH.
 desktop/                Tauri 2 + React shell, Rust supervisor, packaging
 runtime/                Loopback-only HTTP/SSE sidecar (Python)
 shared/                 Guard, operation journal, turn journal
-PARTH/                  Conversational agent, personas, docs index, legacy UI
+PARTH/                  Conversational agent, personas, docs index, voice helpers
 NALA/                   Engineering agent, process runner, scorecard
 tests/                  Python test suite (runtime, agents, security, packaging)
 docs/RUNTIME_PROTOCOL.md     Frozen v1 runtime wire protocol
@@ -212,12 +205,10 @@ From `desktop/`: `npm run check`, `npm test`, `npm run build`, and
 ## Safety and privacy
 
 - Everything runs locally through Ollama. No telemetry, no accounts.
-- Desktop runtime and the legacy browser UI bind to loopback only; the runtime
-  requires a per-launch bearer token and the legacy UI uses a per-launch token
-  plus same-origin JSON and Host checks.
+- The runtime sidecar binds to loopback only and requires a per-launch bearer
+  token; the desktop app talks to it through the Rust bridge.
 - Untrusted web/file content is wrapped as data and taints the turn; protected
-  commands and edits require explicit approval (desktop) or confirmation
-  (terminal/legacy UI).
+  commands and edits require explicit approval.
 - Edits are transactional, preserve original newlines/encoding, reject binary
   files, and are snapshotted for `/undo`. Auto-commit is off by default.
 - Outbound page reads pin DNS and re-validate redirects (SSRF guard).

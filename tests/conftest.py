@@ -55,6 +55,14 @@ def parth(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def turn_harness(parth):
+    """Drive PARTH turns through the production runtime loop (no legacy UI)."""
+    from parth_turn_harness import ParthTurnHarness
+
+    return ParthTurnHarness(parth)
+
+
+@pytest.fixture
 def nala(tmp_path, monkeypatch):
     """Import NALA and point its working state at a throwaway project."""
     monkeypatch.setitem(NALA.state, "root", tmp_path)

@@ -358,8 +358,8 @@ refuses transcribe/speak/install with `mock_preview`; it never fakes speech.
 
 ### Legacy-parity routes (additive)
 
-These mirror the deprecated browser UI semantics without changing frozen v1
-routes. The Rust bridge wraps each one with token-safe commands.
+These mirror the retired legacy browser UI semantics without changing frozen
+v1 routes. The Rust bridge wraps each one with token-safe commands.
 
 - `POST /v1/attachments` — body `{"name": "photo.png", "data": "<base64 or
   data: URL>"}`. Validates base64, non-empty, ≤ 12 MiB, allowed image extension

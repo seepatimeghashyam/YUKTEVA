@@ -5006,7 +5006,7 @@ def bench():
 
 # ---------------------------------------------------------------- turn policy
 # What a turn does when the model answers without calling a tool. The console
-# (main) and the browser (parth_ui.run_turn) used to carry their own copy of
+# (main) and the retired browser UI used to carry their own copy of
 # these branches and their own copy of the sentences below; the order here is
 # the order the model reads them in, and the first rule that matches wins.
 #
@@ -5449,8 +5449,9 @@ def _console_turn(messages, user_text, image_name="", image_label=""):
     """One console exchange: context, retries, tools. Returns the new history.
 
     The console owns its own printing (the answer streams from inside
-    stream_reply) and its own in-place history edits. The browser's loop in
-    parth_ui.run_turn stays separate; this is the console transport.
+    stream_reply) and its own in-place history edits. The desktop runtime loop
+    in `runtime/agents_backend._parth_loop` stays separate; this is the console
+    transport.
     """
     prior_answer = last_assistant_text(messages)
     msg = {"role": "user", "content": user_text}

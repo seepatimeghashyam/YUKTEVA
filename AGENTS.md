@@ -11,7 +11,6 @@ behind one Tauri desktop app (`desktop/`) and loopback Python runtime
 - Score: `python NALA/scorecard/run_agent_evals.py`
 - NALA: `python NALA/NALA.py`
 - PARTH: `python PARTH/PARTH.py`
-- Legacy PARTH UI: `python PARTH/parth_ui.py` (kept for voice/uploads/screen capture until desktop parity)
 - Runtime sidecar: `python -m runtime.server` (`tests/test_runtime_server.py`)
 - Desktop: from `desktop/` run `npm ci`, `npm run check`, `npm test`, `npm run build`; `npm run tauri:build` builds runtime + frontend + release exe and the NSIS installer (needs NSIS 3.13 or `NSIS_PATH`)
 
@@ -22,7 +21,7 @@ behind one Tauri desktop app (`desktop/`) and loopback Python runtime
 - `runtime/` — loopback-only HTTP/SSE runtime sidecar; `shared/` — guard, turn/operation journals.
 - `docs/RUNTIME_PROTOCOL.md` — frozen v1 runtime wire protocol; `docs/DESKTOP_INTEGRATION_PLAN.md` — integration plan and measurements.
 - `docs/AGENT_NOTES.md` — living codebase map, legacy-parity notes and work log; read it before opening large files and update it when you learn something durable.
-- `PARTH/parth_ui.py` + `PARTH/chat.html` — deprecated legacy browser UI (PARTH only).
+- `tests/parth_turn_harness.py` — drives PARTH turns through the production runtime loop for turn-behaviour tests.
 - `tests/` — covers both agents, shared modules, runtime and packaging. `.github/workflows/ci.yml` runs Windows + Linux.
 
 ## Conventions

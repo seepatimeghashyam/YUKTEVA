@@ -8,8 +8,7 @@ memory notes are Unit 5. The model never called read_file at all.
 import os
 
 import pytest
-
-import parth_ui as ui
+from parth_turn_harness import ParthTurnHarness
 
 
 def _write(folder, name, text):
@@ -324,11 +323,10 @@ def _scripted(*texts):
 
 @pytest.fixture
 def live_server(parth, monkeypatch):
-    """A UI for run_turn with the real context_message, so [FILES NOW] shows up."""
-    monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setitem(ui.P.state, "tools", True)
-    return ui
+    """A runtime turn harness with the real context_message, so [FILES NOW] shows up."""
+    harness = ParthTurnHarness(parth)
+    monkeypatch.setitem(harness.P.state, "tools", True)
+    return harness
 
 
 def test_run_turn_puts_the_file_text_in_the_prompt(live_server, tmp_path, monkeypatch):

@@ -6,8 +6,9 @@ when you learn something durable or finish a slice of work. Keep it concise.
 ## Repo layout (quick map)
 
 - `PARTH/PARTH.py` — conversational agent core, tools, vision/study/docs helpers.
-- `PARTH/parth_ui.py` + `PARTH/chat.html` — deprecated legacy browser UI (reference
-  for legacy parity semantics; do not extend unless needed).
+- Legacy browser UI (`PARTH/parth_ui.py` + `PARTH/chat.html`) was retired;
+  PARTH turn tests drive the production runtime loop through
+  `tests/parth_turn_harness.py` (`turn_harness` fixture).
 - `NALA/` — engineering agent (`NALA/NALA.py` + tools/scorecard).
 - `runtime/` — loopback-only HTTP/SSE sidecar used by the desktop app.
   - `server.py` — stdlib `ThreadingHTTPServer`; auth, JSON/raw bodies, routes.
@@ -108,9 +109,10 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `runtime_settings_update`, `runtime_conversation_delete`; `runtime_message_send`
   accepts optional `attachments` normalized by `normalize_send_attachments`.
 
-## Legacy parity reference (read only the cited ranges if needed)
+## Legacy parity reference (browser UI retired; behavior notes only)
 
-- `PARTH/parth_ui.py`
+- `PARTH/parth_ui.py` (removed; line numbers below refer to the last revision
+  kept for parity reference)
   - `/api/models` (~822) -> `{models: P.list_models(), current: P.state["model"]}`
   - `/uploads/<name>` (~833) -> serves image bytes; legacy token in query.
   - `/api/study/list` (~848) -> `{subjects: P.study_list(), active: P.state["study"],
@@ -219,26 +221,59 @@ when you learn something durable or finish a slice of work. Keep it concise.
   models/user data live there).
 - Downloads for the project go under project `models/`, not opencode temp.
 - Never disable Windows Defender or add exclusions.
-- Do not retire legacy browser UI (`PARTH/parth_ui.py` + `chat.html`) until all
-  parity features are done and user confirms.
+- Legacy browser UI has been retired; the desktop app is the UI. PARTH turn
+  tests use the `turn_harness` fixture (`tests/parth_turn_harness.py`), which
+  drives production `AgentsBackend._parth_loop`.
 
 ## Work state
+
+- PARTH cleanup: removed `[BODY NOW]`/sensor injection from `context_message` and the
+  laptop/body/heat persona framing from `system_prompt`, `PARTH/persona.md`, and all
+  `PARTH/personas/*.md`. `body_status()` remains only for legacy UI status; never
+  injected into the model prompt.
+- Desktop PARTH runtime now uses full-access auto mode (`confirm=False`), so ordinary
+  `run_command` / file-write tool calls run without an approval card; protected paths
+  and untrusted-content checks can still ask.
+- Added desktop `/docs` handling in `runtime/agents_backend.py::_parth_loop` via
+  `PARTH.docs_command`; `_slash_docs` prints the same result for the console.
+- `search_docs` / search snippet evidence now records snippet character counts
+  (`_source_lengths`), so `(0 chars)` no longer appears for real snippets.
+- `_WEAK_WEB` no longer matches bare `still` / `are`; time-sensitive phrasings like
+  `is Python 3.14 still supported` still search the web.
+- PARTH model reverted to `qwen3.5-9b-text` (`NUM_CTX = 32768`); `qwythos-9b-v2`
+  was removed because it confabulated paths/file names in tool loops.
+- Tests updated: body-prompt removal, `/docs` desktop routing, search_docs snippet
+  char counts, needs_web cases; full suite 1111 passed / 2 skipped; Ruff clean.
+- Known remaining: streamed hallucinated narration can still reach the UI before a
+  native tool call is detected; desktop only routes `/docs`, not all slash commands.
 
 - Done and pushed (`605527b`, branch `feat/context-usage-and-legacy-parity`):
   context usage meter (backend usage -> wire `message.done.usage` -> persisted
   message -> UI `ContextMeter`/token detail), lightweight local voice chat
   (sherpa-onnx Moonshine/Piper, lazy install), markdown/KaTeX math rendering.
-- Legacy parity slice implemented (uncommitted): image uploads (paste/file
+- Legacy parity slice committed/pushed (`bf6dc7a`): image uploads (paste/file
   picker/drop; single image; screen capture intentionally dropped), message
   attachment thumbnails/lightbox, study panel (subjects/active/status/actions),
   model/runtime settings (model select, tools/think switches, unload), additive
   runtime routes + Rust bridge + frontend adapters + tests + protocol docs;
   conversation deletion (`DELETE /v1/conversations/{id}`, Rust command, sidebar
   two-step confirm, mock support); collapsible sidebar with persisted state and
-  `Ctrl+B`. Frontend tests 83 passing; cargo tests 13 passing.
-- Next: run full Python suite + Ruff, rebuild/reinstall/relaunch installed app,
-  verify live flows, update docs, then research optimizations/new features and
-  report; ask user before retiring legacy UI.
+  `Ctrl+B`. Frontend tests 83 passing; cargo tests 13 passing; installed app
+  rebuilt/reinstalled/relaunched.
+- Legacy browser UI retired: deleted `PARTH/parth_ui.py`, `PARTH/chat.html`,
+  `PARTH/start_parth_ui.bat` and legacy-only tests; PARTH turn tests now use
+  `tests/parth_turn_harness.py` (`turn_harness` fixture) driving production
+  `AgentsBackend._parth_loop` (context fitting, progress retries, evidence,
+  cancellation, history, context usage block). Removed legacy UI tests from
+  ops/provenance/stt/tts/reliability; docs/CI/Ruff updated. Full Python suite
+  passing, Ruff clean. No app rebuild needed (no runtime/frontend code changed).
+- Research notes (candidate optimizations/features): lazy-load markdown/KaTeX
+  in desktop (`MarkdownRenderer` statically pulls ~615 kB chunk + KaTeX CSS at
+  startup); lazily prune unreferenced uploads under
+  `journal/agents/parth/.jarvis/uploads` and cap `deleted_conversations/`
+  backups; `ConversationStore` rewrites whole `conversations.json` per append
+  (consider per-conversation files/compaction); startup warm-up imports both
+  agents before ready (keep health probe honest, consider idle/lazy costs).
 
 ## Research backlog / ideas (validate before implementing)
 

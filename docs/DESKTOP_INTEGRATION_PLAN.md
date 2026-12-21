@@ -1,13 +1,13 @@
 ﻿# YUKTEVA Desktop â†’ Main Project Integration Plan
 
 Status: **Phases 1â€“5 complete** (branch `desktop-integration`, ready to merge).
-The legacy browser UI stays as a PARTH-only fallback for voice, uploads and
-screen capture, which have not been ported to the desktop shell yet.
+The Tauri desktop app is the UI; voice, uploads, study and conversation
+management reached desktop parity, and the legacy browser UI was retired.
 
 ## Goal
 
-Make the Tauri desktop app the primary YUKTEVA UI, remove the legacy browser UI
-(`PARTH/parth_ui.py`, `PARTH/chat.html`) once parity is proven, and ship the
+Make the Tauri desktop app the primary YUKTEVA UI, retire the legacy browser UI
+(`PARTH/parth_ui.py`, `PARTH/chat.html`; now removed), and ship the
 app + real PARTH/NALA Python runtime in one Windows installer, like Ollama and
 OpenCode:
 
@@ -126,11 +126,10 @@ pieces if installer size needs trimming later.
 | UI | 81 KB hand-written HTML/JS, PARTH only | React UI: PARTH + NALA, markdown/code, history, settings |
 | Themes | Single dark theme | Obsidian dark + Ivory light; titlebar follows theme |
 | Tests | None for UI | 18 unit/interaction tests + typecheck |
-| Features to keep at parity | STT, TTS `/api/speak`, uploads, screen capture, `/api/model`, `/api/stop`, `/api/confirm`, study list | **Not yet ported** â€” required before removing legacy UI |
+| Features kept at parity | STT, TTS `/api/speak`, uploads, screen capture, `/api/model`, `/api/stop`, `/api/confirm`, study list | Voice chat, image uploads, study panel, model/settings; screen capture intentionally dropped |
 
-`PARTH/start_parth_ui.bat` was fixed to launch `PARTH/parth_ui.py` again, and
-README/AGENTS document the legacy UI as a PARTH-only fallback. Removing it is
-deferred until voice, uploads and screen capture exist in the desktop app.
+`PARTH/start_parth_ui.bat` and the legacy browser UI were removed once voice,
+uploads, study and conversation management reached desktop parity.
 
 ## Phase 2 â€” Runtime protocol (completed on `desktop-integration`)
 
@@ -317,9 +316,9 @@ Ollama (RTX 4050 Laptop, 1920x1200 @ 125%, 12 logical CPUs):
       Ollama's `pydantic_core` 5.5 MB and `python-docx`; all remain required
       for packaged web search / document features.
 - [x] Legacy browser UI decision: core chat/tool/approval parity is complete,
-      but voice, uploads and screen capture are not yet ported, so
-      `PARTH/parth_ui.py` + `PARTH/chat.html` remain as a documented legacy
-      fallback (with tests still green) instead of being deleted.
+      voice/uploads/study/settings reached desktop parity, screen capture was
+      intentionally dropped, and `PARTH/parth_ui.py` + `PARTH/chat.html` +
+      `PARTH/start_parth_ui.bat` were deleted with legacy-only tests.
 - [x] Removed stale handoff/audit/research/validation docs; README and AGENTS
       now describe the desktop-first layout, runtime, build and tests.
 - [x] Merged to `main` (fast-forward from `desktop-integration`).

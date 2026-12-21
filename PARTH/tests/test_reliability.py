@@ -1,8 +1,8 @@
 """PARTH Phase 1B reliability tests: turn-context isolation + operation journal.
 
 These exercise the real PARTH execution paths (turn_scope, console_turn,
-parth_ui.run_turn, call_tool, run_operation) against the real shared
-runtime-context and durable operation journal.
+call_tool, run_operation) against the real shared runtime-context and durable
+operation journal.
 """
 
 from __future__ import annotations
@@ -207,29 +207,6 @@ class TestTransportWrappers:
         monkeypatch.setattr(parth, "_console_turn", broken)
         with pytest.raises(RuntimeError):
             parth.console_turn([], "x")
-        assert R.current() is None
-
-    def test_ui_run_turn_uses_chat_id_as_conversation(self, parth, monkeypatch):
-        import parth_ui as ui
-        R = parth.reliability
-        seen = {}
-
-        def fake_run_turn(user_text, on_delta=None, on_status=None, image=None,
-                          image_label="", is_cancelled=None):
-            ctx = R.current()
-            seen["agent"] = ctx.agent_id if ctx else None
-            seen["conv"] = ctx.conversation_id if ctx else None
-            seen["active"] = ctx is not None
-            seen["is_cancelled"] = is_cancelled
-            return "reply", []
-
-        monkeypatch.setattr(ui, "_run_turn", fake_run_turn)
-        monkeypatch.setitem(ui.STATE, "chat_id", "chat-42")
-        token = lambda: True  # noqa: E731 - cancellation callback identity check
-        reply, trace = ui.run_turn("hi", is_cancelled=token)
-        assert reply == "reply" and trace == []
-        assert seen == {"agent": R.AGENT_ID, "conv": "chat-42", "active": True,
-                        "is_cancelled": token}
         assert R.current() is None
 
     def test_new_turn_resets_operation_ledger(self, parth):

@@ -8,17 +8,15 @@ saved chats said nothing of the kind.
 import json
 
 import pytest
-
-import parth_ui as ui
+from parth_turn_harness import ParthTurnHarness
 
 
 @pytest.fixture
 def live_server(parth, monkeypatch):
-    """run_turn with the real context_message, so [CHATS NOW] shows up."""
-    monkeypatch.setattr(ui, "STATE", {"chat_id": None, "messages": [], "summary": ""})
-    monkeypatch.setattr(ui, "persist_chat", lambda: None)
-    monkeypatch.setitem(ui.P.state, "tools", True)
-    return ui
+    """Runtime turn harness with the real context_message, so [CHATS NOW] shows up."""
+    harness = ParthTurnHarness(parth)
+    monkeypatch.setitem(harness.P.state, "tools", True)
+    return harness
 
 
 class _Chunk:

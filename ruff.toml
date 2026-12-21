@@ -12,6 +12,6 @@ select = ["E4", "E7", "E9", "F", "I"]
 # Windows resolves `PARTH` to the `PARTH/` directory (case-insensitive) and
 # `NALA` to `NALA/`, so Ruff would call them first-party there and
 # third-party on Linux, demanding a different import order on each OS. `shared`
-# and `parth_ui` are nested under `PARTH/` and repo root respectively. Naming
+# and `shared` are nested under `PARTH/` and the repo root respectively. Naming
 # them explicitly keeps Windows, Linux, and CI in agreement.
-known-first-party = ["PARTH", "NALA", "guard", "shared", "parth_ui"]
+known-first-party = ["PARTH", "NALA", "guard", "shared"]
