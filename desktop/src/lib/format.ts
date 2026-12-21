@@ -62,6 +62,19 @@ function stripMarkdown(source: string): string {
     .trim();
 }
 
+/** Compact token count for tight UI, e.g. 999, 6.2k, 33k, 1.2M. */
+export function formatTokenCount(tokens: number): string {
+  const value = Math.max(0, Number.isFinite(tokens) ? tokens : 0);
+  if (value < 1000) return String(Math.round(value));
+  if (value < 1_000_000) {
+    const thousands = value / 1000;
+    const digits = thousands < 100 ? 1 : 0;
+    return `${thousands.toFixed(digits).replace(/\.0$/, '')}k`;
+  }
+  const millions = value / 1_000_000;
+  return `${millions.toFixed(millions < 100 ? 1 : 0).replace(/\.0$/, '')}M`;
+}
+
 export function lastMessage(conversation: Conversation): Message | undefined {
   return conversation.messages[conversation.messages.length - 1];
 }

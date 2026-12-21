@@ -1,7 +1,10 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Check, Copy } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/clipboard';
 
@@ -146,8 +149,47 @@ const components: Components = {
   },
 };
 
-const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS = [rehypeHighlight];
+/**
+ * Models often write display math on a single line (`$$ ... $$`) inside a
+ * paragraph. remark-math only treats `$$` as flow math when the delimiters sit
+ * on their own lines, so normalise those into block math first while leaving
+ * fenced code blocks and inline code untouched.
+ */
+export function normalizeMathDelimiters(text: string): string {
+  if (!text.includes('$$')) return text;
+  const lines = text.split('\n');
+  const output: string[] = [];
+  let fence: string | null = null;
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (fence === null) fence = marker;
+      else if (fence === marker) fence = null;
+      output.push(line);
+      continue;
+    }
+    if (fence !== null || !line.includes('$$')) {
+      output.push(line);
+      continue;
+    }
+    const segments = line.split(/(`+[^`]*`+)/g);
+    const transformed = segments
+      .map((segment, index) => {
+        if (index % 2 === 1) return segment;
+        return segment.replace(
+          /\$\$([^$\n]+?)\$\$/g,
+          (_match, math: string) => `\n\n$$\n${math.trim()}\n$$\n\n`,
+        );
+      })
+      .join('');
+    output.push(transformed);
+  }
+  return output.join('\n');
+}
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeHighlight, rehypeKatex];
 const REHYPE_STREAMING: [] = [];
 
 function MarkdownRendererInner({
@@ -165,7 +207,7 @@ function MarkdownRendererInner({
       rehypePlugins={streaming ? REHYPE_STREAMING : REHYPE_PLUGINS}
       components={components}
     >
-      {text}
+      {normalizeMathDelimiters(text)}
     </ReactMarkdown>
   );
 }

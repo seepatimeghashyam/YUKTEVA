@@ -12,6 +12,17 @@ export interface Attachment {
   name: string;
 }
 
+/** Token/context accounting reported for one assistant turn. */
+export interface MessageUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  context_limit: number;
+  remaining_tokens: number;
+  percent: number;
+  estimated: boolean;
+  model?: string;
+}
+
 export interface ToolActivity {
   call_id: string;
   name: string;
@@ -49,6 +60,8 @@ export interface Message {
   statusText?: string | null;
   /** Failure detail for an assistant message with `status: 'error'`. */
   error?: string;
+  /** Token/context usage reported when this assistant reply completed. */
+  usage?: MessageUsage;
 }
 
 export interface Conversation {
@@ -123,6 +136,67 @@ export interface RuntimeHealth {
   agents: Record<AgentId, AgentHealth>;
 }
 
+export type VoiceComponent = 'stt' | 'tts' | 'all';
+
+export interface VoiceEngineStatus {
+  name: string;
+  available: boolean;
+  reason: string;
+  version?: string;
+  detail?: string;
+}
+
+export interface VoiceComponentStatus {
+  available: boolean;
+  installed: boolean;
+  reason: string;
+  model: string;
+  label?: string;
+  download_bytes?: number;
+  missing?: string[];
+}
+
+export interface VoiceInstallStatus {
+  active: boolean;
+  component: VoiceComponent | null;
+  phase: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  current: string | null;
+  error: string | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+}
+
+export interface VoiceStatus {
+  tier: string;
+  engine: VoiceEngineStatus;
+  stt: VoiceComponentStatus;
+  tts: VoiceComponentStatus;
+  install: VoiceInstallStatus;
+  limits: {
+    max_audio_seconds: number;
+    max_text_chars: number;
+    sample_rate: number;
+  };
+  voice_dir?: string;
+}
+
+export interface VoiceTranscription {
+  text: string;
+  model?: string;
+  label?: string;
+  duration_seconds?: number;
+  elapsed_ms?: number;
+}
+
+export interface VoiceSpeech {
+  blob: Blob;
+  mime: string;
+  bytes: number;
+}
+
 export class BackendError extends Error {
   readonly code: string;
 
@@ -184,6 +258,10 @@ export interface BackendAdapter {
   openStream(conversationId: string, afterEventId: string | null): Promise<void>;
   closeStream(conversationId: string): Promise<void>;
   health(): Promise<RuntimeHealth>;
+  voiceStatus(): Promise<VoiceStatus>;
+  voiceTranscribe(pcm: ArrayBuffer): Promise<VoiceTranscription>;
+  voiceSpeak(text: string): Promise<VoiceSpeech>;
+  voiceInstall(component: VoiceComponent): Promise<VoiceStatus>;
   onEvent(handler: (event: AdapterEvent) => void): Promise<() => void>;
 }
 
@@ -246,6 +324,46 @@ function normalizeApproval(raw: unknown): ApprovalCard | null {
   if (record.submitting === true) approval.submitting = true;
   if (typeof record.error === 'string' && record.error) approval.error = record.error;
   return approval;
+}
+
+export function normalizeUsage(raw: unknown): MessageUsage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const numeric = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const contextLimit = numeric(record.context_limit ?? record.contextLimit, 0);
+  if (contextLimit <= 0) return null;
+  const promptTokens = Math.max(
+    0,
+    numeric(record.prompt_tokens ?? record.promptTokens, 0),
+  );
+  const completionTokens = Math.max(
+    0,
+    numeric(record.completion_tokens ?? record.completionTokens, 0),
+  );
+  const remainingTokens = Math.max(
+    0,
+    numeric(
+      record.remaining_tokens ?? record.remainingTokens,
+      Math.max(0, contextLimit - promptTokens),
+    ),
+  );
+  const percentRaw = numeric(
+    record.percent,
+    Math.min(100, (promptTokens / contextLimit) * 100),
+  );
+  const usage: MessageUsage = {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    context_limit: contextLimit,
+    remaining_tokens: remainingTokens,
+    percent: Math.max(0, Math.min(100, percentRaw)),
+    estimated: record.estimated === true,
+  };
+  if (typeof record.model === 'string' && record.model.trim()) {
+    usage.model = record.model;
+  }
+  return usage;
 }
 
 export function normalizeMessage(raw: unknown): Message {
@@ -315,6 +433,8 @@ export function normalizeMessage(raw: unknown): Message {
   };
   if (turnId) message.turnId = turnId;
   if (status === 'error' && messageError) message.error = messageError;
+  const usage = normalizeUsage(record.usage);
+  if (usage) message.usage = usage;
   return message;
 }
 
@@ -369,6 +489,101 @@ function normalizeHealth(raw: unknown): RuntimeHealth {
   };
 }
 
+export function normalizeVoiceStatus(raw: unknown): VoiceStatus {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const engineRaw = (record.engine && typeof record.engine === 'object'
+    ? record.engine
+    : {}) as Record<string, unknown>;
+  const installRaw = (record.install && typeof record.install === 'object'
+    ? record.install
+    : {}) as Record<string, unknown>;
+  const limitsRaw = (record.limits && typeof record.limits === 'object'
+    ? record.limits
+    : {}) as Record<string, unknown>;
+
+  const component = (value: unknown): VoiceComponentStatus => {
+    const info = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+    const missing = Array.isArray(info.missing)
+      ? info.missing.filter((entry): entry is string => typeof entry === 'string')
+      : [];
+    const status: VoiceComponentStatus = {
+      available: info.available === true,
+      installed: info.installed === true,
+      reason: typeof info.reason === 'string' ? info.reason : 'unknown',
+      model: typeof info.model === 'string' ? info.model : '',
+    };
+    if (typeof info.label === 'string') status.label = info.label;
+    if (typeof info.download_bytes === 'number' && Number.isFinite(info.download_bytes)) {
+      status.download_bytes = info.download_bytes;
+    }
+    if (missing.length > 0) status.missing = missing;
+    return status;
+  };
+
+  const downloaded = Math.max(
+    0,
+    typeof installRaw.downloaded === 'number' && Number.isFinite(installRaw.downloaded)
+      ? installRaw.downloaded
+      : 0,
+  );
+  const total = Math.max(
+    0,
+    typeof installRaw.total === 'number' && Number.isFinite(installRaw.total)
+      ? installRaw.total
+      : 0,
+  );
+  const rawPercent =
+    typeof installRaw.percent === 'number' && Number.isFinite(installRaw.percent)
+      ? installRaw.percent
+      : total > 0
+        ? (downloaded / total) * 100
+        : 0;
+  const rawComponent = installRaw.component;
+  const install: VoiceInstallStatus = {
+    active: installRaw.active === true,
+    component:
+      rawComponent === 'stt' || rawComponent === 'tts' || rawComponent === 'all'
+        ? rawComponent
+        : null,
+    phase: typeof installRaw.phase === 'string' ? installRaw.phase : 'idle',
+    downloaded,
+    total,
+    percent: Math.max(0, Math.min(100, rawPercent)),
+    current: typeof installRaw.current === 'string' ? installRaw.current : null,
+    error: typeof installRaw.error === 'string' ? installRaw.error : null,
+  };
+
+  const engine: VoiceEngineStatus = {
+    name: typeof engineRaw.name === 'string' ? engineRaw.name : 'sherpa-onnx',
+    available: engineRaw.available === true,
+    reason: typeof engineRaw.reason === 'string' ? engineRaw.reason : 'unknown',
+  };
+  if (typeof engineRaw.version === 'string') engine.version = engineRaw.version;
+  if (typeof engineRaw.detail === 'string') engine.detail = engineRaw.detail;
+
+  const status: VoiceStatus = {
+    tier: typeof record.tier === 'string' ? record.tier : 'lightweight',
+    engine,
+    stt: component(record.stt),
+    tts: component(record.tts),
+    install,
+    limits: {
+      max_audio_seconds:
+        typeof limitsRaw.max_audio_seconds === 'number'
+          ? limitsRaw.max_audio_seconds
+          : 60,
+      max_text_chars:
+        typeof limitsRaw.max_text_chars === 'number' ? limitsRaw.max_text_chars : 4000,
+      sample_rate:
+        typeof limitsRaw.sample_rate === 'number' ? limitsRaw.sample_rate : 16000,
+    },
+  };
+  if (typeof record.voice_dir === 'string' && record.voice_dir) {
+    status.voice_dir = record.voice_dir;
+  }
+  return status;
+}
+
 function normalizeWireEvent(raw: unknown, fallbackConversationId: string): WireEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
@@ -406,6 +621,25 @@ interface RustStreamPayload {
   conversationId: string;
   state: string;
   error: string | null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    const chunk = bytes.subarray(index, index + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 function createTauriAdapter(): BackendAdapter {
@@ -561,6 +795,54 @@ function createTauriAdapter(): BackendAdapter {
       return normalizeHealth(response);
     },
 
+    async voiceStatus() {
+      const response = await call<unknown>('runtime_voice_status');
+      return normalizeVoiceStatus(response);
+    },
+
+    async voiceTranscribe(pcm) {
+      const audioBase64 = bytesToBase64(new Uint8Array(pcm));
+      const response = await call<Record<string, unknown>>('runtime_voice_transcribe', {
+        audioBase64,
+      });
+      const text = typeof response?.text === 'string' ? response.text : '';
+      const transcription: VoiceTranscription = { text };
+      if (typeof response?.model === 'string') transcription.model = response.model;
+      if (typeof response?.label === 'string') transcription.label = response.label;
+      if (typeof response?.duration_seconds === 'number') {
+        transcription.duration_seconds = response.duration_seconds;
+      }
+      if (typeof response?.elapsed_ms === 'number') {
+        transcription.elapsed_ms = response.elapsed_ms;
+      }
+      return transcription;
+    },
+
+    async voiceSpeak(text) {
+      const response = await call<Record<string, unknown>>('runtime_voice_speak', { text });
+      const encoded = typeof response?.audioBase64 === 'string' ? response.audioBase64 : '';
+      if (!encoded) {
+        throw new BackendError('The runtime returned no speech audio.', 'invalid_response');
+      }
+      const bytes = base64ToBytes(encoded);
+      const mime = typeof response?.mime === 'string' ? response.mime : 'audio/wav';
+      return {
+        blob: new Blob([bytes.buffer as ArrayBuffer], { type: mime }),
+        mime,
+        bytes: bytes.byteLength,
+      };
+    },
+
+    async voiceInstall(component) {
+      const response = await call<Record<string, unknown>>('runtime_voice_install', {
+        component,
+      });
+      if (!response?.status || typeof response.status !== 'object') {
+        throw new BackendError('The runtime did not report voice install status.', 'invalid_response');
+      }
+      return normalizeVoiceStatus(response.status);
+    },
+
     async onEvent(handler) {
       await ensureListeners();
       handlers.add(handler);
@@ -670,6 +952,15 @@ function createBrowserAdapter(): BackendAdapter {
           status: 'done',
           attachments: [],
           created_at: now - 400,
+          usage: {
+            prompt_tokens: 6120,
+            completion_tokens: 184,
+            context_limit: 32768,
+            remaining_tokens: 26648,
+            percent: 18.7,
+            estimated: true,
+            model: 'simulated (not a real model)',
+          },
         },
       ],
     },
@@ -707,6 +998,15 @@ function createBrowserAdapter(): BackendAdapter {
           status: 'done',
           attachments: [],
           created_at: now - 940,
+          usage: {
+            prompt_tokens: 4310,
+            completion_tokens: 152,
+            context_limit: 25600,
+            remaining_tokens: 21290,
+            percent: 16.8,
+            estimated: true,
+            model: 'simulated (not a real model)',
+          },
         },
       ],
     },
@@ -795,6 +1095,20 @@ function createBrowserAdapter(): BackendAdapter {
       conversation.message_count = conversation.messages.length;
 
       const reply = mockReply(conversation.agent, trimmed);
+      const mockPromptTokens = 900 + Math.ceil(trimmed.length / 4);
+      const mockContextLimit = 32768;
+      const mockUsage: MessageUsage = {
+        prompt_tokens: mockPromptTokens,
+        completion_tokens: Math.ceil(reply.length / 4),
+        context_limit: mockContextLimit,
+        remaining_tokens: Math.max(0, mockContextLimit - mockPromptTokens),
+        percent:
+          Math.round(
+            Math.min(100, (mockPromptTokens / mockContextLimit) * 100) * 10,
+          ) / 10,
+        estimated: true,
+        model: 'simulated (not a real model)',
+      };
       const chars = Array.from(reply);
       const chunkSize = 3;
       let cursor = 0;
@@ -813,12 +1127,14 @@ function createBrowserAdapter(): BackendAdapter {
         if (cursor >= chars.length) {
           assistantMessage.content = reply;
           assistantMessage.status = 'done';
+          assistantMessage.usage = mockUsage;
           conversation.updated_at = Math.floor(Date.now() / 1000);
           conversation.preview = reply.replace(/\s+/g, ' ').slice(0, 160);
           activeTurns.delete(turnId);
           emitWire(wire(conversationId, turnId, 'message.done', {
             message_id: assistantMessageId,
             reply,
+            usage: mockUsage,
           }));
           return;
         }
@@ -891,6 +1207,59 @@ function createBrowserAdapter(): BackendAdapter {
           nala: { available: true, reason: 'mock_preview', model: 'simulated (not a real model)' },
         },
       };
+    },
+
+    async voiceStatus() {
+      return {
+        tier: 'lightweight',
+        engine: { name: 'sherpa-onnx', available: false, reason: 'mock_preview' },
+        stt: {
+          available: false,
+          installed: false,
+          reason: 'mock_preview',
+          model: 'moonshine-tiny-en-quantized',
+          label: 'Moonshine tiny.en (quantized)',
+        },
+        tts: {
+          available: false,
+          installed: false,
+          reason: 'mock_preview',
+          model: 'piper-en_US-amy-low-int8',
+          label: 'Piper en_US amy-low (int8)',
+        },
+        install: {
+          active: false,
+          component: null,
+          phase: 'idle',
+          downloaded: 0,
+          total: 0,
+          percent: 0,
+          current: null,
+          error: null,
+        },
+        limits: { max_audio_seconds: 60, max_text_chars: 4000, sample_rate: 16000 },
+      };
+    },
+
+    async voiceTranscribe() {
+      throw new BackendError(
+        'Speech input is only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async voiceSpeak() {
+      throw new BackendError(
+        'Spoken replies are only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async voiceInstall() {
+      throw new BackendError(
+        'Voice models can only be installed by the desktop app runtime.',
+        'mock_preview',
+      );
     },
 
     async onEvent(handler) {

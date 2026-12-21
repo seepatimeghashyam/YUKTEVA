@@ -28,6 +28,7 @@ from runtime.backend import (  # noqa: E402
     TurnCancelled,
     TurnResult,
 )
+from runtime.protocol import wire_event_from_journal  # noqa: E402
 from runtime.service import RuntimeService  # noqa: E402
 from shared.turn_journal import get_turn_journal  # noqa: E402
 
@@ -118,6 +119,31 @@ def test_conversation_store_persists_atomically_and_derives_from_journal(tmp_pat
     recovered = ConversationStore(journal_file.parent / "conversations.json")
     assert recovered.list_conversations() == []
     assert list((journal_file.parent).glob("conversations.json.corrupt-*"))
+
+
+def test_conversation_store_persists_and_clears_usage(tmp_path):
+    journal_file = tmp_path / "journal" / "turn_events.jsonl"
+    store = ConversationStore(journal_file.parent / "conversations.json")
+    conv = store.create_conversation("parth", "Usage")
+    usage = {
+        "prompt_tokens": 6200,
+        "completion_tokens": 340,
+        "context_limit": 32768,
+        "remaining_tokens": 26568,
+        "percent": 18.9,
+        "estimated": False,
+        "model": "qwen3.5-9b-text",
+    }
+    store.append_user_message(conv["id"], "u-1", "Hello")
+    store.finish_assistant_done(conv["id"], "a-1", "Hi", usage=usage)
+
+    reloaded = ConversationStore(journal_file.parent / "conversations.json")
+    messages = reloaded.list_messages(conv["id"])
+    assert messages[1]["usage"] == usage
+
+    # A fresh turn resets the bubble's usage until the new result arrives.
+    reloaded.start_assistant_message(conv["id"], "a-2", "turn-2")
+    assert "usage" not in reloaded.list_messages(conv["id"])[-1]
 
 
 def test_conversation_store_recovers_interrupted_streaming_messages(tmp_path):
@@ -228,6 +254,41 @@ def test_fake_runner_streams_and_persists_messages(tmp_path):
     assert messages[1]["status_text"] is None
     assert messages[1]["tool_calls"] == []
     assert messages[1]["approvals"] == []
+
+
+def test_fake_runner_usage_reaches_turn_done_wire_event_and_history(tmp_path):
+    usage = {
+        "prompt_tokens": 1234,
+        "completion_tokens": 56,
+        "context_limit": 32768,
+        "remaining_tokens": 31534,
+        "percent": 3.8,
+        "estimated": False,
+        "model": "test-model",
+    }
+
+    def runner(request, history):
+        request.emit_delta("Hello")
+        return TurnResult(reply="Hello", usage=usage)
+
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        runners={"parth": runner},
+    )
+    service, journal_file = _start_service(tmp_path, backend)
+    conversation = backend.create_conversation("parth", "Usage")
+    accepted = _send(service, conversation["id"])
+    _wait_for(lambda: service._active_by_turn.get(accepted["turn_id"]) is None)
+
+    events = _events(journal_file, conversation["id"])
+    done = [event for event in events if event["event_type"] == "turn.done"][-1]
+    assert done["data"]["result"]["usage"] == usage
+    wire_done = wire_event_from_journal(done)
+    assert wire_done["type"] == "message.done"
+    assert wire_done["data"]["usage"] == usage
+
+    messages = service.list_messages(conversation["id"])["messages"]
+    assert messages[1]["usage"] == usage
 
 
 def test_approval_allow_deny_and_cancel(tmp_path):
@@ -540,9 +601,38 @@ def test_real_parth_loop_streams_with_fake_client(tmp_path, monkeypatch):
     assert result.reply == "Hello from PARTH"
     assert request.deltas
     assert fake.calls and fake.calls[0]["stream"] is True
+    assert result.usage is not None
+    assert result.usage["prompt_tokens"] == 11
+    assert result.usage["completion_tokens"] == 7
+    assert result.usage["context_limit"] > 0
+    assert result.usage["remaining_tokens"] == result.usage["context_limit"] - 11
+    assert result.usage["estimated"] is False
+    assert result.usage["model"] == P.state["model"]
     messages = backend.list_messages(conv["id"])
     assert [m["role"] for m in messages] == ["user", "assistant"]
     assert messages[1]["content"] == "Hello from PARTH"
+    assert messages[1]["usage"] == result.usage
+
+
+def test_real_parth_usage_is_estimated_without_ollama_counts(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([[_chunk("Hello", prompt=0, evals=0)]])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Estimated usage")
+    request = _FakeRequest("parth", "hello", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Hello"
+    assert result.usage is not None
+    assert result.usage["estimated"] is True
+    assert result.usage["prompt_tokens"] > 0
+    assert result.usage["completion_tokens"] == 0
+    assert result.usage["context_limit"] > 0
 
 
 def test_real_nala_loop_streams_with_fake_client(tmp_path, monkeypatch):
@@ -561,9 +651,15 @@ def test_real_nala_loop_streams_with_fake_client(tmp_path, monkeypatch):
 
     assert result.reply == "Hello from NALA"
     assert request.deltas
+    assert result.usage is not None
+    assert result.usage["prompt_tokens"] == 11
+    assert result.usage["completion_tokens"] == 7
+    assert result.usage["context_limit"] > 0
+    assert result.usage["estimated"] is False
     messages = backend.list_messages(conv["id"])
     assert [m["role"] for m in messages] == ["user", "assistant"]
     assert messages[1]["content"] == "Hello from NALA"
+    assert messages[1]["usage"] == result.usage
 
 
 def test_real_parth_tool_call_emits_events_and_approval(tmp_path, monkeypatch):
@@ -595,6 +691,8 @@ def test_real_parth_tool_call_emits_events_and_approval(tmp_path, monkeypatch):
     assert request.approvals, "run_command must request explicit approval"
     assert request.approvals[0][2] == "high"
     assert result.trace and result.trace[0]["tool"] == "run_command"
+    assert result.usage is not None
+    assert result.usage["completion_tokens"] == 14
 
 
 def test_real_nala_cancel_stops_the_turn(tmp_path, monkeypatch):

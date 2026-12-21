@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   conversationPreview,
   deriveTitle,
+  formatTokenCount,
   relativeTime,
   toErrorMessage,
 } from './format';
@@ -73,6 +74,19 @@ describe('conversationPreview', () => {
     expect(preview).not.toContain('**');
     expect(preview).toContain('Heading');
     expect(preview).toContain('Bold item with code');
+  });
+});
+
+describe('formatTokenCount', () => {
+  it('formats compact token counts', () => {
+    expect(formatTokenCount(0)).toBe('0');
+    expect(formatTokenCount(999)).toBe('999');
+    expect(formatTokenCount(1000)).toBe('1k');
+    expect(formatTokenCount(6200)).toBe('6.2k');
+    expect(formatTokenCount(32768)).toBe('32.8k');
+    expect(formatTokenCount(123_456)).toBe('123k');
+    expect(formatTokenCount(1_250_000)).toBe('1.3M');
+    expect(formatTokenCount(Number.NaN)).toBe('0');
   });
 });
 

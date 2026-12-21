@@ -2,9 +2,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NavRail } from './NavRail';
 import { Composer } from './Composer';
+import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { MessageItem } from './MessageItem';
 import { SettingsView } from './SettingsView';
-import type { RuntimeHealth } from '../lib/backend';
+import type { Message, MessageUsage, RuntimeHealth, VoiceStatus } from '../lib/backend';
 import type { RuntimeStatus } from '../lib/runtime';
 
 afterEach(cleanup);
@@ -64,6 +65,125 @@ describe('MessageItem', () => {
     expect(screen.getByText('Partial answer before the failure.')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Connection lost');
   });
+
+  it('shows subtle per-message token usage only when reported', () => {
+    const message: Message = {
+      id: 'a-usage',
+      role: 'assistant',
+      content: 'Answer',
+      status: 'done',
+      attachments: [],
+      created_at: 100,
+      toolCalls: [],
+      approvals: [],
+      statusText: null,
+      usage: {
+        prompt_tokens: 6200,
+        completion_tokens: 340,
+        context_limit: 32768,
+        remaining_tokens: 26568,
+        percent: 18.9,
+        estimated: false,
+        model: 'qwen3.5-9b-text',
+      },
+    };
+    const { unmount } = render(<MessageItem agent="parth" message={message} />);
+    expect(screen.getByText(/6\.2k in/)).toBeTruthy();
+    expect(screen.getByText(/340 out/)).toBeTruthy();
+    unmount();
+
+    render(
+      <MessageItem
+        agent="parth"
+        message={{
+          id: 'a-no-usage',
+          role: 'assistant',
+          content: 'Answer',
+          status: 'done',
+          attachments: [],
+          created_at: 100,
+          toolCalls: [],
+          approvals: [],
+          statusText: null,
+        }}
+      />,
+    );
+    expect(screen.queryByText(/ in · /)).toBeNull();
+  });
+});
+
+describe('ContextMeter', () => {
+  const baseUsage: MessageUsage = {
+    prompt_tokens: 6200,
+    completion_tokens: 340,
+    context_limit: 32768,
+    remaining_tokens: 26568,
+    percent: 18.9,
+    estimated: false,
+    model: 'qwen3.5-9b-text',
+  };
+
+  it('renders used/limit tokens and exposes remaining tokens accessibly', () => {
+    render(<ContextMeter usage={baseUsage} />);
+    const meter = screen.getByRole('meter');
+    expect(meter.getAttribute('aria-valuenow')).toBe('19');
+    expect(meter.getAttribute('data-tone')).toBe('normal');
+    expect(meter.getAttribute('aria-label')).toContain('26,568 remaining');
+    expect(screen.getByText('19%')).toBeTruthy();
+    expect(screen.getByText('6.2k / 32.8k')).toBeTruthy();
+  });
+
+  it('marks estimated and high-occupancy usage distinctly', () => {
+    const { rerender } = render(
+      <ContextMeter usage={{ ...baseUsage, estimated: true }} />,
+    );
+    expect(screen.getByText('~19%')).toBeTruthy();
+    expect(screen.getByText('~6.2k / 32.8k')).toBeTruthy();
+    expect(screen.getByRole('meter').getAttribute('aria-label')).toContain('estimated');
+
+    rerender(
+      <ContextMeter
+        usage={{ ...baseUsage, percent: 82, prompt_tokens: 26870, remaining_tokens: 5898 }}
+      />,
+    );
+    expect(screen.getByRole('meter').getAttribute('data-tone')).toBe('warn');
+
+    rerender(
+      <ContextMeter
+        usage={{ ...baseUsage, percent: 96, prompt_tokens: 31457, remaining_tokens: 1311 }}
+      />,
+    );
+    expect(screen.getByRole('meter').getAttribute('data-tone')).toBe('danger');
+  });
+
+  it('picks usage from the latest assistant reply that reported it', () => {
+    const user: Message = {
+      id: 'u',
+      role: 'user',
+      content: 'hi',
+      status: 'done',
+      attachments: [],
+      created_at: 1,
+    };
+    const assistant: Message = {
+      id: 'a',
+      role: 'assistant',
+      content: 'hi',
+      status: 'done',
+      attachments: [],
+      created_at: 2,
+      usage: baseUsage,
+    };
+    const newerWithoutUsage: Message = {
+      ...assistant,
+      id: 'a-2',
+      created_at: 3,
+      usage: undefined,
+    };
+    expect(latestContextUsage([user])).toBeNull();
+    expect(latestContextUsage([user, assistant])).toEqual(baseUsage);
+    expect(latestContextUsage([user, assistant, newerWithoutUsage])).toEqual(baseUsage);
+  });
 });
 
 describe('Composer', () => {
@@ -97,6 +217,121 @@ describe('Composer', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/NALA is replying/i)).toBeTruthy();
   });
+
+  it('explains honestly when the local speech model is missing', () => {
+    const onTranscribe = vi.fn();
+    const onOpenVoiceSettings = vi.fn();
+    render(
+      <Composer
+        agent="parth"
+        isStreaming={false}
+        onSend={() => {}}
+        voiceStatus={unavailableVoice()}
+        onTranscribe={onTranscribe}
+        onOpenVoiceSettings={onOpenVoiceSettings}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Voice input needs/i }));
+    expect(screen.getByRole('alert').textContent).toMatch(/speech-to-text model is not installed/i);
+    expect(onTranscribe).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voice settings' }));
+    expect(onOpenVoiceSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MessageItem read aloud', () => {
+  it('asks to speak a completed reply and stops while playing', () => {
+    const onSpeak = vi.fn();
+    const onStopSpeaking = vi.fn();
+    const message: Message = {
+      id: 'a-speak',
+      role: 'assistant',
+      content: 'Hello from the local voice.',
+      status: 'done',
+      attachments: [],
+      created_at: 100,
+    };
+
+    const { rerender } = render(
+      <MessageItem
+        agent="parth"
+        message={message}
+        onSpeak={onSpeak}
+        onStopSpeaking={onStopSpeaking}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Read reply aloud' }));
+    expect(onSpeak).toHaveBeenCalledWith('a-speak', 'Hello from the local voice.');
+
+    rerender(
+      <MessageItem
+        agent="parth"
+        message={message}
+        onSpeak={onSpeak}
+        onStopSpeaking={onStopSpeaking}
+        speechPhase="playing"
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop reading aloud' }));
+    expect(onStopSpeaking).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SettingsView voice', () => {
+  const baseProps = {
+    theme: 'dark' as const,
+    onThemeChange: () => {},
+    activeAgent: 'parth' as const,
+    onSelectAgent: () => {},
+    connectionStatus: 'ready' as const,
+    connectionError: null,
+    onRetryConnection: () => {},
+    onBack: () => {},
+    transportLabel: 'Local runtime bridge',
+    runtime: readyRuntime(),
+    runtimeError: null,
+    runtimeRestarting: false,
+    runtimeSupported: true,
+    onRestartRuntime: () => {},
+  };
+
+  it('shows voice model status and starts on-demand installs', () => {
+    const onInstallVoice = vi.fn();
+    const onToggleAutoRead = vi.fn();
+    render(
+      <SettingsView
+        {...baseProps}
+        isMock={false}
+        voice={unavailableVoice()}
+        autoRead={false}
+        onInstallVoice={onInstallVoice}
+        onToggleAutoRead={onToggleAutoRead}
+      />,
+    );
+
+    expect(screen.getByText('Speech to text')).toBeTruthy();
+    expect(screen.getByText('Moonshine tiny.en (quantized)')).toBeTruthy();
+    expect(screen.getAllByText('Not installed').length).toBeGreaterThanOrEqual(2);
+
+    const installButtons = screen.getAllByRole('button', { name: 'Install' });
+    expect(installButtons.length).toBe(2);
+    fireEvent.click(installButtons[0]);
+    expect(onInstallVoice).toHaveBeenCalledWith('stt');
+
+    fireEvent.click(
+      screen.getByRole('switch', { name: /Read new replies aloud automatically/i }),
+    );
+    expect(onToggleAutoRead).toHaveBeenCalledWith(true);
+  });
+
+  it('marks voice as desktop-only in the browser preview', () => {
+    render(<SettingsView {...baseProps} isMock />);
+    expect(screen.getByText('Desktop app only')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Install/i })).toBeNull();
+  });
 });
 
 function readyRuntime(overrides: Partial<RuntimeStatus> = {}): RuntimeStatus {
@@ -128,6 +363,41 @@ function readyHealth(overrides: Partial<RuntimeHealth> = {}): RuntimeHealth {
       parth: { available: true, reason: 'ready', model: 'qwen3.5-9b-text' },
       nala: { available: true, reason: 'ready', model: 'ornith-1.5-9b-text' },
     },
+    ...overrides,
+  };
+}
+
+function unavailableVoice(overrides: Partial<VoiceStatus> = {}): VoiceStatus {
+  return {
+    tier: 'lightweight',
+    engine: { name: 'sherpa-onnx', available: true, reason: 'ready', version: '2.0.3' },
+    stt: {
+      available: false,
+      installed: false,
+      reason: 'not_installed',
+      model: 'moonshine-tiny-en-quantized',
+      label: 'Moonshine tiny.en (quantized)',
+      download_bytes: 29_858_559,
+    },
+    tts: {
+      available: false,
+      installed: false,
+      reason: 'not_installed',
+      model: 'piper-en_US-amy-low-int8',
+      label: 'Piper en_US amy-low (int8)',
+      download_bytes: 27_764_736,
+    },
+    install: {
+      active: false,
+      component: null,
+      phase: 'idle',
+      downloaded: 0,
+      total: 0,
+      percent: 0,
+      current: null,
+      error: null,
+    },
+    limits: { max_audio_seconds: 60, max_text_chars: 4000, sample_rate: 16000 },
     ...overrides,
   };
 }

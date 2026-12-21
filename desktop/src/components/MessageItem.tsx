@@ -1,9 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, CircleSlash, Copy } from 'lucide-react';
+import { AlertTriangle, Check, CircleSlash, Copy, Loader2, Square, Volume2 } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
 import type { Message } from '../lib/backend';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { formatClockTime } from '../lib/format';
+import { formatClockTime, formatTokenCount } from '../lib/format';
 import { ApprovalCardView, ToolActivityList } from './Activity';
 import { AgentAvatar } from './Logo';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -12,12 +12,18 @@ interface MessageItemProps {
   message: Message;
   agent: AgentId;
   onResolveApproval?: (approvalId: string, decision: 'allow' | 'deny') => void;
+  onSpeak?: (messageId: string, content: string) => void;
+  onStopSpeaking?: () => void;
+  speechPhase?: 'loading' | 'playing';
 }
 
 export const MessageItem = memo(function MessageItem({
   message,
   agent,
   onResolveApproval,
+  onSpeak,
+  onStopSpeaking,
+  speechPhase,
 }: MessageItemProps) {
   const meta = AGENTS[agent];
   const isParth = agent === 'parth';
@@ -112,9 +118,48 @@ export const MessageItem = memo(function MessageItem({
               {message.status === 'stopped' && (
                 <span className="text-[10.5px] text-ink-3">Stopped</span>
               )}
+              {message.usage && !isStreaming && (
+                <span
+                  className="px-1 text-[10.5px] tabular-nums text-ink-3"
+                  title={`Context used: ${message.usage.prompt_tokens.toLocaleString()} tokens (${message.usage.percent.toFixed(1)}% of ${message.usage.context_limit.toLocaleString()}, ${message.usage.remaining_tokens.toLocaleString()} remaining) · reply generated: ${message.usage.completion_tokens.toLocaleString()} tokens${message.usage.estimated ? ' · estimated' : ''}`}
+                >
+                  {message.usage.estimated ? '~' : ''}
+                  {formatTokenCount(message.usage.prompt_tokens)} in ·{' '}
+                  {formatTokenCount(message.usage.completion_tokens)} out
+                </span>
+              )}
               <span className="px-1 text-[10.5px] tabular-nums text-ink-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
                 {formatClockTime(message.created_at)}
               </span>
+              {message.content && !isStreaming && onSpeak && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    speechPhase
+                      ? onStopSpeaking?.()
+                      : onSpeak(message.id, message.content)
+                  }
+                  title={speechPhase ? 'Stop reading aloud' : 'Read reply aloud'}
+                  aria-label={
+                    speechPhase === 'loading'
+                      ? 'Preparing spoken reply'
+                      : speechPhase === 'playing'
+                        ? 'Stop reading aloud'
+                        : 'Read reply aloud'
+                  }
+                  className={`grid h-6 w-6 place-items-center rounded-md transition-colors duration-200 hover:bg-surface-2 hover:text-ink focus-visible:opacity-100 ${
+                    speechPhase ? `bg-surface-2 opacity-100 ${accentText}` : 'text-ink-3'
+                  }`}
+                >
+                  {speechPhase === 'loading' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : speechPhase === 'playing' ? (
+                    <Square className="h-3 w-3 fill-current" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
               {message.content && !isStreaming && copyButton('Copy reply', 'Reply copied')}
             </span>
           )}

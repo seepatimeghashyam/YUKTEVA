@@ -4,9 +4,11 @@
 Collects the runtime package, the shared reliability/journal modules and the
 real PARTH/NALA agents (plus their read-only persona/memory resources) so the
 bundled sidecar can run real turns. Lightweight core dependencies (ollama,
-psutil, optional ddgs) are probed; heavy voice/STT extras (pyttsx3,
-sherpa-onnx, faster-whisper, PyAV, torch, ...) are excluded from the base
-installer. Models are never bundled; the runtime talks to local Ollama or
+psutil, optional ddgs) are probed; heavy extras (pyttsx3, faster-whisper, PyAV,
+torch, ...) are excluded from the base installer. The lightweight local voice
+engine (``sherpa_onnx`` and its native libraries, without ``numpy``) is bundled
+and imported lazily by ``runtime/voice.py``; voice models themselves are never
+bundled and are downloaded on demand. The runtime talks to local Ollama or
 configured providers at run time.
 """
 
@@ -39,6 +41,23 @@ try:
 except Exception:  # pragma: no cover - optional package probing
     pass
 
+# Lightweight local voice engine (sherpa-onnx). It is imported lazily by
+# ``runtime/voice.py`` only when speech is used, but its native library and
+# extension module must ship with the runtime so the feature works offline once
+# the small voice models are installed on demand. Models themselves are never
+# bundled. ``numpy`` is intentionally not required or collected.
+binaries = []
+_sherpa_spec = find_spec("sherpa_onnx")
+if _sherpa_spec is not None and _sherpa_spec.origin:
+    _sherpa_dir = Path(_sherpa_spec.origin).resolve().parent
+    hiddenimports += collect_submodules("sherpa_onnx")
+    hiddenimports += ["sherpa_onnx.lib._sherpa_onnx"]
+    _sherpa_lib = _sherpa_dir / "lib"
+    if _sherpa_lib.is_dir():
+        for _pattern in ("*.pyd", "*.dll", "*.so", "*.dylib"):
+            for _library in sorted(_sherpa_lib.glob(_pattern)):
+                binaries.append((str(_library), "sherpa_onnx/lib"))
+
 excludes = [
     "fastapi",
     "uvicorn",
@@ -51,7 +70,6 @@ excludes = [
     "google",
     "opentelemetry",
     "pyttsx3",
-    "sherpa_onnx",
     "faster_whisper",
     "av",
     "ctranslate2",
@@ -103,7 +121,7 @@ a = Analysis(
         str(REPO_ROOT / "NALA"),
         str(REPO_ROOT / "PARTH"),
     ],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

@@ -13,8 +13,12 @@ import type {
   ConnectionStatus,
   Conversation,
   RuntimeHealth,
+  VoiceStatus,
+  VoiceTranscription,
 } from '../lib/backend';
+import type { VoiceSpeechState } from '../lib/useVoice';
 import { Composer } from './Composer';
+import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { EmptyState } from './EmptyState';
 import { MessageItem } from './MessageItem';
 
@@ -36,6 +40,13 @@ interface ChatViewProps {
   onResolveApproval: (approvalId: string, decision: 'allow' | 'deny') => void;
   onRetryConnection: () => void;
   onOpenSettings: () => void;
+  voiceStatus: VoiceStatus | null;
+  voiceSpeech: VoiceSpeechState | null;
+  speechError: string | null;
+  onTranscribe: (pcm: ArrayBuffer) => Promise<VoiceTranscription>;
+  onSpeak: (messageId: string, content: string) => void;
+  onStopSpeaking: () => void;
+  onDismissSpeechError: () => void;
 }
 
 export function ChatView({
@@ -56,10 +67,18 @@ export function ChatView({
   onResolveApproval,
   onRetryConnection,
   onOpenSettings,
+  voiceStatus,
+  voiceSpeech,
+  speechError,
+  onTranscribe,
+  onSpeak,
+  onStopSpeaking,
+  onDismissSpeechError,
 }: ChatViewProps) {
   const meta = AGENTS[agent];
   const isParth = agent === 'parth';
   const messages = conversation?.messages ?? [];
+  const contextUsage = latestContextUsage(messages);
   const isStreaming = messages.some((message) => message.status === 'streaming');
   const isStopping = messages.some(
     (message) => message.status === 'streaming' && stoppingMessageIds.has(message.id),
@@ -121,6 +140,9 @@ export function ChatView({
       onSend={onSend}
       onStop={onStop}
       isMock={isMock}
+      voiceStatus={voiceStatus}
+      onTranscribe={onTranscribe}
+      onOpenVoiceSettings={onOpenSettings}
     />
   );
 
@@ -144,15 +166,18 @@ export function ChatView({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          title="Open runtime settings"
-          className="flex shrink-0 items-center gap-2 rounded-full border border-line/80 bg-surface-2/60 px-2.5 py-1 text-[11px] font-medium text-ink-2 backdrop-blur transition-colors duration-200 hover:border-line-strong hover:bg-surface-2 hover:text-ink"
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${connectionChip.dot}`} />
-          {connectionChip.label}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {contextUsage && <ContextMeter usage={contextUsage} />}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Open runtime settings"
+            className="flex shrink-0 items-center gap-2 rounded-full border border-line/80 bg-surface-2/60 px-2.5 py-1 text-[11px] font-medium text-ink-2 backdrop-blur transition-colors duration-200 hover:border-line-strong hover:bg-surface-2 hover:text-ink"
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${connectionChip.dot}`} />
+            {connectionChip.label}
+          </button>
+        </div>
       </header>
 
       {sendError && (
@@ -166,6 +191,25 @@ export function ChatView({
               type="button"
               onClick={onDismissSendError}
               aria-label="Dismiss error"
+              className="rounded-md p-1 transition-colors hover:bg-danger/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {speechError && (
+        <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-6 py-2.5">
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-danger">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate" title={speechError}>
+              {speechError}
+            </span>
+            <button
+              type="button"
+              onClick={onDismissSpeechError}
+              aria-label="Dismiss speech error"
               className="rounded-md p-1 transition-colors hover:bg-danger/10"
             >
               <X className="h-3.5 w-3.5" />
@@ -270,6 +314,11 @@ export function ChatView({
                     message={message}
                     agent={agent}
                     onResolveApproval={onResolveApproval}
+                    onSpeak={onSpeak}
+                    onStopSpeaking={onStopSpeaking}
+                    speechPhase={
+                      voiceSpeech?.messageId === message.id ? voiceSpeech.phase : undefined
+                    }
                   />
                 ))}
               </div>

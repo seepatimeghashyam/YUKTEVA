@@ -244,6 +244,97 @@ an already-finished turn → `409 turn_not_active`; unknown id → `404
 unknown_turn`. Cancellation while an approval is pending resolves it as
 `cancelled` and unblocks the agent with "not allowed".
 
+### Local voice routes (additive)
+
+These routes are additive to the frozen v1 contract: they do not change any
+existing route, field or event. The lightweight voice tier uses the local
+`sherpa-onnx` engine (Moonshine tiny.en quantized for STT, Piper en_US
+amy-low int8 + shared English lexicon and optional English text-normalization
+FST for TTS). The engine is loaded lazily on first use; models live outside the
+installer in a `voice/` directory beside the turn journal
+(`%LOCALAPPDATA%\com.yukteva.desktop\journal\voice\` by default, override with
+`YUKTEVA_VOICE_DIR`) and are downloaded on demand. Missing models or an
+unavailable engine fail honestly and never return fake transcripts or audio.
+
+#### `GET /v1/voice/status`
+
+`200` snapshot:
+
+```json
+{
+  "tier": "lightweight",
+  "engine": {"name": "sherpa-onnx", "available": true, "reason": "ready", "version": "2.0.3"},
+  "stt": {
+    "available": true, "installed": true, "reason": "ready",
+    "model": "moonshine-tiny-en-quantized",
+    "label": "Moonshine tiny.en (quantized)",
+    "download_bytes": 29858559
+  },
+  "tts": {
+    "available": true, "installed": true, "reason": "ready",
+    "model": "piper-en_US-amy-low-int8",
+    "label": "Piper en_US amy-low (int8)",
+    "download_bytes": 27764736
+  },
+  "install": {
+    "active": false, "component": null, "phase": "idle",
+    "downloaded": 0, "total": 0, "percent": 0.0,
+    "current": null, "error": null
+  },
+  "limits": {"max_audio_seconds": 60, "max_text_chars": 4000, "sample_rate": 16000},
+  "voice_dir": "..."
+}
+```
+
+`stt`/`tts` report `installed` (model files present) separately from
+`available` (engine loaded and ready); missing components include a `missing`
+list. `engine.reason` is `ready`, `not_installed`, or `import_failed`. During
+an install, `install.phase` moves through `starting`, `downloading`,
+`verifying`, `extracting`, `done` or `error`.
+
+#### `POST /v1/voice/transcribe`
+
+Request body is raw 16 kHz mono signed 16-bit little-endian PCM
+(`Content-Type: application/octet-stream`), non-empty, even byte length and at
+most 60 seconds (`1,920,000` bytes). Response `200`:
+
+```json
+{"text": "Ask not what your country can do for you.", "model": "moonshine-tiny-en-quantized",
+ "label": "Moonshine tiny.en (quantized)", "duration_seconds": 3.85, "elapsed_ms": 837}
+```
+
+Errors: `400 invalid_request` for malformed PCM, `413 payload_too_large` over
+the limit, `409 voice_not_installed` when the STT model is missing, `503
+voice_engine_unavailable` when `sherpa-onnx` cannot load, `500
+voice_transcription_failed` on inference failure. An empty `text` is a valid
+result, not an error.
+
+#### `POST /v1/voice/speak`
+
+JSON body `{"text": "...", "speed": 1.0}` (`speed` optional, `0.5`–`2.0`;
+`text` 1–4000 characters). Response `200` is `audio/wav` (mono 16-bit PCM, no
+JSON envelope). Errors mirror transcribe: `400 invalid_request`, `409
+voice_not_installed`, `503 voice_engine_unavailable`, `500 voice_speech_failed`.
+
+#### `POST /v1/voice/install`
+
+JSON body `{"component": "stt" | "tts" | "all"}`. Starts a single background
+download; response `202 {"accepted": true, "component": "all", "status":
+<voice status>}`. A second request while one is active → `409
+voice_install_in_progress`. Downloads come only from the pinned
+`k2-fsa/sherpa-onnx` release assets, are verified against pinned SHA-256
+digests, and are extracted with traversal/symlink checks into `voice/stt/` and
+`voice/tts/` (lexicon at `voice/tts/lexicon-en-us.txt`, FST at
+`voice/tts/english-tn/english_tn.fst`). Progress and failures are reported via
+`GET /v1/voice/status`.
+
+The Rust bridge exposes these as `runtime_voice_status`,
+`runtime_voice_transcribe` (base64 PCM in, transcription JSON out),
+`runtime_voice_speak` (base64 WAV out, bounded) and `runtime_voice_install`.
+Microphone permission is granted only for `PermissionKind::Microphone`. The
+browser preview reports voice unavailable (`reason: "mock_preview"`) and
+refuses transcribe/speak/install with `mock_preview`; it never fakes speech.
+
 ---
 
 ## 3. SSE wire events
@@ -379,7 +470,10 @@ and agents:
   and stages it, and `desktop/scripts/build_installer.py` compiles
   `desktop/packaging/installer.nsi` with stock NSIS/MUI2 (no third-party NSIS
   plugins). `npm run tauri:build` runs `tauri build --no-bundle` and then the
-  installer script. Models are never bundled.
+  installer script. Models are never bundled; the lightweight local voice
+  engine (`sherpa_onnx` native library + Python module) is bundled so voice
+  works offline once its small models are downloaded on demand into
+  `<app local data>\journal\voice\`.
 - **Spawn:** `RuntimeManager` (`desktop/src-tauri/src/runtime_process.rs`)
   spawns the bundled sidecar hidden (`CREATE_NO_WINDOW`) after the main window
   is shown, with `--host 127.0.0.1 --port 0`, a per-launch
@@ -411,7 +505,10 @@ and agents:
   `runtime_approval_resolve`, `runtime_turn_cancel`, `runtime_stream_start`,
   `runtime_stream_stop`) and a `runtime-event` event carrying decoded SSE
   frames. The chat view uses these commands, so the Tauri app talks to the
-  real agents. The browser preview adapter remains an explicitly labeled
+  real agents. Additive voice commands (`runtime_voice_status`,
+  `runtime_voice_transcribe`, `runtime_voice_speak`, `runtime_voice_install`)
+  power dictation and spoken replies without exposing the bearer token. The
+  browser preview adapter remains an explicitly labeled
   development mock; it is never presented as the real runtime.
 - **Shutdown:** the sidecar is assigned to a Windows Job Object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (fallback `taskkill /T /F`), and the

@@ -12,6 +12,7 @@ import {
 import { applyWireEvent, wireEventSeconds } from './lib/chatEvents';
 import { deriveTitle, toErrorMessage } from './lib/format';
 import { useRuntimeHealth, useRuntimeStatus } from './lib/runtime';
+import { useVoice } from './lib/useVoice';
 import {
   readStoredTheme,
   syncNativeWindowTheme,
@@ -150,6 +151,41 @@ export default function App() {
         .sort((a, b) => b.updated_at - a.updated_at),
     [conversations, activeAgent],
   );
+
+  const voice = useVoice({
+    enabled: status === 'ready',
+    resetKey: runtime.supported
+      ? `${runtime.status?.endpoint ?? ''}:${runtime.status?.pid ?? ''}:${runtime.status?.restartCount ?? 0}`
+      : 'browser',
+  });
+  const autoReadCandidateRef = useRef<{ conversationId: string; messageId: string } | null>(null);
+
+  useEffect(() => {
+    if (section === 'settings' && status === 'ready') void voice.refresh();
+  }, [section, status, voice.refresh]);
+
+  useEffect(() => {
+    const candidate = autoReadCandidateRef.current;
+    if (!candidate) return;
+    if (!voice.autoRead) {
+      autoReadCandidateRef.current = null;
+      return;
+    }
+    if (!activeConversation || candidate.conversationId !== activeConversation.id) {
+      if (activeConversation) autoReadCandidateRef.current = null;
+      return;
+    }
+    const message = activeConversation.messages.find((entry) => entry.id === candidate.messageId);
+    if (!message) return;
+    if (message.status === 'error' || message.status === 'stopped') {
+      autoReadCandidateRef.current = null;
+      return;
+    }
+    if (message.status !== 'done' || !message.content.trim()) return;
+    autoReadCandidateRef.current = null;
+    if (!voice.status?.tts.available) return;
+    void voice.speakMessage(message.id, message.content);
+  }, [activeConversation, voice.autoRead, voice.speakMessage, voice.status]);
 
   /* ----- Theme ---------------------------------------------------------- */
   useEffect(() => {
@@ -767,6 +803,8 @@ export default function App() {
         statusText: null,
       };
 
+      autoReadCandidateRef.current = { conversationId, messageId: assistantMessageId };
+
       setConversations((previous) =>
         previous.map((item) =>
           item.id === conversationId
@@ -1033,6 +1071,13 @@ export default function App() {
             }
             onRetryConnection={handleRetryConnection}
             onOpenSettings={() => setSection('settings')}
+            voiceStatus={voice.status}
+            voiceSpeech={voice.speech}
+            speechError={voice.speechError}
+            onTranscribe={voice.transcribe}
+            onSpeak={(messageId, content) => void voice.speakMessage(messageId, content)}
+            onStopSpeaking={voice.stopSpeaking}
+            onDismissSpeechError={voice.clearSpeechError}
           />
         </>
       ) : (
@@ -1054,6 +1099,13 @@ export default function App() {
           runtimeRestarting={runtime.restarting}
           runtimeSupported={runtime.supported}
           onRestartRuntime={() => void runtime.restart()}
+          voice={voice.status}
+          voiceError={voice.error}
+          voiceLoading={voice.loading}
+          autoRead={voice.autoRead}
+          onToggleAutoRead={voice.setAutoRead}
+          onInstallVoice={(component) => void voice.installModels(component)}
+          onRefreshVoice={() => void voice.refresh()}
         />
       )}
     </div>

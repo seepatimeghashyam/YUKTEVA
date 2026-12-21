@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { backend, makeId, normalizeMessage, type WireEvent } from './backend';
+import { backend, makeId, normalizeMessage, normalizeUsage, type WireEvent } from './backend';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -15,6 +15,20 @@ describe('browser development adapter', () => {
     expect(health.turns_available).toBe(true);
     expect(health.agents.parth.available).toBe(true);
     expect(health.agents.parth.model).toMatch(/simulated/i);
+  });
+
+  it('reports voice unavailable in the preview and never fakes audio', async () => {
+    const voice = await backend.voiceStatus();
+    expect(voice.engine.available).toBe(false);
+    expect(voice.engine.reason).toBe('mock_preview');
+    expect(voice.stt.available).toBe(false);
+    expect(voice.tts.available).toBe(false);
+    expect(voice.tier).toBe('lightweight');
+    await expect(backend.voiceTranscribe(new ArrayBuffer(2))).rejects.toMatchObject({
+      code: 'mock_preview',
+    });
+    await expect(backend.voiceSpeak('hello')).rejects.toMatchObject({ code: 'mock_preview' });
+    await expect(backend.voiceInstall('all')).rejects.toMatchObject({ code: 'mock_preview' });
   });
 
   it('lists seeded conversations and loads messages separately', async () => {
@@ -79,12 +93,24 @@ describe('browser development adapter', () => {
     const done = events.find((event) => event.type === 'message.done');
     expect(done?.data.message_id).toBe(assistantMessageId);
     expect(done?.data.reply).toContain('mock reply from PARTH');
+    const doneUsage = done?.data.usage as Record<string, unknown> | undefined;
+    expect(doneUsage?.estimated).toBe(true);
+    expect(doneUsage?.context_limit).toBe(32768);
+    expect(doneUsage?.model).toMatch(/simulated/i);
+    expect(doneUsage?.prompt_tokens).toBeGreaterThan(0);
+    expect(doneUsage?.remaining_tokens).toBe(
+      32768 - (doneUsage?.prompt_tokens as number),
+    );
 
     const current = (await backend.listConversations()).find((c) => c.id === conversation.id);
     expect(current?.title).toBe('Explain the architecture');
     expect(current?.messages[0]?.content).toBe('Explain the architecture');
     expect(current?.messages[1]?.status).toBe('done');
     expect(current?.messages[1]?.content).toBe(done?.data.reply);
+    expect(current?.messages[1]?.usage).toMatchObject({
+      context_limit: 32768,
+      estimated: true,
+    });
   });
 
   it('cancels an active mock turn and emits turn.cancelled instead of done', async () => {
@@ -173,6 +199,69 @@ describe('normalizeMessage history fidelity', () => {
         status: 'deny',
       },
     ]);
+  });
+
+  it('hydrates persisted usage and rejects malformed usage honestly', () => {
+    expect(
+      normalizeUsage({
+        prompt_tokens: 6200,
+        completion_tokens: 340,
+        context_limit: 32768,
+        remaining_tokens: 26568,
+        percent: 18.9,
+        estimated: false,
+        model: 'qwen3.5-9b-text',
+      }),
+    ).toEqual({
+      prompt_tokens: 6200,
+      completion_tokens: 340,
+      context_limit: 32768,
+      remaining_tokens: 26568,
+      percent: 18.9,
+      estimated: false,
+      model: 'qwen3.5-9b-text',
+    });
+    expect(normalizeUsage({ prompt_tokens: 10 })).toBeNull();
+    expect(normalizeUsage(null)).toBeNull();
+    expect(normalizeUsage([])).toBeNull();
+    expect(
+      normalizeUsage({
+        prompt_tokens: 100,
+        context_limit: 1000,
+      }),
+    ).toMatchObject({
+      completion_tokens: 0,
+      remaining_tokens: 900,
+      percent: 10,
+      estimated: false,
+    });
+
+    const message = normalizeMessage({
+      id: 'a-9',
+      role: 'assistant',
+      content: 'Hi',
+      status: 'done',
+      usage: {
+        prompt_tokens: 6200,
+        completion_tokens: 340,
+        context_limit: 32768,
+        remaining_tokens: 26568,
+        percent: 18.9,
+        estimated: false,
+        model: 'qwen3.5-9b-text',
+      },
+    });
+    expect(message.usage?.prompt_tokens).toBe(6200);
+    expect(message.usage?.context_limit).toBe(32768);
+
+    const noUsage = normalizeMessage({
+      id: 'a-10',
+      role: 'assistant',
+      content: 'Hi',
+      status: 'done',
+      usage: { bogus: true },
+    });
+    expect(noUsage.usage).toBeUndefined();
   });
 
   it('converts legacy error/stopped records without losing detail', () => {

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
@@ -34,10 +35,18 @@ pub const STREAM_EVENT_NAME: &str = "runtime-stream";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
+const VOICE_STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+const VOICE_INSTALL_TIMEOUT: Duration = Duration::from_secs(15);
+const VOICE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(90);
+const VOICE_SPEAK_TIMEOUT: Duration = Duration::from_secs(120);
 const SSE_IDLE_SLICE: Duration = Duration::from_millis(400);
 const MAX_JSON_BODY: usize = 8 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_SSE_FRAME: usize = 2 * 1024 * 1024;
+/// 60 seconds of 16 kHz mono signed 16-bit PCM.
+const MAX_VOICE_AUDIO_BYTES: usize = 60 * 16_000 * 2;
+const MAX_VOICE_TEXT_CHARS: usize = 4_000;
+const MAX_VOICE_WAV_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BridgeError {
@@ -265,11 +274,13 @@ fn error_from_body(status: u16, body: &[u8]) -> BridgeError {
   )
 }
 
-fn open_request(
+fn open_request_typed(
   target: &Target,
   method: &str,
   path: &str,
   body: Option<&[u8]>,
+  content_type: Option<&str>,
+  accept: &str,
   timeout: Duration,
 ) -> Result<(TcpStream, Vec<u8>, String), BridgeError> {
   let address = SocketAddr::from(([127, 0, 0, 1], target.port));
@@ -284,12 +295,13 @@ fn open_request(
   let _ = stream.set_nodelay(true);
 
   let mut request = format!(
-    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\n",
+    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: {accept}\r\nConnection: close\r\n",
     target.port, target.token
   );
   if let Some(bytes) = body {
     request.push_str(&format!(
-      "Content-Type: application/json\r\nContent-Length: {}\r\n",
+      "Content-Type: {}\r\nContent-Length: {}\r\n",
+      content_type.unwrap_or("application/json"),
       bytes.len()
     ));
   }
@@ -344,23 +356,31 @@ fn open_request(
   Ok((stream, leftover, head))
 }
 
-fn request_json(
+fn open_request(
   target: &Target,
   method: &str,
   path: &str,
-  payload: Option<&Value>,
+  body: Option<&[u8]>,
   timeout: Duration,
-) -> Result<Value, BridgeError> {
-  let body_bytes = match payload {
-    Some(value) => Some(serde_json::to_vec(value).map_err(|error| {
-      BridgeError::new("invalid_request", format!("Could not encode request: {error}"))
-    })?),
-    None => None,
-  };
-  let (mut stream, mut body, head) =
-    open_request(target, method, path, body_bytes.as_deref(), timeout)?;
-  let status = parse_status_line(&head)?;
-  let content_length = header_value(&head, "content-length").and_then(|value| value.parse::<usize>().ok());
+) -> Result<(TcpStream, Vec<u8>, String), BridgeError> {
+  open_request_typed(
+    target,
+    method,
+    path,
+    body,
+    Some("application/json"),
+    "application/json, text/event-stream",
+    timeout,
+  )
+}
+
+fn read_response_body(
+  mut stream: TcpStream,
+  mut body: Vec<u8>,
+  head: &str,
+  max_bytes: usize,
+) -> Result<Vec<u8>, BridgeError> {
+  let content_length = header_value(head, "content-length").and_then(|value| value.parse::<usize>().ok());
 
   loop {
     if let Some(length) = content_length {
@@ -374,7 +394,7 @@ fn request_json(
       Ok(0) => break,
       Ok(read) => {
         body.extend_from_slice(&chunk[..read]);
-        if body.len() > MAX_JSON_BODY {
+        if body.len() > max_bytes {
           return Err(BridgeError::new(
             "invalid_response",
             "The local runtime response was too large.",
@@ -402,10 +422,50 @@ fn request_json(
       }
     }
   }
+  Ok(body)
+}
 
+fn request_raw(
+  target: &Target,
+  method: &str,
+  path: &str,
+  body: Option<&[u8]>,
+  content_type: Option<&str>,
+  timeout: Duration,
+  max_body: usize,
+) -> Result<Vec<u8>, BridgeError> {
+  let (stream, leftover, head) =
+    open_request_typed(target, method, path, body, content_type, "application/json, audio/wav", timeout)?;
+  let status = parse_status_line(&head)?;
+  let body = read_response_body(stream, leftover, &head, max_body)?;
   if status >= 400 {
     return Err(error_from_body(status, &body));
   }
+  Ok(body)
+}
+
+fn request_json(
+  target: &Target,
+  method: &str,
+  path: &str,
+  payload: Option<&Value>,
+  timeout: Duration,
+) -> Result<Value, BridgeError> {
+  let body_bytes = match payload {
+    Some(value) => Some(serde_json::to_vec(value).map_err(|error| {
+      BridgeError::new("invalid_request", format!("Could not encode request: {error}"))
+    })?),
+    None => None,
+  };
+  let body = request_raw(
+    target,
+    method,
+    path,
+    body_bytes.as_deref(),
+    Some("application/json"),
+    timeout,
+    MAX_JSON_BODY,
+  )?;
   if body.is_empty() {
     return Ok(Value::Null);
   }
@@ -612,6 +672,173 @@ pub async fn runtime_turn_cancel(
       &format!("/v1/turns/{turn_id}/cancel"),
       None,
       REQUEST_TIMEOUT,
+    )
+  })
+  .await
+}
+
+// ---------------------------------------------------------------------------
+// Voice commands (additive: local sherpa-onnx STT/TTS through the runtime)
+// ---------------------------------------------------------------------------
+
+fn decode_voice_audio(encoded: &str) -> Result<Vec<u8>, BridgeError> {
+  let trimmed = encoded.trim();
+  if trimmed.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Audio payload must not be empty.",
+    ));
+  }
+  let audio = base64::engine::general_purpose::STANDARD
+    .decode(trimmed)
+    .map_err(|_| BridgeError::new("invalid_request", "Audio payload is not valid base64."))?;
+  if audio.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Audio payload must not be empty.",
+    ));
+  }
+  if audio.len() > MAX_VOICE_AUDIO_BYTES {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Audio payload is too large (60 seconds maximum).",
+    ));
+  }
+  if audio.len() % 2 != 0 {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Audio payload must be 16-bit PCM samples.",
+    ));
+  }
+  Ok(audio)
+}
+
+fn validate_voice_text(text: &str) -> Result<&str, BridgeError> {
+  let trimmed = text.trim();
+  if trimmed.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Text must not be empty.",
+    ));
+  }
+  if trimmed.chars().count() > MAX_VOICE_TEXT_CHARS {
+    return Err(BridgeError::new(
+      "invalid_request",
+      format!("Text must be at most {MAX_VOICE_TEXT_CHARS} characters."),
+    ));
+  }
+  Ok(trimmed)
+}
+
+fn validate_voice_component(component: &str) -> Result<(), BridgeError> {
+  if matches!(component, "stt" | "tts" | "all") {
+    Ok(())
+  } else {
+    Err(BridgeError::new(
+      "invalid_request",
+      "component must be 'stt', 'tts' or 'all'",
+    ))
+  }
+}
+
+fn parse_json_body(body: &[u8]) -> Result<Value, BridgeError> {
+  if body.is_empty() {
+    return Ok(Value::Null);
+  }
+  serde_json::from_slice(body).map_err(|error| {
+    BridgeError::new(
+      "invalid_response",
+      format!("The local runtime returned invalid JSON: {error}"),
+    )
+  })
+}
+
+#[tauri::command]
+pub async fn runtime_voice_status(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(&target, "GET", "/v1/voice/status", None, VOICE_STATUS_TIMEOUT)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_voice_transcribe(
+  state: State<'_, Arc<RuntimeBridge>>,
+  audio_base64: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let audio = decode_voice_audio(&audio_base64)?;
+    let target = bridge.target()?;
+    let body = request_raw(
+      &target,
+      "POST",
+      "/v1/voice/transcribe",
+      Some(&audio),
+      Some("application/octet-stream"),
+      VOICE_TRANSCRIBE_TIMEOUT,
+      MAX_JSON_BODY,
+    )?;
+    parse_json_body(&body)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_voice_speak(
+  state: State<'_, Arc<RuntimeBridge>>,
+  text: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let trimmed = validate_voice_text(&text)?;
+    let payload = serde_json::to_vec(&serde_json::json!({ "text": trimmed })).map_err(|error| {
+      BridgeError::new("invalid_request", format!("Could not encode request: {error}"))
+    })?;
+    let target = bridge.target()?;
+    let wav = request_raw(
+      &target,
+      "POST",
+      "/v1/voice/speak",
+      Some(&payload),
+      Some("application/json"),
+      VOICE_SPEAK_TIMEOUT,
+      MAX_VOICE_WAV_BYTES,
+    )?;
+    if wav.is_empty() {
+      return Err(BridgeError::new(
+        "invalid_response",
+        "The runtime returned no audio.",
+      ));
+    }
+    Ok(serde_json::json!({
+      "audioBase64": base64::engine::general_purpose::STANDARD.encode(&wav),
+      "mime": "audio/wav",
+      "bytes": wav.len(),
+    }))
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_voice_install(
+  state: State<'_, Arc<RuntimeBridge>>,
+  component: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    validate_voice_component(&component)?;
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/voice/install",
+      Some(&serde_json::json!({ "component": component })),
+      VOICE_INSTALL_TIMEOUT,
     )
   })
   .await
@@ -897,5 +1124,43 @@ mod tests {
     assert_eq!(value["code"], "runtime_unavailable");
     assert_eq!(value["message"], "runtime is starting");
     assert!(value.get("details").is_none());
+  }
+
+  #[test]
+  fn validates_voice_audio_and_text_payloads() {
+    assert_eq!(decode_voice_audio("aGVsbG8h").expect("audio"), b"hello!");
+    assert_eq!(
+      decode_voice_audio("not base64!!").expect_err("invalid").code,
+      "invalid_request"
+    );
+    assert_eq!(
+      decode_voice_audio("").expect_err("empty").code,
+      "invalid_request"
+    );
+    // "abc" is 3 bytes: not a whole number of 16-bit samples.
+    assert_eq!(
+      decode_voice_audio("YWJj").expect_err("odd").code,
+      "invalid_request"
+    );
+    let too_long = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_VOICE_AUDIO_BYTES + 2]);
+    assert_eq!(
+      decode_voice_audio(&too_long).expect_err("large").code,
+      "invalid_request"
+    );
+
+    assert_eq!(validate_voice_text("  hello  ").expect("text"), "hello");
+    assert_eq!(
+      validate_voice_text("   ").expect_err("blank").code,
+      "invalid_request"
+    );
+    let long_text = "a".repeat(MAX_VOICE_TEXT_CHARS + 1);
+    assert_eq!(
+      validate_voice_text(&long_text).expect_err("long").code,
+      "invalid_request"
+    );
+    assert!(validate_voice_component("stt").is_ok());
+    assert!(validate_voice_component("tts").is_ok());
+    assert!(validate_voice_component("all").is_ok());
+    assert!(validate_voice_component("video").is_err());
   }
 }

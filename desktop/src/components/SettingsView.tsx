@@ -2,15 +2,25 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  Download,
   Keyboard,
+  Loader2,
+  Mic,
   Palette,
   Radio,
   RotateCw,
+  Volume2,
 } from 'lucide-react';
 import { AGENTS, AGENT_ORDER, type AgentId } from '../lib/agents';
-import type { ConnectionStatus, RuntimeHealth } from '../lib/backend';
+import type {
+  ConnectionStatus,
+  RuntimeHealth,
+  VoiceComponent,
+  VoiceStatus,
+} from '../lib/backend';
 import { RUNTIME_STATE_LABELS, type RuntimeStatus } from '../lib/runtime';
 import type { Theme } from '../lib/theme';
+import { formatVoiceBytes } from '../lib/voice';
 import { AgentAvatar, YuktevaMark } from './Logo';
 
 interface SettingsViewProps {
@@ -31,6 +41,13 @@ interface SettingsViewProps {
   runtimeRestarting: boolean;
   runtimeSupported: boolean;
   onRestartRuntime: () => void;
+  voice?: VoiceStatus | null;
+  voiceError?: string | null;
+  voiceLoading?: boolean;
+  autoRead?: boolean;
+  onToggleAutoRead?: (value: boolean) => void;
+  onInstallVoice?: (component: VoiceComponent) => void;
+  onRefreshVoice?: () => void;
 }
 
 const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
@@ -61,6 +78,13 @@ export function SettingsView({
   runtimeRestarting,
   runtimeSupported,
   onRestartRuntime,
+  voice = null,
+  voiceError = null,
+  voiceLoading = false,
+  autoRead = false,
+  onToggleAutoRead,
+  onInstallVoice,
+  onRefreshVoice,
 }: SettingsViewProps) {
   const adapterBadge =
     connectionStatus === 'error'
@@ -547,6 +571,231 @@ export function SettingsView({
                     {runtimeError ?? runtime?.error}
                   </p>
                 </div>
+              )}
+            </div>
+          </section>
+
+          {/* Voice */}
+          <section aria-labelledby="settings-voice">
+            <div className="mb-3 flex items-start gap-2.5">
+              <Mic className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="settings-voice"
+                  className="font-display text-[13px] font-semibold text-ink"
+                >
+                  Voice
+                </h2>
+                <p className="mt-0.5 text-[12px] text-ink-3">
+                  Private, on-device speech. Models are downloaded once and stay on this device.
+                </p>
+              </div>
+              {!isMock && onRefreshVoice && (
+                <button
+                  type="button"
+                  onClick={onRefreshVoice}
+                  aria-label="Refresh voice status"
+                  title="Refresh voice status"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line-strong bg-surface-2 text-ink-2 transition-colors hover:text-ink active:scale-95"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-hidden rounded-2xl border border-line bg-surface/70">
+              {isMock ? (
+                <div className="flex items-start gap-3.5 px-4 py-4">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line-strong bg-surface-2 text-ink-2">
+                    <Mic className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="text-[13px] font-medium text-ink">Desktop app only</span>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
+                      The browser preview is a mock, so voice input and spoken replies are disabled
+                      here. In the desktop app, the lightweight voice tier runs locally through the
+                      bundled runtime: Moonshine tiny.en for dictation and Piper amy-low for spoken
+                      replies.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start gap-3.5 px-4 py-4">
+                    <span
+                      className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border ${
+                        voice?.stt.available && voice?.tts.available
+                          ? 'border-teal/25 bg-teal/10 text-teal'
+                          : voice?.engine.available === false
+                            ? 'border-danger/25 bg-danger/10 text-danger'
+                            : 'border-line-strong bg-surface-2 text-ink-2'
+                      }`}
+                    >
+                      <Volume2 className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-ink">
+                          Lightweight local voice
+                        </span>
+                        <span className="rounded-full border border-line-strong bg-surface-2 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] text-ink-3">
+                          {voice?.tier ?? 'lightweight'}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[12px] leading-relaxed text-ink-2">
+                        Engine: {voice?.engine.name ?? 'sherpa-onnx'}
+                        {voice?.engine.version ? ` ${voice.engine.version}` : ''} ·{' '}
+                        {voiceLoading || !voice
+                          ? 'checking availability…'
+                          : voice.engine.available
+                            ? 'ready'
+                            : `unavailable (${voice.engine.detail ?? voice.engine.reason})`}
+                      </p>
+                    </div>
+                    {onInstallVoice && (
+                      <button
+                        type="button"
+                        onClick={() => onInstallVoice('all')}
+                        disabled={
+                          voice?.install.active === true ||
+                          (voice?.stt.available === true && voice?.tts.available === true)
+                        }
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-2 px-3 text-[11.5px] font-medium text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 active:scale-95"
+                      >
+                        {voice?.install.active ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        {voice?.install.active ? 'Installing…' : 'Install all'}
+                      </button>
+                    )}
+                  </div>
+
+                  <dl className="grid grid-cols-1 gap-px border-t border-line bg-line sm:grid-cols-2">
+                    {(['stt', 'tts'] as const).map((component) => {
+                      const info = voice?.[component];
+                      const ready = info?.available === true;
+                      const installed = info?.installed === true;
+                      const active =
+                        voice?.install.active === true &&
+                        (voice.install.component === component ||
+                          voice.install.component === 'all');
+                      return (
+                        <div key={component} className="min-w-0 bg-surface px-4 py-3">
+                          <dt className="flex items-center justify-between gap-2 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+                            <span>{component === 'stt' ? 'Speech to text' : 'Spoken replies'}</span>
+                            <span
+                              className={
+                                voiceLoading || !voice
+                                  ? 'text-ink-3'
+                                  : ready
+                                    ? 'text-ok'
+                                    : installed
+                                      ? 'text-danger'
+                                      : 'text-ink-3'
+                              }
+                            >
+                              {voiceLoading || !voice
+                                ? 'Checking…'
+                                : ready
+                                  ? 'Ready'
+                                  : installed
+                                    ? 'Engine issue'
+                                    : 'Not installed'}
+                            </span>
+                          </dt>
+                          <dd className="mt-1.5 text-[12.5px] text-ink">
+                            {info?.label ??
+                              (component === 'stt'
+                                ? 'Moonshine tiny.en (quantized)'
+                                : 'Piper en_US amy-low (int8)')}
+                          </dd>
+                          <dd className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                            {info?.download_bytes ? (
+                              <span>{formatVoiceBytes(info.download_bytes)} download</span>
+                            ) : null}
+                            {!ready && !installed && onInstallVoice && (
+                              <button
+                                type="button"
+                                onClick={() => onInstallVoice(component)}
+                                disabled={voice?.install.active === true}
+                                className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                <Download className="h-3 w-3" />
+                                Install
+                              </button>
+                            )}
+                            {installed && !ready && info?.reason && (
+                              <span className="break-words text-danger/90">{info.reason}</span>
+                            )}
+                          </dd>
+                          {active && voice && (
+                            <div className="mt-2">
+                              <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
+                                <div
+                                  className="h-full rounded-full bg-teal transition-all duration-300"
+                                  style={{ width: `${Math.max(2, voice.install.percent)}%` }}
+                                />
+                              </div>
+                              <p className="mt-1 text-[10.5px] tabular-nums text-ink-3">
+                                {voice.install.phase} · {voice.install.percent.toFixed(0)}% (
+                                {formatVoiceBytes(voice.install.downloaded)} /{' '}
+                                {formatVoiceBytes(voice.install.total)})
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </dl>
+
+                  {voice?.install.error && (
+                    <div className="flex items-start gap-2.5 border-t border-danger/20 bg-danger/10 px-4 py-3">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+                      <p className="min-w-0 flex-1 break-words text-[11.5px] leading-relaxed text-danger">
+                        Voice install failed: {voice.install.error}
+                      </p>
+                    </div>
+                  )}
+                  {voiceError && (
+                    <div className="flex items-start gap-2.5 border-t border-danger/20 bg-danger/10 px-4 py-3">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+                      <p className="min-w-0 flex-1 break-words text-[11.5px] leading-relaxed text-danger">
+                        {voiceError}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[12.5px] font-medium text-ink">
+                        Read new replies aloud automatically
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-ink-3">
+                        Uses the spoken-replies model after each answer finishes. You can also press
+                        the speaker on any reply.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoRead}
+                      aria-label="Read new replies aloud automatically"
+                      onClick={() => onToggleAutoRead?.(!autoRead)}
+                      disabled={!onToggleAutoRead}
+                      className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                        autoRead ? 'border-teal/50 bg-teal/30' : 'border-line-strong bg-surface-2'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full transition-all duration-200 ${
+                          autoRead ? 'left-[22px] bg-teal' : 'left-0.5 bg-ink-3'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </section>

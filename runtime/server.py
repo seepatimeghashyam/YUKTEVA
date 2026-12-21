@@ -47,6 +47,7 @@ from .protocol import (
     validate_send_message,
 )
 from .service import DELTA_FLUSH_SECONDS, SSE_HEARTBEAT_SECONDS, RuntimeService
+from .voice import MAX_AUDIO_BYTES, VoiceManager, resolve_voice_dir
 
 TOKEN_ENV = "YUKTEVA_RUNTIME_TOKEN"
 JOURNAL_ENV = "YUKTEVA_RUNTIME_JOURNAL"
@@ -130,6 +131,35 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        *,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        if int(status) >= 400:
+            self._discard_unread_body()
+            self.close_connection = True
+        self.send_response(int(status))
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        origin = self._allowed_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
     def _discard_unread_body(self) -> None:
         if getattr(self, "_body_consumed", False):
             return
@@ -178,6 +208,35 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise ProtocolError(400, "invalid_json", "Request body must be valid JSON") from exc
+
+    def _read_raw_body(self, max_bytes: int, *, field: str = "audio") -> bytes:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise ProtocolError(411, "length_required", "Content-Length header is required")
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise ProtocolError(400, "invalid_request", "Invalid Content-Length header") from exc
+        if length < 0:
+            raise ProtocolError(400, "invalid_request", "Invalid Content-Length header")
+        if length == 0:
+            raise ProtocolError(
+                400,
+                "invalid_request",
+                "Request body must not be empty",
+                {"field": field},
+            )
+        if length > max_bytes:
+            raise ProtocolError(
+                413,
+                "payload_too_large",
+                f"Request body must be at most {max_bytes} bytes",
+            )
+        raw = self.rfile.read(length)
+        self._body_consumed = True
+        if len(raw) != length:
+            raise ProtocolError(400, "invalid_request", "Request body was truncated")
+        return raw
 
     def _method_not_allowed(self, allow: str) -> None:
         self._send_json(
@@ -258,6 +317,10 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
                 self._method_not_allowed("GET, HEAD")
             return
 
+        if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "voice":
+            self._route_voice(method, segments)
+            return
+
         if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "conversations":
             self._route_conversations(method, segments, query, service)
             return
@@ -280,6 +343,63 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
                 return
             result = service.cancel_turn(turn_id)
             self._send_json(HTTPStatus.ACCEPTED, result)
+            return
+
+        raise ProtocolError(404, "not_found", "Route not found")
+
+    def _route_voice(self, method: str, segments: list[str]) -> None:
+        voice: VoiceManager = self.server.voice
+        if len(segments) != 3:
+            raise ProtocolError(404, "not_found", "Route not found")
+        action = segments[2]
+
+        if action == "status":
+            if method in ("GET", "HEAD"):
+                self._send_json(HTTPStatus.OK, voice.status())
+            else:
+                self._method_not_allowed("GET, HEAD")
+            return
+
+        if action == "transcribe":
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            raw = self._read_raw_body(MAX_AUDIO_BYTES)
+            result = voice.transcribe(raw)
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if action == "speak":
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+            if "text" in payload and not isinstance(payload.get("text"), str):
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "text must be a string",
+                    {"field": "text"},
+                )
+            wav = voice.speak(payload.get("text"), payload.get("speed", 1.0))
+            self._send_bytes(HTTPStatus.OK, wav, "audio/wav")
+            return
+
+        if action == "install":
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+            component = payload.get("component")
+            status = voice.start_install(component)
+            self._send_json(
+                HTTPStatus.ACCEPTED,
+                {"accepted": True, "component": component, "status": status},
+            )
             return
 
         raise ProtocolError(404, "not_found", "Route not found")
@@ -406,18 +526,19 @@ class RuntimeHTTPServer(ThreadingHTTPServer):
         *,
         allowed_origins: Optional[frozenset[str]] = None,
         handler_cls: type[BaseHTTPRequestHandler] = RuntimeRequestHandler,
+        voice: Optional[VoiceManager] = None,
     ) -> None:
         if not token:
             raise ValueError("runtime token must be non-empty")
         self.token = token
         self.service = service
-        self.allowed_origins = (
-            DEFAULT_ALLOWED_ORIGINS if allowed_origins is None else frozenset(allowed_origins)
-        )
+        self.voice = voice if voice is not None else VoiceManager()
+        self.allowed_origins = DEFAULT_ALLOWED_ORIGINS if allowed_origins is None else frozenset(allowed_origins)
         super().__init__(address, handler_cls)
 
     def server_close(self) -> None:
         try:
+            self.voice.close()
             self.service.close()
         finally:
             super().server_close()
@@ -434,6 +555,8 @@ def create_server(
     delta_flush_seconds: float = DELTA_FLUSH_SECONDS,
     heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
     allowed_origins: Optional[frozenset[str]] = None,
+    voice: Optional[VoiceManager] = None,
+    voice_dir: Optional[str | os.PathLike[str]] = None,
 ) -> RuntimeHTTPServer:
     """Create (but do not start) a runtime server bound to a loopback host.
 
@@ -463,11 +586,15 @@ def create_server(
             delta_flush_seconds=delta_flush_seconds,
             heartbeat_seconds=heartbeat_seconds,
         )
+    if voice is None:
+        effective_voice_dir = voice_dir if voice_dir is not None else resolve_voice_dir(journal_file)
+        voice = VoiceManager(voice_dir=effective_voice_dir)
     return RuntimeHTTPServer(
         (host, int(port)),
         effective_token,
         service,
         allowed_origins=allowed_origins,
+        voice=voice,
     )
 
 

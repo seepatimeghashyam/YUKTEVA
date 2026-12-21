@@ -184,10 +184,14 @@ class _SinkWriter:
 class _CancelAwareStream:
     """Iterator wrapper that stops a blocking model stream on cancellation."""
 
-    def __init__(self, inner: Any, cancel_event: threading.Event) -> None:
+    def __init__(
+        self, inner: Any, cancel_event: threading.Event, owner: Any = None
+    ) -> None:
         self._inner = inner
         self._it = iter(inner)
         self._cancel = cancel_event
+        self._owner = owner
+        self._last_eval = 0
         self._closed = False
 
     def __iter__(self) -> "_CancelAwareStream":
@@ -200,8 +204,17 @@ class _CancelAwareStream:
         try:
             chunk = next(self._it)
         except StopIteration:
+            if self._owner is not None and self._last_eval:
+                self._owner.total_eval_tokens += self._last_eval
+                self._last_eval = 0
             self.close()
             raise
+        eval_count = getattr(chunk, "eval_count", None)
+        if eval_count:
+            try:
+                self._last_eval = int(eval_count)
+            except (TypeError, ValueError):
+                pass
         if self._cancel.is_set():
             self.close()
             raise TurnCancelled()
@@ -225,13 +238,22 @@ class _CancelAwareClient:
     def __init__(self, inner: Any, cancel_event: threading.Event) -> None:
         self._inner = inner
         self._cancel = cancel_event
+        self.calls = 0
+        self.total_eval_tokens = 0
 
     def chat(self, *args: Any, **kwargs: Any) -> Any:
         if self._cancel.is_set():
             raise TurnCancelled()
+        self.calls += 1
         result = self._inner.chat(*args, **kwargs)
         if kwargs.get("stream"):
-            return _CancelAwareStream(result, self._cancel)
+            return _CancelAwareStream(result, self._cancel, self)
+        eval_count = getattr(result, "eval_count", None)
+        if eval_count:
+            try:
+                self.total_eval_tokens += int(eval_count)
+            except (TypeError, ValueError):
+                pass
         if self._cancel.is_set():
             raise TurnCancelled()
         return result
@@ -526,6 +548,7 @@ class ConversationStore:
             msg["error"] = None
             msg["tool_calls"] = []
             msg["approvals"] = []
+            msg.pop("usage", None)
             if turn_id:
                 msg["turn_id"] = turn_id
             conv["updated_at"] = _now_secs()
@@ -708,7 +731,12 @@ class ConversationStore:
                 self._save_locked()
 
     def finish_assistant_done(
-        self, conversation_id: str, message_id: str, reply: str
+        self,
+        conversation_id: str,
+        message_id: str,
+        reply: str,
+        *,
+        usage: Optional[dict[str, Any]] = None,
     ) -> None:
         with self._lock:
             conv, msg = self._ensure_assistant_locked(conversation_id, message_id)
@@ -716,6 +744,10 @@ class ConversationStore:
             msg["status"] = "done"
             msg["status_text"] = None
             msg["error"] = None
+            if isinstance(usage, dict) and usage:
+                msg["usage"] = dict(usage)
+            else:
+                msg.pop("usage", None)
             self._cancel_pending_approvals_locked(msg)
             conv["updated_at"] = _now_secs()
             self._save_locked()
@@ -1008,6 +1040,73 @@ def _nala_model(N: Any) -> str:
     )
 
 
+def _estimate_prompt_tokens(messages: Any) -> int:
+    """Rough character-based prompt estimate when Ollama reports no counts."""
+    total = 0
+    if not isinstance(messages, list):
+        return 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            try:
+                content = json.dumps(content, default=str)
+            except (TypeError, ValueError):
+                content = str(content)
+        total += len(content) // 3 + 4
+    return total
+
+
+def _effective_context_limit(agent: Any) -> int:
+    getter = getattr(agent, "effective_ctx", None)
+    if callable(getter):
+        try:
+            limit = int(getter() or 0)
+        except Exception:
+            limit = 0
+        if limit > 0:
+            return limit
+    state = getattr(agent, "state", {}) or {}
+    try:
+        limit = int(state.get("ctx") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if limit > 0:
+        return limit
+    try:
+        return int(getattr(agent, "NUM_CTX", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _build_usage(
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    context_limit: int,
+    estimated: bool,
+    model: str,
+) -> Optional[dict[str, Any]]:
+    try:
+        prompt = max(0, int(prompt_tokens or 0))
+        completion = max(0, int(completion_tokens or 0))
+        limit = max(0, int(context_limit or 0))
+    except (TypeError, ValueError):
+        return None
+    if limit <= 0:
+        return None
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "context_limit": limit,
+        "remaining_tokens": max(0, limit - prompt),
+        "percent": round(min(100.0, prompt * 100.0 / limit), 1),
+        "estimated": bool(estimated),
+        "model": str(model or ""),
+    }
+
+
 # --------------------------------------------------------------------------- #
 # AgentsBackend
 # --------------------------------------------------------------------------- #
@@ -1212,7 +1311,10 @@ class AgentsBackend(RuntimeBackend):
                 )
                 raise TurnCancelled()
             self.store.finish_assistant_done(
-                request.conversation_id, request.assistant_message_id, result.reply
+                request.conversation_id,
+                request.assistant_message_id,
+                result.reply,
+                usage=result.usage,
             )
             return result
 
@@ -1365,6 +1467,20 @@ class AgentsBackend(RuntimeBackend):
         answered = False
         turn_chars = 0
         streamed = [False]
+        usage_tracker: dict[str, Any] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated": True,
+            "last_messages": msgs,
+        }
+
+        def record_call_usage(prompt_count: int, eval_count: int) -> None:
+            if prompt_count:
+                usage_tracker["prompt_tokens"] = int(prompt_count)
+                usage_tracker["estimated"] = False
+            if eval_count:
+                usage_tracker["completion_tokens"] += int(eval_count)
+
         policy = P.TurnPolicy(
             request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on, ledger=ledger
         ).start()
@@ -1395,10 +1511,14 @@ class AgentsBackend(RuntimeBackend):
                 push("\n\n")
                 piece: list[str] = []
                 generated = 0
+                call_prompt = 0
+                call_eval = 0
+                usage_messages = [{"role": "system", "content": sys_text}] + call + [ctx]
+                usage_tracker["last_messages"] = usage_messages
                 for chunk in P.chat_stream(
                     think=False,
                     model=P.state["model"],
-                    messages=[{"role": "system", "content": sys_text}] + call + [ctx],
+                    messages=usage_messages,
                     keep_alive=os.environ.get("PARTH_KEEP_ALIVE", "10m"),
                     options={
                         "num_ctx": P.state["ctx"],
@@ -1410,8 +1530,15 @@ class AgentsBackend(RuntimeBackend):
                     if chunk.message.content:
                         piece.append(chunk.message.content)
                         push(chunk.message.content)
+                    if getattr(chunk, "prompt_eval_count", None):
+                        P.state["prompt_tokens"] = chunk.prompt_eval_count
+                        P.state["usage_estimated"] = False
+                        call_prompt = int(chunk.prompt_eval_count)
                     if getattr(chunk, "eval_count", None):
-                        generated = chunk.eval_count
+                        P.state["eval_tokens"] = chunk.eval_count
+                        call_eval = int(chunk.eval_count)
+                        generated = call_eval
+                record_call_usage(call_prompt, call_eval)
                 part = "".join(piece).strip()
                 if not part:
                     break
@@ -1437,12 +1564,15 @@ class AgentsBackend(RuntimeBackend):
             policy.drop_repeat = False
             call_msgs = P.fit_for_call(call_source, sys_text, ctx["content"])
             full_call = [{"role": "system", "content": sys_text}] + call_msgs + [ctx]
+            usage_tracker["last_messages"] = full_call
             truncated = False
             for attempt in range(2):
                 parts: list[str] = []
                 native: list[Any] = []
                 printer = P.LivePrinter(emit=push)
                 generated = 0
+                call_prompt = 0
+                call_eval = 0
                 for chunk in P.chat_stream(
                     think=False if attempt else None,
                     model=P.state["model"],
@@ -1464,9 +1594,12 @@ class AgentsBackend(RuntimeBackend):
                     if getattr(chunk, "prompt_eval_count", None):
                         P.state["prompt_tokens"] = chunk.prompt_eval_count
                         P.state["usage_estimated"] = False
+                        call_prompt = int(chunk.prompt_eval_count)
                     if getattr(chunk, "eval_count", None):
                         P.state["eval_tokens"] = chunk.eval_count
-                        generated = chunk.eval_count
+                        call_eval = int(chunk.eval_count)
+                        generated = call_eval
+                record_call_usage(call_prompt, call_eval)
                 printer.finish()
                 check_cancel()
                 truncated = generated >= P.MAX_REPLY_TOKENS
@@ -1543,7 +1676,19 @@ class AgentsBackend(RuntimeBackend):
             reply = "(I hit my tool limit without a final answer.)"
         else:
             reply = "(The model returned no answer. Try again, or switch thinking off and resend.)"
-        return TurnResult(reply=reply, trace=trace)
+        if not usage_tracker["prompt_tokens"]:
+            usage_tracker["prompt_tokens"] = _estimate_prompt_tokens(
+                usage_tracker["last_messages"]
+            )
+            usage_tracker["estimated"] = True
+        usage = _build_usage(
+            prompt_tokens=usage_tracker["prompt_tokens"],
+            completion_tokens=usage_tracker["completion_tokens"],
+            context_limit=_effective_context_limit(P),
+            estimated=bool(usage_tracker["estimated"]),
+            model=str(P.state.get("model") or ""),
+        )
+        return TurnResult(reply=reply, trace=trace, usage=usage)
 
     # -- NALA ----------------------------------------------------------- #
 
@@ -1685,7 +1830,8 @@ class AgentsBackend(RuntimeBackend):
             N.ask_ok = runtime_ask_ok
             N.input = runtime_input
             N.call_tool = wrapped_call_tool
-            N.client = _CancelAwareClient(orig_client, request.cancel_event)
+            cancel_client = _CancelAwareClient(orig_client, request.cancel_event)
+            N.client = cancel_client
             try:
                 with contextlib.redirect_stdout(_SinkWriter()):
                     final_text = N.run_turn(
@@ -1720,4 +1866,33 @@ class AgentsBackend(RuntimeBackend):
             reply = final_text if isinstance(final_text, str) else ""
             if not reply.strip():
                 reply = "(The model returned no answer. Try again.)"
-            return TurnResult(reply=reply, trace=[])
+            if cancel_client.calls:
+                usage_prompt = int(N.state.get("prompt_tokens") or 0)
+                usage_eval = int(N.state.get("eval_tokens") or 0)
+                if cancel_client.total_eval_tokens:
+                    usage_eval = int(cancel_client.total_eval_tokens)
+            else:
+                usage_prompt = 0
+                usage_eval = 0
+            usage_estimated = bool(N.state.get("usage_estimated")) or usage_prompt <= 0
+            if usage_prompt <= 0:
+                usage_prompt = (
+                    _estimate_prompt_tokens(
+                        [{"role": "system", "content": "system and tools overhead"}]
+                        + [
+                            {"role": m["role"], "content": m["content"]}
+                            for m in history
+                        ]
+                        + [{"role": "user", "content": request.text}]
+                    )
+                    + 600
+                )
+                usage_estimated = True
+            usage = _build_usage(
+                prompt_tokens=usage_prompt,
+                completion_tokens=usage_eval,
+                context_limit=_effective_context_limit(N),
+                estimated=usage_estimated,
+                model=model,
+            )
+            return TurnResult(reply=reply, trace=[], usage=usage)

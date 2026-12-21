@@ -306,6 +306,35 @@ describe('applyWireEvent', () => {
     expect(late[1].status).toBe('done');
   });
 
+  it('attaches reported usage on message.done and leaves it absent when unreported', () => {
+    const usage = {
+      prompt_tokens: 6200,
+      completion_tokens: 340,
+      context_limit: 32768,
+      remaining_tokens: 26568,
+      percent: 18.9,
+      estimated: false,
+      model: 'qwen3.5-9b-text',
+    };
+    const done = applyWireEvent(
+      [userMessage(), emptyAssistant()],
+      wire('message.done', { message_id: 'a-1', reply: 'Final', usage }),
+    );
+    expect(done[1].usage).toEqual(usage);
+
+    const legacyDone = applyWireEvent(
+      [userMessage(), emptyAssistant()],
+      wire('message.done', { message_id: 'a-1', reply: 'Final' }),
+    );
+    expect(legacyDone[1].usage).toBeUndefined();
+
+    const invalidDone = applyWireEvent(
+      [userMessage(), emptyAssistant()],
+      wire('message.done', { message_id: 'a-1', reply: 'Final', usage: { percent: 50 } }),
+    );
+    expect(invalidDone[1].usage).toBeUndefined();
+  });
+
   it('returns the same array reference for unrelated events', () => {
     const messages = [userMessage(), emptyAssistant()];
     expect(applyWireEvent(messages, wire('turn.start', { agent: 'parth' }))).toBe(messages);

@@ -1,3 +1,4 @@
+import { normalizeUsage } from './backend';
 import type {
   ApprovalCard,
   ApprovalStatus,
@@ -43,6 +44,8 @@ function mergeAssistant(primary: Message, duplicate: Message): Message {
   };
   const turnId = primary.turnId ?? duplicate.turnId;
   if (turnId) merged.turnId = turnId;
+  const usage = primary.usage ?? duplicate.usage;
+  if (usage) merged.usage = usage;
   return merged;
 }
 
@@ -197,6 +200,8 @@ export function applyWireEvent(messages: Message[], event: WireEvent): Message[]
         statusText: null,
         approvals: cancelPendingApprovals(target.message.approvals),
       };
+      const usage = normalizeUsage(data.usage);
+      if (usage) updated.usage = usage;
       return replaceMessage(target.messages, target.index, updated);
     }
 

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Manager, RunEvent};
 
 #[cfg(not(target_os = "android"))]
@@ -15,7 +16,13 @@ fn check_pending_import(_app: tauri::AppHandle) -> Option<String> {
 }
 
 pub fn run() {
-  let builder = tauri::Builder::default();
+  // WebView2 denies media capture unless the shell grants it. Only the
+  // microphone (used by local speech-to-text capture) is allowed here; every
+  // other permission keeps the platform default.
+  let builder = tauri::Builder::default().on_permission_request(|_webview, kind| match kind {
+    PermissionKind::Microphone => PermissionResponse::Allow,
+    _ => PermissionResponse::Default,
+  });
 
   let builder = builder;
 
@@ -49,6 +56,10 @@ pub fn run() {
       runtime_bridge::runtime_turn_cancel,
       runtime_bridge::runtime_stream_start,
       runtime_bridge::runtime_stream_stop,
+      runtime_bridge::runtime_voice_status,
+      runtime_bridge::runtime_voice_transcribe,
+      runtime_bridge::runtime_voice_speak,
+      runtime_bridge::runtime_voice_install,
     ]);
 
   builder
