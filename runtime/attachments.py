@@ -14,11 +14,15 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .protocol import ProtocolError
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
+# Attachments stay while referenced by any conversation; unreferenced files
+# older than this are cleaned up lazily (no background timer).
+UPLOAD_RETENTION_DAYS = 30
+UPLOAD_PRUNE_INTERVAL_SECONDS = 6 * 60 * 60
 # Base64 expands 12 MiB to 16 MiB; leave room for the JSON wrapper and name.
 MAX_ATTACHMENT_BODY_BYTES = 18 * 1024 * 1024
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
@@ -163,3 +167,38 @@ def load_image(uploads_dir: Path, attachment_id: str) -> bytes:
 
 def mime_for_name(name: str) -> str:
     return MIME_BY_EXT.get(Path(str(name or "")).suffix.lower(), "application/octet-stream")
+
+
+def prune_uploads(
+    uploads_dir: Path,
+    referenced: Iterable[str],
+    *,
+    days: int = UPLOAD_RETENTION_DAYS,
+    now: Any = None,
+) -> int:
+    """Delete unreferenced upload files older than ``days``; return count removed.
+
+    Best effort: unreadable entries and failed unlinks are skipped so storage
+    cleanup can never break a turn or upload. Symlinks are ignored so pruning
+    only ever deletes regular files stored in ``uploads_dir``.
+    """
+    try:
+        root = Path(uploads_dir)
+        if not root.is_dir():
+            return 0
+        keep = {str(name) for name in referenced}
+        cutoff = (now if now is not None else time.time()) - max(0, int(days)) * 86400
+        entries = list(root.iterdir())
+    except (OSError, TypeError, ValueError):
+        return 0
+    removed = 0
+    for path in entries:
+        try:
+            if path.name in keep or path.is_symlink() or not path.is_file():
+                continue
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed

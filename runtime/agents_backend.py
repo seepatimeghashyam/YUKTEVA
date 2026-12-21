@@ -36,7 +36,17 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .attachments import MAX_IMAGE_BYTES, load_image, safe_attachment_name, save_image
+from .attachments import (
+    MAX_IMAGE_BYTES,
+    UPLOAD_PRUNE_INTERVAL_SECONDS,
+    UPLOAD_RETENTION_DAYS,
+    load_image,
+    safe_attachment_name,
+    save_image,
+)
+from .attachments import (
+    prune_uploads as prune_upload_files,
+)
 from .backend import (
     BackendUnavailable,
     RuntimeBackend,
@@ -289,6 +299,52 @@ def _resolve_store_path(journal_file: Optional[str | os.PathLike[str]]) -> Path:
         return Path.home() / ".yukteva" / ".jarvis" / "conversations.json"
 
 
+DELETED_BACKUP_LIMIT = 50
+DELETED_BACKUP_MAX_AGE_DAYS = 30
+
+
+def _prune_deleted_backups(
+    backup_dir: Path,
+    *,
+    keep: Optional[int] = None,
+    max_age_days: Optional[int] = None,
+    now: Optional[float] = None,
+) -> int:
+    """Keep only the newest bounded set of conversation-deletion backups.
+
+    Best effort: only direct ``*.json`` regular files are considered, so a
+    failed stat/unlink never blocks conversation deletion.
+    """
+    try:
+        if not backup_dir.is_dir():
+            return 0
+        raw_files = list(backup_dir.glob("*.json"))
+    except OSError:
+        return 0
+    limit = max(1, DELETED_BACKUP_LIMIT if keep is None else int(keep))
+    age_days = DELETED_BACKUP_MAX_AGE_DAYS if max_age_days is None else int(max_age_days)
+    cutoff = (now if now is not None else time.time()) - max(0, age_days) * 86400
+    entries: list[tuple[float, str, Path]] = []
+    for path in raw_files:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            entries.append((path.stat().st_mtime, path.name, path))
+        except OSError:
+            continue
+    entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    removed = 0
+    for index, (mtime, _name, path) in enumerate(entries):
+        if index < limit and (age_days < 0 or mtime >= cutoff):
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class ConversationStore:
     """Atomic JSON conversation store beside the runtime journal."""
 
@@ -298,6 +354,10 @@ class ConversationStore:
         self._data: dict[str, Any] = {"version": 1, "conversations": {}}
         self._last_delta_save = 0.0
         self._load()
+        try:
+            _prune_deleted_backups(self.path.parent / "deleted_conversations")
+        except Exception:
+            pass
 
     def _load(self) -> None:
         with self._lock:
@@ -451,8 +511,8 @@ class ConversationStore:
             conv = self._data["conversations"].get(conversation_id)
             if not isinstance(conv, dict):
                 return False
+            backup_dir = self.path.parent / "deleted_conversations"
             try:
-                backup_dir = self.path.parent / "deleted_conversations"
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 backup = backup_dir / f"{stamp}-{conversation_id}.json"
@@ -462,6 +522,10 @@ class ConversationStore:
             except OSError:
                 # A failed backup must not block deleting the conversation.
                 pass
+            try:
+                _prune_deleted_backups(backup_dir)
+            except Exception:
+                pass
             del self._data["conversations"][conversation_id]
             try:
                 self._save_locked()
@@ -469,6 +533,27 @@ class ConversationStore:
                 self._data["conversations"][conversation_id] = conv
                 raise
             return True
+
+    def referenced_attachment_ids(self) -> set[str]:
+        """Stored attachment ids referenced by any saved conversation message."""
+        with self._lock:
+            referenced: set[str] = set()
+            for conv in self._data["conversations"].values():
+                if not isinstance(conv, dict):
+                    continue
+                for msg in conv.get("messages") or []:
+                    if not isinstance(msg, dict):
+                        continue
+                    attachments = msg.get("attachments")
+                    if not isinstance(attachments, list):
+                        continue
+                    for attachment in attachments:
+                        if not isinstance(attachment, dict):
+                            continue
+                        ident = str(attachment.get("id") or "").strip()
+                        if ident:
+                            referenced.add(ident)
+            return referenced
 
     def agent_history(self, conversation_id: str) -> list[dict[str, Any]]:
         """Completed user/assistant turns for model context, oldest first."""
@@ -1229,6 +1314,8 @@ class AgentsBackend(RuntimeBackend):
         self._prefs_lock = threading.RLock()
         self._prefs_path = self._data_dir / "desktop_settings.json"
         self._prefs = self._load_prefs()
+        self._last_upload_prune = 0.0
+        self._prune_uploads_lazy(force=True)
 
     # -- persisted desktop preferences (model, tools/think, active study) -- #
 
@@ -1386,7 +1473,30 @@ class AgentsBackend(RuntimeBackend):
     # -- additive legacy-parity surface ---------------------------------- #
 
     def save_attachment(self, blob: bytes, name: str) -> dict[str, Any]:
+        self._prune_uploads_lazy()
         return save_image(self._uploads_dir(), blob, name)
+
+    def prune_uploads(
+        self, *, days: int = UPLOAD_RETENTION_DAYS, now: Optional[float] = None
+    ) -> int:
+        """Clean old unreferenced uploads from the desktop PARTH uploads dir."""
+        try:
+            referenced = self.store.referenced_attachment_ids()
+            return prune_upload_files(
+                self._uploads_dir(), referenced, days=days, now=now
+            )
+        except Exception:
+            return 0
+
+    def _prune_uploads_lazy(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last_upload_prune < UPLOAD_PRUNE_INTERVAL_SECONDS:
+            return
+        self._last_upload_prune = now
+        try:
+            self.prune_uploads()
+        except Exception:
+            pass
 
     def get_attachment(self, attachment_id: str) -> Optional[bytes]:
         data = load_image(self._uploads_dir(), attachment_id)

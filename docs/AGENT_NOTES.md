@@ -16,8 +16,9 @@ when you learn something durable or finish a slice of work. Keep it concise.
   - `backend.py` — `RuntimeBackend` contract, `TurnRequest`, `TurnResult`.
   - `agents_backend.py` — real PARTH/NALA driver + `ConversationStore` + parity.
   - `attachments.py` — image signature validation, safe stored filenames,
-    atomic upload/load helpers, `MAX_IMAGE_BYTES` (12 MiB) and
-    `MAX_ATTACHMENT_BODY_BYTES` (18 MiB).
+    atomic upload/load helpers, `MAX_IMAGE_BYTES` (12 MiB),
+    `MAX_ATTACHMENT_BODY_BYTES` (18 MiB), and lazy `prune_uploads` cleanup
+    (`UPLOAD_RETENTION_DAYS=30`, `UPLOAD_PRUNE_INTERVAL_SECONDS=6h`).
   - `voice.py` — lazy `sherpa-onnx` STT/TTS manager + on-demand model installer.
   - `protocol.py` — frozen v1 validation, wire-event mapping, `ProtocolError`.
 - `desktop/` — Tauri 2 + React + TypeScript shell.
@@ -78,7 +79,11 @@ when you learn something durable or finish a slice of work. Keep it concise.
     `append_user_message(..., attachments=None)` persists attachments;
     `agent_history` includes prior user messages' `image`/`image_name` metadata
     from stored attachments. `delete_conversation` backs up + removes + rolls
-    back on save failure.
+    back on save failure; `_prune_deleted_backups` caps `deleted_conversations/`
+    at 50 newest backups and 30 days on store load and each delete.
+    `referenced_attachment_ids()` feeds upload pruning.
+  - `AgentsBackend` lazily prunes unreferenced uploads older than 30 days on
+    startup and (throttled) before uploads; referenced message attachments stay.
   - `_configure_parth_dirs(P, data_root)` points `P.DATA_DIR`, `P.CHATS_DIR`,
     `P.STUDY_DIR`, `P.UPLOADS_DIR`, memory/docs/log paths at
     `data_root/parth/.jarvis/...`.
@@ -280,7 +285,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
   (consider per-conversation files/compaction); startup warm-up imports both
   agents before ready (keep health probe honest, consider idle/lazy costs).
 - Batch plan (implement one at a time): 1) lazy markdown/KaTeX (done);
-  2) disk bounds for uploads/deleted backups; 3) conversation store write
+  2) disk bounds for uploads/deleted backups (done); 3) conversation store write
   amplification; 4) attachment preview cache/downscaling; 5) conversation
   features (rename/search, export/import, study due badges); 6) agent quality
   follow-ups (PARTH streaming/slash-command parity, NALA eval telemetry).
@@ -291,6 +296,14 @@ when you learn something durable or finish a slice of work. Keep it concise.
   passing (`npm run check`, `npm test`, `npm run build`); `dist/index.html` now
   preloads only index/react/vendor (no markdown JS/CSS). Rebuilt/reinstalled/
   relaunched app via `npm run tauri:build`.
+- Batch 2 done: `runtime/attachments.py` adds best-effort `prune_uploads`
+  (old unreferenced files only; ignores symlinks/dirs); `ConversationStore` adds
+  `referenced_attachment_ids()` and `_prune_deleted_backups` (newest 50, max 30
+  days; run on store load and delete); `AgentsBackend` prunes uploads on startup
+  and throttled before `save_attachment`. New tests
+  `tests/test_runtime_storage_bounds.py`; `python -m pytest -q tests`: 1046
+  passed / 2 skipped; Ruff clean. Rebuilt/reinstalled/relaunched app; no protocol
+  changes.
 
 ## Research backlog / ideas (validate before implementing)
 
