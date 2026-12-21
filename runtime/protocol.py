@@ -129,18 +129,52 @@ def validate_create_conversation(payload: Any) -> dict[str, str]:
     return {"agent": agent, "title": title}
 
 
+DEFAULT_IMAGE_PROMPT = "What is in this image? Be specific and only describe what is visible."
+
+
+def _validate_attachments(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _invalid("attachments", "attachments must be a list")
+    if len(raw) > 1:
+        raise _invalid("attachments", "at most one image can be attached per message")
+    attachments: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise _invalid("attachments", "each attachment must be an object")
+        attachment_id = validate_identifier(item.get("id"), "attachments.id")
+        kind = item.get("kind", "image")
+        if kind != "image":
+            raise _invalid("attachments.kind", "only image attachments are supported")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise _invalid("attachments.name", "attachment name must be a non-empty string")
+        name = name.strip()
+        if len(name) > 200:
+            name = name[:200]
+        attachments.append({"id": attachment_id, "kind": "image", "name": name})
+    return attachments
+
+
 def validate_send_message(payload: Any) -> dict[str, Any]:
     data = _require_object(payload)
     agent_raw = data.get("agent")
     agent: Optional[str] = None
     if agent_raw is not None:
         agent = validate_agent(agent_raw)
+    attachments = _validate_attachments(data.get("attachments"))
     text_raw = data.get("text")
+    if text_raw is None and attachments:
+        text_raw = ""
     if not isinstance(text_raw, str):
         raise _invalid("text", "text must be a string")
     text = text_raw.strip()
     if not text:
-        raise _invalid("text", "text must not be empty")
+        if attachments:
+            text = DEFAULT_IMAGE_PROMPT
+        else:
+            raise _invalid("text", "text must not be empty")
     if len(text) > MAX_MESSAGE_CHARS:
         raise _invalid("text", f"text must be at most {MAX_MESSAGE_CHARS} characters")
     user_message_id = validate_identifier(data.get("user_message_id"), "user_message_id")
@@ -152,12 +186,15 @@ def validate_send_message(payload: Any) -> dict[str, Any]:
             "assistant_message_id",
             "assistant_message_id must differ from user_message_id",
         )
-    return {
+    result: dict[str, Any] = {
         "agent": agent,
         "text": text,
         "user_message_id": user_message_id,
         "assistant_message_id": assistant_message_id,
     }
+    if attachments:
+        result["attachments"] = attachments
+    return result
 
 
 def validate_approval_decision(payload: Any) -> str:

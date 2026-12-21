@@ -57,6 +57,9 @@ class TurnRequest:
         self.text: str = active.text
         self.user_message_id: str = active.user_message_id
         self.assistant_message_id: str = active.assistant_message_id
+        # Additive: resolved attachment refs from the client request. Older
+        # tests/fakes construct active turns without this field.
+        self.attachments: list[dict[str, Any]] = list(getattr(active, "attachments", []) or [])
         self._cancel_event = active.cancel_event
 
     @property
@@ -128,5 +131,45 @@ class RuntimeBackend:
     def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
         raise BackendUnavailable()
 
+    def delete_conversation(self, conversation_id: str) -> bool:
+        raise BackendUnavailable()
+
     def start_turn(self, request: TurnRequest) -> TurnResult:
+        raise BackendUnavailable()
+
+    # -- additive legacy-parity surface ---------------------------------- #
+
+    def save_attachment(self, blob: bytes, name: str) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def get_attachment(self, attachment_id: str) -> Optional[bytes]:
+        raise BackendUnavailable()
+
+    def attachment_exists(self, attachment_id: str) -> bool:
+        return bool(self.get_attachment(attachment_id))
+
+    def study_state(self) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def list_models(self) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def set_model(self, model: str) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def unload_model(self) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def get_settings(self) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def update_settings(
+        self,
+        *,
+        tools: Optional[bool] = None,
+        think: Optional[bool] = None,
+    ) -> dict[str, Any]:
         raise BackendUnavailable()

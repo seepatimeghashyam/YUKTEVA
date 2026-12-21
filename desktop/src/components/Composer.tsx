@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, ArrowUp, Loader2, Mic, Square, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { AlertTriangle, ArrowUp, ImagePlus, Loader2, Mic, Square, X } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
-import type { VoiceStatus, VoiceTranscription } from '../lib/backend';
+import type {
+  Attachment,
+  AttachmentUploadResult,
+  VoiceStatus,
+  VoiceTranscription,
+} from '../lib/backend';
+import { IMAGE_ACCEPT } from '../lib/attachments';
 import { toErrorMessage } from '../lib/format';
 import { voiceUnavailableMessage } from '../lib/voice';
 import {
@@ -15,12 +21,37 @@ interface ComposerProps {
   agent: AgentId;
   isStreaming: boolean;
   isStopping?: boolean;
-  onSend: (text: string) => Promise<void> | void;
+  onSend: (text: string, attachments?: Attachment[]) => Promise<void> | void;
   onStop?: () => void;
   isMock?: boolean;
+  onAttachFile?: (file: File) => Promise<AttachmentUploadResult>;
   voiceStatus?: VoiceStatus | null;
   onTranscribe?: (pcm: ArrayBuffer) => Promise<VoiceTranscription>;
   onOpenVoiceSettings?: () => void;
+}
+
+function isImageFile(file: File): boolean {
+  if (file.type.toLowerCase().startsWith('image/')) return true;
+  return /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(file.name || '');
+}
+
+function createPreviewUrl(file: File): string | null {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
+  try {
+    return URL.createObjectURL(file);
+  } catch {
+    return null;
+  }
+}
+
+function revokePreviewUrl(url: string | null): void {
+  if (!url) return;
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Best-effort cleanup only.
+  }
 }
 
 const MAX_TEXTAREA_HEIGHT = 168;
@@ -37,6 +68,7 @@ export function Composer({
   onSend,
   onStop,
   isMock = true,
+  onAttachFile,
   voiceStatus = null,
   onTranscribe,
   onOpenVoiceSettings,
@@ -48,11 +80,20 @@ export function Composer({
   const [transcribing, setTranscribing] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const lockRef = useRef(false);
   const recorderRef = useRef<VoiceRecorder | null>(null);
   const timerRef = useRef<number | null>(null);
   const stopRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const previewUrlRef = useRef<string | null>(null);
+  const uploadSeqRef = useRef(0);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -67,6 +108,8 @@ export function Composer({
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       recorderRef.current?.cancel();
       recorderRef.current = null;
+      revokePreviewUrl(previewUrlRef.current);
+      previewUrlRef.current = null;
     },
     [],
   );
@@ -76,7 +119,103 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   };
 
-  const canSend = value.trim().length > 0 && !isStreaming;
+  const setPreview = (url: string | null) => {
+    if (previewUrlRef.current !== url) {
+      revokePreviewUrl(previewUrlRef.current);
+      previewUrlRef.current = url;
+    }
+    setAttachmentPreview(url);
+  };
+
+  const clearAttachment = () => {
+    uploadSeqRef.current += 1;
+    setUploadingAttachment(false);
+    setAttachment(null);
+    setPreview(null);
+    setAttachError(null);
+  };
+
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const images = files.filter(isImageFile);
+    if (images.length === 0) {
+      setAttachError('Only images can be attached (PNG, JPEG, WebP, GIF, BMP).');
+      return;
+    }
+    if (images.length > 1 || files.length > 1) {
+      setAttachError('Only one image can be attached per message.');
+      return;
+    }
+    if (isStreaming || uploadingAttachment) return;
+    if (!onAttachFile) {
+      setAttachError('Image uploads are not available in this view.');
+      return;
+    }
+    const file = images[0];
+    const seq = uploadSeqRef.current + 1;
+    uploadSeqRef.current = seq;
+    setAttachError(null);
+    setUploadingAttachment(true);
+    try {
+      const result = await onAttachFile(file);
+      if (uploadSeqRef.current !== seq) return;
+      setAttachment(result.attachment);
+      setPreview(createPreviewUrl(file));
+    } catch (cause) {
+      if (uploadSeqRef.current === seq) setAttachError(toErrorMessage(cause));
+    } finally {
+      if (uploadSeqRef.current === seq) setUploadingAttachment(false);
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    const images = files.filter(isImageFile);
+    if (images.length === 0) return;
+    event.preventDefault();
+    void handleFiles(images);
+  };
+
+  const hasDraggedFiles = (event: DragEvent<HTMLElement>): boolean => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragActive(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    void handleFiles(files);
+  };
+
+  const canSend =
+    (value.trim().length > 0 || attachment !== null) &&
+    !isStreaming &&
+    !uploadingAttachment;
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -182,11 +321,15 @@ export function Composer({
 
   const submit = async () => {
     const text = value.trim();
-    if (!text || isStreaming || lockRef.current) return;
+    const outgoing = attachment;
+    if ((!text && !outgoing) || isStreaming || uploadingAttachment || lockRef.current) return;
     lockRef.current = true;
     setVoiceError(null);
+    setAttachError(null);
 
     setValue('');
+    setAttachment(null);
+    setPreview(null);
     const element = textareaRef.current;
     if (element) {
       element.value = '';
@@ -194,7 +337,8 @@ export function Composer({
     }
 
     try {
-      await onSend(text);
+      if (outgoing) await onSend(text, [outgoing]);
+      else await onSend(text);
     } finally {
       lockRef.current = false;
       textareaRef.current?.focus();
@@ -228,10 +372,43 @@ export function Composer({
     <div className="shrink-0 px-6 pb-4 pt-1.5">
       <div className="mx-auto w-full max-w-[760px]">
         <div
-          className={`composer-shell rounded-[22px] ${
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`composer-shell relative rounded-[22px] ${
             isParth ? 'composer-parth' : 'composer-nala'
           }`}
         >
+          {dragActive && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[22px] border-2 border-dashed bg-bg/85 text-[12px] font-medium backdrop-blur-sm ${
+                isParth ? 'border-gold/60 text-gold' : 'border-teal/60 text-teal'
+              }`}
+            >
+              Drop an image to attach
+            </div>
+          )}
+
+          {attachError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-t-[21px] border-b border-danger/20 bg-danger/10 px-3.5 py-2 text-[11.5px] leading-snug text-danger"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">{attachError}</span>
+              <button
+                type="button"
+                onClick={() => setAttachError(null)}
+                aria-label="Dismiss attachment message"
+                className="shrink-0 rounded-md p-0.5 transition-colors hover:bg-danger/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {voiceError && (
             <div
               role="alert"
@@ -259,6 +436,51 @@ export function Composer({
             </div>
           )}
 
+          {(attachment || uploadingAttachment) && (
+            <div className="flex items-center gap-3 border-b border-line/60 px-3.5 py-2.5">
+              {uploadingAttachment ? (
+                <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg border border-line bg-surface-2 text-ink-3">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                </span>
+              ) : attachmentPreview ? (
+                <img
+                  src={attachmentPreview}
+                  alt={attachment?.name ?? 'Attached image'}
+                  className="h-12 w-12 shrink-0 rounded-lg border border-line object-cover"
+                />
+              ) : (
+                <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg border border-line bg-surface-2 text-ink-3">
+                  <ImagePlus className="h-4 w-4" />
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[12px] font-medium text-ink">
+                  {uploadingAttachment ? 'Uploading image…' : attachment?.name}
+                </p>
+                <p className="mt-0.5 text-[10.5px] text-ink-3">
+                  {uploadingAttachment
+                    ? isMock
+                      ? 'Preview mock cannot upload images'
+                      : 'Saving to the local runtime'
+                    : isMock
+                      ? 'Mock preview attachment'
+                      : 'Image attached · one image per message'}
+                </p>
+              </div>
+              {!uploadingAttachment && (
+                <button
+                  type="button"
+                  onClick={clearAttachment}
+                  aria-label="Remove attached image"
+                  title="Remove attached image"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink active:scale-95"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             value={value}
@@ -267,8 +489,13 @@ export function Composer({
               resize(event.target);
             }}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             rows={1}
-            placeholder={`Message ${meta.name}…`}
+            placeholder={
+              attachment
+                ? 'Add a message or send the image…'
+                : `Message ${meta.name}…`
+            }
             aria-label={`Message ${meta.name}`}
             spellCheck
             className="block max-h-[168px] min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[14px] leading-relaxed text-ink outline-none placeholder:text-ink-3/80"
@@ -310,6 +537,45 @@ export function Composer({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={IMAGE_ACCEPT}
+                className="hidden"
+                aria-label="Attach an image"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = '';
+                  void handleFiles(files);
+                }}
+              />
+              {!isStreaming && !recording && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAttachment || transcribing}
+                  aria-label="Attach image"
+                  title={
+                    isMock
+                      ? 'Image uploads need the desktop app and the local runtime'
+                      : 'Attach an image (or paste / drop one)'
+                  }
+                  className={`grid h-9 w-9 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    attachment
+                      ? isParth
+                        ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15 active:scale-95'
+                        : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15 active:scale-95'
+                      : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2 active:scale-95'
+                  }`}
+                >
+                  {uploadingAttachment ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ImagePlus className="h-[17px] w-[17px]" />
+                  )}
+                </button>
+              )}
+
               {!isStreaming &&
                 (recording ? (
                   <>

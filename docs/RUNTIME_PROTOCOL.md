@@ -42,8 +42,10 @@ nothing is faked in either mode.
 - Content types: JSON responses are UTF-8; SSE responses are
   `text/event-stream; charset=utf-8`. JSON responses carry `Cache-Control:
   no-store` and `X-Content-Type-Options: nosniff`.
-- Limits: request body ≤ 64 KiB (`413 payload_too_large`), message text ≤
-  32,000 chars, ids ≤ 128 chars matching `[A-Za-z0-9._:-]+`, titles ≤ 200 chars.
+- Limits: request body ≤ 64 KiB (`413 payload_too_large`), except the additive
+  image-upload route `POST /v1/attachments` which accepts up to 18 MiB of JSON
+  (decoded image ≤ 12 MiB). Message text ≤ 32,000 chars, ids ≤ 128 chars
+  matching `[A-Za-z0-9._:-]+`, titles ≤ 200 chars.
 
 ### Error shape
 
@@ -161,7 +163,16 @@ Request:
 
 - `agent` is optional when it matches the conversation's agent; a mismatch is
   `400 invalid_request` (`details.field == "agent"`).
-- `text` is trimmed and must be non-empty.
+- `text` is trimmed and must be non-empty, unless the additive optional
+  `attachments` array contains an image attachment (then empty text defaults to
+  the image prompt).
+- Additive optional `attachments`: `[{"id": "<stored attachment id>", "kind":
+  "image", "name": "display name"}]` (at most one image per message). The
+  attachment id must already exist from `POST /v1/attachments`, otherwise
+  `400 invalid_request` (`attachment was not found`). Attachments are persisted
+  on the user display message. Image bytes are only sent to models that report
+  vision support; otherwise the runtime inserts an honest note and text-only
+  agents are told the image cannot be read.
 - Both message ids are required client-generated ids (optimistic UI matches
   streamed events without races) and must differ.
 
@@ -194,6 +205,16 @@ mid-turn, the next store load repairs orphaned `streaming` messages to
 approvals) so a crash cannot leave a conversation permanently spinning. Agent turns are serialized
 because both agents keep module-global state. An explicitly injected unwired
 backend → `503 backend_unavailable`.
+
+### `DELETE /v1/conversations/{conversation_id}` (additive)
+
+Deletes a conversation and its persisted messages. `200 {"ok": true, "id":
+"conv-1"}`; unknown id → `404 conversation_not_found`. If a turn is active in
+the conversation, it is cancelled first (the service waits briefly for the
+worker to stop before deleting). The store backs up the conversation JSON under
+`<store dir>/deleted_conversations/` before removal on a best-effort basis, and
+rolls back the file if the store update cannot be saved. `Allow: GET, DELETE` is
+returned for `405` on this route.
 
 ### `GET /v1/conversations/{conversation_id}/events` (SSE)
 
@@ -334,6 +355,42 @@ The Rust bridge exposes these as `runtime_voice_status`,
 Microphone permission is granted only for `PermissionKind::Microphone`. The
 browser preview reports voice unavailable (`reason: "mock_preview"`) and
 refuses transcribe/speak/install with `mock_preview`; it never fakes speech.
+
+### Legacy-parity routes (additive)
+
+These mirror the deprecated browser UI semantics without changing frozen v1
+routes. The Rust bridge wraps each one with token-safe commands.
+
+- `POST /v1/attachments` — body `{"name": "photo.png", "data": "<base64 or
+  data: URL>"}`. Validates base64, non-empty, ≤ 12 MiB, allowed image extension
+  (`.png/.jpg/.jpeg/.webp/.gif/.bmp`) and image signature; stores under
+  `<data_dir>/parth/.jarvis/uploads/`. Response `201 {"ok": true, "attachment":
+  {"id", "kind": "image", "name"}, "url": "/v1/attachments/<id>"}`.
+- `GET /v1/attachments/{id}` — returns the image bytes with its MIME type, or
+  `404`. Only bare stored image filenames are accepted (no traversal).
+- `GET /v1/study` (alias `/v1/study/list`) — `200 {"subjects": [{slug, title,
+  chunks, source}], "active": {slug, current, mode} | null, "status": "..."}`.
+- `POST /v1/study/{action}` with action `start|open|next|review|checklist|grade|
+  exam|off` and JSON payload (`start`: `{path, exam?}`; `open`: `{slug}`;
+  `grade`: `{result: "correct"|"partial"|"missed", note?}`; `exam`: `{exam}`;
+  others empty) → `200 {"ok", "message", "status", "active"}`. Study state is
+  persisted in `<data_dir>/desktop_settings.json` and applied to PARTH turns.
+- `GET /v1/models` — `200 {"ok": true, "models": [{name, size, params, family}],
+  "current": "<model>"}` from installed Ollama models.
+- `POST /v1/models/current` — body `{"model": "<installed name>"}`; validates
+  installation (`400 model_not_installed` "that model is not installed"),
+  persists the choice, resets `think_ok`; returns `{"ok": true, "model",
+  "current"}`.
+- `POST /v1/models/unload` — unloads the active model when idle, or defers while
+  a turn is running; returns `{"ok": true, "pending": bool, "message"}`.
+- `GET /v1/settings` / `POST /v1/settings` — body `{tools?, think?}` toggles
+  persisted runtime settings (turning thinking on resets `think_ok`); returns
+  `{"ok": true, "tools": bool, "think": bool, "model": "<model>"}`.
+
+The browser preview keeps these honest: uploads/attachments/study actions/model
+switching reject with `mock_preview`; study state reports desktop-only; model
+list is empty with a simulated current model; settings toggles stay in-page and
+unload reports nothing to unload.
 
 ---
 

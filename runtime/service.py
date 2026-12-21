@@ -35,6 +35,7 @@ from shared.turn_journal import (
     get_turn_journal,
 )
 
+from .attachments import parse_upload
 from .backend import (
     BackendUnavailable,
     RuntimeBackend,
@@ -89,6 +90,7 @@ class _ActiveTurn:
     text: str
     user_message_id: str
     assistant_message_id: str
+    attachments: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     approvals: dict[str, _Approval] = field(default_factory=dict)
     delta_buffer: list[str] = field(default_factory=list)
@@ -226,6 +228,31 @@ class RuntimeService:
     def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
         return self.backend.create_conversation(agent, title)
 
+    def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
+        self.get_conversation(conversation_id)
+        with self._cond:
+            active = self._active_by_conv.get(conversation_id)
+            if active is not None and not active.finished:
+                active.cancel_event.set()
+                self._cond.notify_all()
+                deadline = time.monotonic() + 3.0
+                while not active.finished and conversation_id in self._active_by_conv:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(min(0.05, remaining))
+        deleted = self.backend.delete_conversation(conversation_id)
+        if not deleted:
+            raise ProtocolError(
+                404,
+                "conversation_not_found",
+                f"Conversation {conversation_id!r} was not found",
+            )
+        with self._cond:
+            self._ephemeral.pop(conversation_id, None)
+            self._bump_generation_locked(conversation_id)
+        return {"ok": True, "id": conversation_id}
+
     def list_messages(self, conversation_id: str) -> dict[str, Any]:
         conversation = self.get_conversation(conversation_id)
         messages = self.backend.list_messages(conversation_id)
@@ -243,12 +270,72 @@ class RuntimeService:
         }
 
     # ------------------------------------------------------------------ #
+    # Additive legacy-parity surface (attachments, study, models, settings)
+    # ------------------------------------------------------------------ #
+
+    def upload_attachment(self, payload: Any) -> dict[str, Any]:
+        parsed = parse_upload(payload)
+        try:
+            attachment = self.backend.save_attachment(parsed["data"], parsed["label"])
+        except ValueError as exc:
+            raise ProtocolError(400, "invalid_request", str(exc), {"field": "data"}) from exc
+        if not isinstance(attachment, dict) or not attachment.get("id"):
+            raise ProtocolError(500, "backend_invalid", "Backend returned an invalid attachment")
+        return {
+            "ok": True,
+            "attachment": attachment,
+            "url": f"/v1/attachments/{attachment['id']}",
+        }
+
+    def get_attachment(self, attachment_id: str) -> bytes:
+        blob = self.backend.get_attachment(attachment_id)
+        if not blob:
+            raise ProtocolError(404, "attachment_not_found", "Attachment was not found")
+        return bytes(blob)
+
+    def study_state(self) -> dict[str, Any]:
+        return self.backend.study_state()
+
+    def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.backend.study_action(action, payload)
+
+    def list_models(self) -> dict[str, Any]:
+        return self.backend.list_models()
+
+    def set_model(self, model: str) -> dict[str, Any]:
+        return self.backend.set_model(model)
+
+    def unload_model(self) -> dict[str, Any]:
+        return self.backend.unload_model()
+
+    def get_settings(self) -> dict[str, Any]:
+        return self.backend.get_settings()
+
+    def update_settings(
+        self,
+        *,
+        tools: Optional[bool] = None,
+        think: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        return self.backend.update_settings(tools=tools, think=think)
+
+    # ------------------------------------------------------------------ #
     # Starting, running and stopping turns
     # ------------------------------------------------------------------ #
 
     def start_turn(self, conversation_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         conversation = self.get_conversation(conversation_id)
         conv_agent = str(conversation.get("agent", ""))
+        attachments = list(payload.get("attachments") or [])
+        for attachment in attachments:
+            attachment_id = attachment.get("id") if isinstance(attachment, dict) else None
+            if not attachment_id or not self.backend.attachment_exists(str(attachment_id)):
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "attachment was not found",
+                    {"field": "attachments", "id": attachment_id},
+                )
         requested_agent = payload.get("agent")
         if requested_agent is not None:
             if conv_agent and requested_agent != conv_agent:
@@ -289,6 +376,7 @@ class RuntimeService:
                 text=payload["text"],
                 user_message_id=payload["user_message_id"],
                 assistant_message_id=payload["assistant_message_id"],
+                attachments=attachments,
             )
             try:
                 journal.begin_turn(conversation_id, turn_id)

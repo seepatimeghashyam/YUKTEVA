@@ -36,6 +36,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .attachments import MAX_IMAGE_BYTES, load_image, safe_attachment_name, save_image
 from .backend import (
     BackendUnavailable,
     RuntimeBackend,
@@ -43,7 +44,7 @@ from .backend import (
     TurnRequest,
     TurnResult,
 )
-from .protocol import JOURNAL_AGENTS, MAX_TITLE_CHARS
+from .protocol import JOURNAL_AGENTS, MAX_TITLE_CHARS, ProtocolError
 
 _UNSAFE_TRACE_RX = re.compile(r"<<<[^>]*>>>")
 _SESSION_LOCK = threading.RLock()
@@ -444,13 +445,38 @@ class ConversationStore:
                 return None
             return copy.deepcopy(conv.get("messages") or [])
 
-    def agent_history(self, conversation_id: str) -> list[dict[str, str]]:
+    def delete_conversation(self, conversation_id: str) -> bool:
+        """Remove a conversation after a best-effort recoverable backup."""
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return False
+            try:
+                backup_dir = self.path.parent / "deleted_conversations"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                backup = backup_dir / f"{stamp}-{conversation_id}.json"
+                backup.write_text(
+                    json.dumps(conv, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            except OSError:
+                # A failed backup must not block deleting the conversation.
+                pass
+            del self._data["conversations"][conversation_id]
+            try:
+                self._save_locked()
+            except BackendUnavailable:
+                self._data["conversations"][conversation_id] = conv
+                raise
+            return True
+
+    def agent_history(self, conversation_id: str) -> list[dict[str, Any]]:
         """Completed user/assistant turns for model context, oldest first."""
         with self._lock:
             conv = self._data["conversations"].get(conversation_id)
             if not isinstance(conv, dict):
                 return []
-            history: list[dict[str, str]] = []
+            history: list[dict[str, Any]] = []
             for msg in conv.get("messages") or []:
                 if not isinstance(msg, dict):
                     continue
@@ -461,7 +487,22 @@ class ConversationStore:
                 content = str(msg.get("content") or "")
                 if not content.strip():
                     continue
-                history.append({"role": msg["role"], "content": content})
+                entry: dict[str, Any] = {"role": msg["role"], "content": content}
+                if msg["role"] == "user":
+                    attachments = msg.get("attachments")
+                    if isinstance(attachments, list):
+                        for attachment in attachments:
+                            if (
+                                isinstance(attachment, dict)
+                                and attachment.get("kind") == "image"
+                                and attachment.get("id")
+                            ):
+                                entry["image"] = str(attachment["id"])
+                                entry["image_name"] = str(
+                                    attachment.get("name") or attachment["id"]
+                                )
+                                break
+                history.append(entry)
             return history
 
     def _find_conversation_locked(self, conversation_id: str) -> dict[str, Any]:
@@ -512,15 +553,33 @@ class ConversationStore:
                 approval.pop("error", None)
 
     def append_user_message(
-        self, conversation_id: str, message_id: str, text: str
+        self,
+        conversation_id: str,
+        message_id: str,
+        text: str,
+        attachments: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         now = _now_secs()
+        stored_attachments: list[dict[str, str]] = []
+        for item in attachments or []:
+            if not isinstance(item, dict):
+                continue
+            attachment_id = str(item.get("id") or "").strip()
+            if not attachment_id:
+                continue
+            stored_attachments.append(
+                {
+                    "id": attachment_id,
+                    "kind": str(item.get("kind") or "image"),
+                    "name": str(item.get("name") or attachment_id),
+                }
+            )
         message = {
             "id": message_id,
             "role": "user",
             "content": text,
             "status": "done",
-            "attachments": [],
+            "attachments": stored_attachments,
             "created_at": now,
         }
         with self._lock:
@@ -1111,6 +1170,41 @@ def _build_usage(
 # AgentsBackend
 # --------------------------------------------------------------------------- #
 
+_DEFAULT_PREFS: dict[str, Any] = {
+    "model": None,
+    "tools": True,
+    "think": False,
+    "think_ok": True,
+    "study": None,
+}
+
+
+def _normalise_prefs(raw: Any) -> dict[str, Any]:
+    prefs = dict(_DEFAULT_PREFS)
+    if not isinstance(raw, dict):
+        return prefs
+    model = raw.get("model")
+    if isinstance(model, str) and model.strip():
+        prefs["model"] = model.strip()
+    if isinstance(raw.get("tools"), bool):
+        prefs["tools"] = raw["tools"]
+    if isinstance(raw.get("think"), bool):
+        prefs["think"] = raw["think"]
+    if isinstance(raw.get("think_ok"), bool):
+        prefs["think_ok"] = raw["think_ok"]
+    study = raw.get("study")
+    if isinstance(study, dict) and isinstance(study.get("slug"), str) and study["slug"].strip():
+        try:
+            current = max(0, int(study.get("current", 0) or 0))
+        except (TypeError, ValueError):
+            current = 0
+        prefs["study"] = {
+            "slug": study["slug"].strip(),
+            "current": current,
+            "mode": str(study.get("mode") or "learn"),
+        }
+    return prefs
+
 
 class AgentsBackend(RuntimeBackend):
     """RuntimeBackend backed by the real PARTH and NALA agents."""
@@ -1132,6 +1226,93 @@ class AgentsBackend(RuntimeBackend):
         )
         self._runners = {k.lower(): v for k, v in (runners or {}).items()}
         self._configured = {"PARTH": False, "NALA": False}
+        self._prefs_lock = threading.RLock()
+        self._prefs_path = self._data_dir / "desktop_settings.json"
+        self._prefs = self._load_prefs()
+
+    # -- persisted desktop preferences (model, tools/think, active study) -- #
+
+    def _load_prefs(self) -> dict[str, Any]:
+        try:
+            if not self._prefs_path.is_file():
+                return dict(_DEFAULT_PREFS)
+            raw = json.loads(self._prefs_path.read_text(encoding="utf-8"))
+        except Exception:
+            return dict(_DEFAULT_PREFS)
+        return _normalise_prefs(raw)
+
+    def _save_prefs_locked(self) -> None:
+        temp: Optional[Path] = None
+        try:
+            self._prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self._prefs_path.with_name(
+                f"{self._prefs_path.name}.tmp-{uuid.uuid4().hex[:10]}"
+            )
+            payload = json.dumps(self._prefs, ensure_ascii=False, separators=(",", ":"))
+            with temp.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp, self._prefs_path)
+        except OSError as exc:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise BackendUnavailable(
+                f"Could not persist settings: {exc}", "store_error"
+            ) from exc
+
+    def _update_prefs_locked(self, **changes: Any) -> None:
+        self._prefs.update(changes)
+        self._save_prefs_locked()
+
+    def _prefs_snapshot(self) -> dict[str, Any]:
+        with self._prefs_lock:
+            return copy.deepcopy(self._prefs)
+
+    def _uploads_dir(self) -> Path:
+        return self._data_dir / "parth" / ".jarvis" / "uploads"
+
+    def _configure_parth_locked(self, P: Any) -> None:
+        if not self._configured["PARTH"]:
+            _configure_parth_dirs(P, self._data_dir)
+            self._configured["PARTH"] = True
+
+    def _effective_parth_model(self, P: Any) -> str:
+        configured = self._prefs.get("model")
+        if isinstance(configured, str) and configured.strip():
+            return configured.strip()
+        return _parth_model(P)
+
+    def _sync_parth_prefs_after_turn(self, P: Any) -> None:
+        """Persist PARTH mutations (think probe result, study position) after a turn."""
+        try:
+            with self._prefs_lock:
+                changes: dict[str, Any] = {}
+                think_ok = bool(P.state.get("think_ok", True))
+                if think_ok != bool(self._prefs.get("think_ok", True)):
+                    changes["think_ok"] = think_ok
+                study = P.state.get("study")
+                if isinstance(study, dict) and study.get("slug"):
+                    try:
+                        current = max(0, int(study.get("current", 0) or 0))
+                    except (TypeError, ValueError):
+                        current = 0
+                    normalised = {
+                        "slug": str(study["slug"]),
+                        "current": current,
+                        "mode": str(study.get("mode") or "learn"),
+                    }
+                    if normalised != self._prefs.get("study"):
+                        changes["study"] = normalised
+                elif study is None and self._prefs.get("study") is not None:
+                    changes["study"] = None
+                if changes:
+                    self._update_prefs_locked(**changes)
+        except Exception:
+            pass
 
     # -- availability --------------------------------------------------- #
 
@@ -1162,7 +1343,7 @@ class AgentsBackend(RuntimeBackend):
                     status[journal_agent] = {
                         "available": True,
                         "reason": "ready",
-                        "model": _parth_model(P),
+                        "model": self._effective_parth_model(P),
                     }
                 else:
                     N = _load_nala()
@@ -1198,6 +1379,282 @@ class AgentsBackend(RuntimeBackend):
 
     def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
         return self.store.list_messages(conversation_id)
+
+    def delete_conversation(self, conversation_id: str) -> bool:
+        return self.store.delete_conversation(conversation_id)
+
+    # -- additive legacy-parity surface ---------------------------------- #
+
+    def save_attachment(self, blob: bytes, name: str) -> dict[str, Any]:
+        return save_image(self._uploads_dir(), blob, name)
+
+    def get_attachment(self, attachment_id: str) -> Optional[bytes]:
+        data = load_image(self._uploads_dir(), attachment_id)
+        return data or None
+
+    def attachment_exists(self, attachment_id: str) -> bool:
+        raw = safe_attachment_name(attachment_id)
+        if not raw:
+            return False
+        try:
+            path = self._uploads_dir() / raw
+            return path.is_file() and path.stat().st_size <= MAX_IMAGE_BYTES
+        except OSError:
+            return False
+
+    def study_state(self) -> dict[str, Any]:
+        with _SESSION_LOCK:
+            P = _load_parth()
+            self._configure_parth_locked(P)
+            P.state["cwd"] = _workspace_root()
+            active = self._prefs_snapshot().get("study")
+            study = copy.deepcopy(active)
+            subjects = P.study_list()
+            status = P.study_status(study)
+            if active and study and study.get("current") != active.get("current"):
+                with self._prefs_lock:
+                    self._update_prefs_locked(study=study)
+                active = study
+            return {
+                "subjects": subjects if isinstance(subjects, list) else [],
+                "active": active,
+                "status": status,
+            }
+
+    def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+        with _SESSION_LOCK:
+            P = _load_parth()
+            self._configure_parth_locked(P)
+            P.state["cwd"] = _workspace_root()
+            active = copy.deepcopy(self._prefs_snapshot().get("study"))
+
+            def status_for(study: Any) -> str:
+                return str(P.study_status(copy.deepcopy(study)))
+
+            if action == "start":
+                path = payload.get("path") or ""
+                exam = payload.get("exam")
+                if not isinstance(path, str) or (exam is not None and not isinstance(exam, str)):
+                    raise ProtocolError(
+                        400, "invalid_request", "path and exam must be strings", {"field": "path"}
+                    )
+                subject, msg = P.study_start(path.strip(), (exam or "").strip() or None)
+                if subject:
+                    active = {"slug": subject["slug"], "current": 0, "mode": "learn"}
+                    with self._prefs_lock:
+                        self._update_prefs_locked(study=active)
+                return {
+                    "ok": bool(subject),
+                    "message": msg,
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "exam":
+                exam = payload.get("exam") or ""
+                if not isinstance(exam, str):
+                    raise ProtocolError(
+                        400, "invalid_request", "exam must be a string", {"field": "exam"}
+                    )
+                msg = P.set_study_exam((active or {}).get("slug"), exam)
+                return {
+                    "ok": True,
+                    "message": msg,
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "open":
+                slug = payload.get("slug") or ""
+                if not isinstance(slug, str):
+                    raise ProtocolError(
+                        400, "invalid_request", "slug must be a string", {"field": "slug"}
+                    )
+                slug = slug.strip()
+                subject = P.study_load(slug) if slug else None
+                if not subject and slug:
+                    matches = [
+                        row
+                        for row in P.study_list()
+                        if row["slug"].startswith(slug) or slug.lower() in row["title"].lower()
+                    ]
+                    subject = P.study_load(matches[0]["slug"]) if matches else None
+                if subject:
+                    active = {"slug": subject["slug"], "current": 0, "mode": "learn"}
+                    with self._prefs_lock:
+                        self._update_prefs_locked(study=active)
+                return {
+                    "ok": bool(subject),
+                    "message": f"Opened {subject['title']}" if subject else f"No subject '{slug}'.",
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "next":
+                study = copy.deepcopy(active)
+                msg = P.study_next(study)
+                if active is not None:
+                    active = study
+                    with self._prefs_lock:
+                        self._update_prefs_locked(study=active)
+                return {
+                    "ok": True,
+                    "message": msg,
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "review":
+                study = copy.deepcopy(active)
+                msg = P.study_review(study)
+                if active is not None:
+                    active = study
+                    with self._prefs_lock:
+                        self._update_prefs_locked(study=active)
+                return {
+                    "ok": True,
+                    "message": msg,
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "checklist":
+                subject = (
+                    P.study_load(active.get("slug"))
+                    if isinstance(active, dict) and active.get("slug")
+                    else None
+                )
+                return {
+                    "ok": True,
+                    "message": P.study_checklist(subject) if subject else "No active subject.",
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "grade":
+                result = payload.get("result") or "partial"
+                note = payload.get("note") or ""
+                if not isinstance(result, str) or not isinstance(note, str):
+                    raise ProtocolError(
+                        400,
+                        "invalid_request",
+                        "result and note must be strings",
+                        {"field": "result"},
+                    )
+                study = copy.deepcopy(active)
+                msg = P.study_grade_current(study, result, note)
+                if active is not None:
+                    active = study
+                    with self._prefs_lock:
+                        self._update_prefs_locked(study=active)
+                return {
+                    "ok": True,
+                    "message": msg,
+                    "status": status_for(active),
+                    "active": active,
+                }
+
+            if action == "off":
+                with self._prefs_lock:
+                    self._update_prefs_locked(study=None)
+                return {
+                    "ok": True,
+                    "message": "Study mode off.",
+                    "status": "Study mode off.",
+                    "active": None,
+                }
+
+            raise ProtocolError(404, "not_found", "Unknown study action")
+
+    def list_models(self) -> dict[str, Any]:
+        P = _load_parth()
+        with _SESSION_LOCK:
+            self._configure_parth_locked(P)
+            current = self._effective_parth_model(P)
+        models = P.list_models()
+        return {
+            "ok": True,
+            "models": models if isinstance(models, list) else [],
+            "current": current,
+        }
+
+    def set_model(self, model: str) -> dict[str, Any]:
+        if not isinstance(model, str) or not model.strip():
+            raise ProtocolError(
+                400, "invalid_request", "model must be a non-empty string", {"field": "model"}
+            )
+        model = model.strip()
+        P = _load_parth()
+        with _SESSION_LOCK:
+            self._configure_parth_locked(P)
+        models = P.list_models()
+        installed = {
+            str(row.get("name"))
+            for row in (models if isinstance(models, list) else [])
+            if isinstance(row, dict) and row.get("name")
+        }
+        if model not in installed:
+            raise ProtocolError(
+                400, "model_not_installed", "that model is not installed", {"field": "model"}
+            )
+        with self._prefs_lock:
+            self._update_prefs_locked(model=model, think_ok=True)
+        return {"ok": True, "model": model, "current": model}
+
+    def unload_model(self) -> dict[str, Any]:
+        with _SESSION_LOCK:
+            P = _load_parth()
+            self._configure_parth_locked(P)
+            model = self._effective_parth_model(P)
+            P.state["model"] = model
+            try:
+                message = P.unload_model()
+            except Exception as exc:
+                message = f"Could not unload: {exc}"
+            return {"ok": True, "pending": False, "message": str(message)}
+
+    def get_settings(self) -> dict[str, Any]:
+        prefs = self._prefs_snapshot()
+        return {
+            "ok": True,
+            "tools": bool(prefs.get("tools", True)),
+            "think": bool(prefs.get("think", False)),
+            "model": prefs.get("model"),
+        }
+
+    def update_settings(
+        self,
+        *,
+        tools: Optional[bool] = None,
+        think: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        changes: dict[str, Any] = {}
+        if tools is not None:
+            if not isinstance(tools, bool):
+                raise ProtocolError(
+                    400, "invalid_request", "tools must be a boolean", {"field": "tools"}
+                )
+            changes["tools"] = tools
+        if think is not None:
+            if not isinstance(think, bool):
+                raise ProtocolError(
+                    400, "invalid_request", "think must be a boolean", {"field": "think"}
+                )
+            changes["think"] = think
+            if think:
+                changes["think_ok"] = True
+        with self._prefs_lock:
+            if changes:
+                self._update_prefs_locked(**changes)
+            prefs = copy.deepcopy(self._prefs)
+        return {
+            "ok": True,
+            "tools": bool(prefs.get("tools", True)),
+            "think": bool(prefs.get("think", False)),
+            "model": prefs.get("model"),
+        }
 
     # -- history mirror (called by RuntimeService for service-owned ids) -- #
 
@@ -1255,7 +1712,10 @@ class AgentsBackend(RuntimeBackend):
 
         history = self.store.agent_history(request.conversation_id)
         self.store.append_user_message(
-            request.conversation_id, request.user_message_id, request.text
+            request.conversation_id,
+            request.user_message_id,
+            request.text,
+            attachments=list(getattr(request, "attachments", []) or []),
         )
         self.store.start_assistant_message(
             request.conversation_id,
@@ -1329,7 +1789,9 @@ class AgentsBackend(RuntimeBackend):
                 _configure_parth_dirs(P, self._data_dir)
                 self._configured["PARTH"] = True
             workspace = _workspace_root()
-            model = _parth_model(P)
+            prefs = self._prefs_snapshot()
+            model = self._effective_parth_model(P)
+            active_study = prefs.get("study")
             tool_ctx: dict[str, Any] = {
                 "call_id": None,
                 "name": None,
@@ -1363,10 +1825,20 @@ class AgentsBackend(RuntimeBackend):
                         P.state["confirm_ui"] = approve
                         P.state["speak"] = False
                         P.state["ui"] = False
-                        P.state["tools"] = True
+                        P.state["tools"] = bool(prefs.get("tools", True))
                         P.state["model"] = model
-                        P.state["think"] = bool(P.state.get("think", False))
-                        P.state["think_ok"] = bool(P.state.get("think_ok", True))
+                        P.state["think"] = bool(prefs.get("think", False))
+                        P.state["think_ok"] = bool(prefs.get("think_ok", True))
+                        P.state["study"] = (
+                            copy.deepcopy(active_study)
+                            if isinstance(active_study, dict)
+                            else None
+                        )
+                        P.state["study_subject"] = (
+                            active_study.get("slug")
+                            if isinstance(active_study, dict)
+                            else None
+                        )
                         P.state["tainted"] = False
                         P.state["untrusted"] = []
                         P.state["summary"] = ""
@@ -1387,6 +1859,7 @@ class AgentsBackend(RuntimeBackend):
                         try:
                             return self._parth_loop(P, request, history, tool_ctx)
                         finally:
+                            self._sync_parth_prefs_after_turn(P)
                             P.client = orig_client
                 except TurnCancelled:
                     raise
@@ -1404,10 +1877,37 @@ class AgentsBackend(RuntimeBackend):
     ) -> TurnResult:
         P.new_turn()
         ledger = P.EvidenceLedger()
-        tools_on = True
+        tools_on = bool(P.state.get("tools", True))
+        image = ""
+        image_label = ""
+        for attachment in list(getattr(request, "attachments", []) or []):
+            if (
+                isinstance(attachment, dict)
+                and attachment.get("kind") == "image"
+                and attachment.get("id")
+            ):
+                image = str(attachment["id"]).strip()
+                image_label = str(attachment.get("name") or image).strip() or image
+                break
+        image_dropped = ""
+        if image and not P.can_see_images():
+            # Sending a picture to a text-only model fails the whole turn; say so instead.
+            image_dropped = (
+                f"[IMAGE] {image_label or image} was attached, but this model cannot "
+                f"read images. Say so plainly, and ask for a description or its text."
+            )
+            image = ""
         msgs, summary = P.compact_with(list(history), "")
         prior_answer = P.last_assistant_text(msgs)
-        msgs.append({"role": "user", "content": request.text})
+        user_entry: dict[str, Any] = {"role": "user", "content": request.text}
+        if image:
+            user_entry["image"] = image
+            user_entry["image_name"] = image_label or image
+            try:
+                P.guard.mark(P.state, image_label or image, "image", image)
+            except Exception:
+                pass
+        msgs.append(user_entry)
 
         def on_delta(chunk: str) -> None:
             if chunk:
@@ -1453,7 +1953,7 @@ class AgentsBackend(RuntimeBackend):
             request.emit_tool_result(call_id, str(name), status, _trace_line(first, 240))
             return result
 
-        if P.state.get("tools", True) and P.AUTO_WEB and P.needs_web(request.text):
+        if tools_on and P.AUTO_WEB and P.needs_web(request.text):
             on_status("searching the web...")
         web_ctx = P.auto_web_context(request.text) if tools_on else ""
         check_cancel()
@@ -1484,6 +1984,8 @@ class AgentsBackend(RuntimeBackend):
         policy = P.TurnPolicy(
             request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on, ledger=ledger
         ).start()
+        if image_dropped:
+            policy.nudges.insert(0, image_dropped)
         nudges = policy.nudges
 
         def push(chunk: str) -> None:
@@ -1555,6 +2057,15 @@ class AgentsBackend(RuntimeBackend):
                 on_delta("\n\n")
             sys_text = P.system_prompt()
             ctx = P.context_message(msgs, P.state.get("study"), summary, ledger)
+            if not tools_on:
+                ctx = {
+                    "role": "system",
+                    "content": ctx["content"]
+                    + "\n\n[TOOLS OFF] Laptop tools are switched off for this chat. Answer from "
+                    "the conversation and your own knowledge. If the request needs a file, the "
+                    "screen, the web, or a command, say which tool you would need and that it is "
+                    "off - never pretend you ran it.",
+                }
             if nudges:
                 ctx = {
                     "role": "system",
@@ -1618,6 +2129,8 @@ class AgentsBackend(RuntimeBackend):
             ]
             if not calls:
                 calls, text = P.extract_tool_calls(text)
+            if not tools_on:
+                calls = []          # never run a tool the person switched off
             if not calls:
                 if policy.retry(text):
                     continue
@@ -1832,11 +2345,35 @@ class AgentsBackend(RuntimeBackend):
             N.call_tool = wrapped_call_tool
             cancel_client = _CancelAwareClient(orig_client, request.cancel_event)
             N.client = cancel_client
+            nala_text = str(request.text or "")
+            attachment_names = [
+                str(item.get("name") or item.get("id"))
+                for item in list(getattr(request, "attachments", []) or [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+            if attachment_names:
+                nala_text = (
+                    nala_text
+                    + "\n\n[IMAGE] "
+                    + ", ".join(attachment_names)
+                    + " was attached, but this agent cannot read images. "
+                    "Say so plainly and ask for a description or a copy of its text."
+                ).strip()
+            nala_history: list[dict[str, str]] = []
+            for message in history:
+                content = str(message.get("content") or "")
+                if message.get("image"):
+                    label = str(message.get("image_name") or message["image"])
+                    content = (
+                        content
+                        + f"\n\n[IMAGE] {label} was attached, but this agent cannot read images."
+                    ).strip()
+                nala_history.append({"role": message["role"], "content": content})
             try:
                 with contextlib.redirect_stdout(_SinkWriter()):
                     final_text = N.run_turn(
-                        request.text,
-                        [{"role": m["role"], "content": m["content"]} for m in history],
+                        nala_text,
+                        nala_history,
                         conversation_id=request.conversation_id,
                     )
             except TurnCancelled:
@@ -1881,9 +2418,9 @@ class AgentsBackend(RuntimeBackend):
                         [{"role": "system", "content": "system and tools overhead"}]
                         + [
                             {"role": m["role"], "content": m["content"]}
-                            for m in history
+                            for m in nala_history
                         ]
-                        + [{"role": "user", "content": request.text}]
+                        + [{"role": "user", "content": nala_text}]
                     )
                     + 600
                 )

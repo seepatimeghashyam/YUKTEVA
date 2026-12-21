@@ -1,0 +1,258 @@
+# Agent notes — codebase map & work log
+
+Living notes for agents and humans. Read this before opening large files; update it
+when you learn something durable or finish a slice of work. Keep it concise.
+
+## Repo layout (quick map)
+
+- `PARTH/PARTH.py` — conversational agent core, tools, vision/study/docs helpers.
+- `PARTH/parth_ui.py` + `PARTH/chat.html` — deprecated legacy browser UI (reference
+  for legacy parity semantics; do not extend unless needed).
+- `NALA/` — engineering agent (`NALA/NALA.py` + tools/scorecard).
+- `runtime/` — loopback-only HTTP/SSE sidecar used by the desktop app.
+  - `server.py` — stdlib `ThreadingHTTPServer`; auth, JSON/raw bodies, routes.
+  - `service.py` — `RuntimeService`: turns, approvals, journal, SSE replay.
+  - `backend.py` — `RuntimeBackend` contract, `TurnRequest`, `TurnResult`.
+  - `agents_backend.py` — real PARTH/NALA driver + `ConversationStore` + parity.
+  - `attachments.py` — image signature validation, safe stored filenames,
+    atomic upload/load helpers, `MAX_IMAGE_BYTES` (12 MiB) and
+    `MAX_ATTACHMENT_BODY_BYTES` (18 MiB).
+  - `voice.py` — lazy `sherpa-onnx` STT/TTS manager + on-demand model installer.
+  - `protocol.py` — frozen v1 validation, wire-event mapping, `ProtocolError`.
+- `desktop/` — Tauri 2 + React + TypeScript shell.
+  - `src/lib/backend.ts` — `BackendAdapter` boundary; Tauri adapter + browser mock.
+  - `src/lib/attachments.ts` — client image validation, filename normalization,
+    base64 encoding, upload helper.
+  - `src/lib/useStudy.ts`, `src/lib/useRuntimeSettings.ts` — lazy view-open
+    controllers for study and model/runtime settings.
+  - `src-tauri/src/runtime_bridge.rs` — token-safe Rust bridge to sidecar HTTP/SSE.
+  - `src-tauri/src/lib.rs` — Tauri command registration/permissions.
+  - `src/App.tsx` — app state, sections (`chat`, `settings`), send/stream wiring,
+    sidebar collapse, upload/delete/study/model hooks.
+  - `src/components/` — `ChatView`, `Composer`, `MessageItem`, `SettingsView`,
+    `StudyPanel`, `ContextMeter`, `MarkdownRenderer`, `NavRail`,
+    `ConversationSidebar`.
+- `shared/` — guard, reliability, turn/operation journals.
+- `docs/RUNTIME_PROTOCOL.md` — frozen v1 contract + additive routes.
+- `docs/DESKTOP_INTEGRATION_PLAN.md` — parity checklist and measurements.
+- `tests/` — pytest suite (`python -m pytest -q tests`).
+- `AGENTS.md` — project commands/conventions (read it).
+
+## Runtime contract notes
+
+- Auth: every request needs `Authorization: Bearer <token>` or `X-Yukteva-Token`.
+  Loopback only. CORS allows only listed origins; methods `GET, POST, DELETE,
+  OPTIONS`.
+- `MAX_BODY_BYTES = 64 KiB` for normal JSON bodies. `POST /v1/attachments` uses
+  `_read_json_body(max_bytes=MAX_ATTACHMENT_BODY_BYTES)` (18 MiB) so base64 image
+  JSON (~16 MiB) fits without raising the global cap.
+- Frozen routes: `/health`, `/v1/conversations*`, `/v1/approvals/{id}`,
+  `/v1/turns/{id}/cancel`. Additive routes: `/v1/voice/*`, `/v1/attachments*`,
+  `/v1/study*`, `/v1/models*`, `/v1/settings`, `DELETE /v1/conversations/{id}`.
+- Error shape: `{"error":{"code","message","details?"}}` via `ProtocolError`.
+- Message send: additive optional `attachments: [{id, kind, name}]` (max one
+  image) on `POST /v1/conversations/{id}/messages`; empty text with an image
+  defaults to `DEFAULT_IMAGE_PROMPT`; attachment existence validated in
+  `RuntimeService.start_turn`; persisted on the user display message.
+- Conversation delete: `DELETE /v1/conversations/{id}` cancels an active turn
+  (waits up to 3 s), deletes via backend, clears ephemeral events and bumps
+  generation. Store backs up JSON to `<store dir>/deleted_conversations/` before
+  removing and rolls back on save failure.
+- `TurnRequest` carries `attachments` (resolved `{id, kind, name}` list).
+
+## Runtime internals (what matters when editing)
+
+- `runtime/service.py`: `RuntimeService.start_turn` validates via
+  `protocol.validate_send_message`, creates `_ActiveTurn`, writes journal, spawns
+  worker; `_run_turn` calls `backend.start_turn(TurnRequest)`. `_finish_done`
+  persists `turn.done` with `reply`, optional `trace`, optional `usage` before SSE
+  broadcast. `observe_turn_event` mirrors journal events into the backend's
+  display store. Parity methods delegate to backend: `upload_attachment`,
+  `get_attachment`, `study_state`, `study_action`, `list_models`, `set_model`,
+  `unload_model`, `get_settings`, `update_settings`, `delete_conversation`.
+- `runtime/agents_backend.py`:
+  - `ConversationStore` persists `conversations.json` under `data_dir/agents/`.
+    `append_user_message(..., attachments=None)` persists attachments;
+    `agent_history` includes prior user messages' `image`/`image_name` metadata
+    from stored attachments. `delete_conversation` backs up + removes + rolls
+    back on save failure.
+  - `_configure_parth_dirs(P, data_root)` points `P.DATA_DIR`, `P.CHATS_DIR`,
+    `P.STUDY_DIR`, `P.UPLOADS_DIR`, memory/docs/log paths at
+    `data_root/parth/.jarvis/...`.
+  - `AgentsBackend` persists prefs in `<data_dir>/desktop_settings.json`:
+    `{model, tools, think, think_ok, study}`. Model preference overrides env
+    defaults; `set_model` validates installed and resets `think_ok`;
+    `update_settings(think=True)` resets `think_ok`.
+  - `_run_parth` acquires `_SESSION_LOCK`, enters `P.reliability.turn_scope`,
+    applies prefs (`tools`, `think`, `model`, `study`) to `P.state`, syncs study
+    progress/`think_ok` back in `finally`, swaps `P.client` for a cancel-aware
+    wrapper, then `_parth_loop`.
+  - `_parth_loop` honors `P.state["tools"]` (skips auto contexts/clear, appends
+    legacy `[TOOLS OFF]` block, passes `tools=P.TOOLS if tools_on else None`).
+    First image attachment sets `image`/`image_name` and `P.guard.mark` when
+    `P.can_see_images()`; otherwise inserts the legacy `image_dropped` nudge.
+    Screen capture (`P.auto_image_for`) is intentionally not called.
+  - `_run_nala` appends an honest `[IMAGE] ... cannot read images.` text note
+    when attachments exist; never sends image bytes.
+  - Study actions lazily call PARTH helpers under `_SESSION_LOCK`, configure dirs,
+    set `P.state["cwd"] = _workspace_root()`.
+- `runtime/server.py`: `_route` dispatch; `_route_voice`, `_route_attachments`,
+  `_route_study`, `_route_models`, `_route_settings`; `do_DELETE` + conversation
+  route allows `GET, DELETE` (others `405` with `Allow: GET, DELETE`).
+- `runtime/voice.py`: lazy import of `sherpa_onnx`; models under
+  `<journal dir>/voice` or `YUKTEVA_VOICE_DIR`; status/transcribe/speak/install.
+- `desktop/src-tauri/src/runtime_bridge.rs`: parity commands
+  `runtime_attachment_upload`, `runtime_attachment_get` (base64),
+  `runtime_study_get`, `runtime_study_action`, `runtime_models_list`,
+  `runtime_model_set`, `runtime_model_unload`, `runtime_settings_get`,
+  `runtime_settings_update`, `runtime_conversation_delete`; `runtime_message_send`
+  accepts optional `attachments` normalized by `normalize_send_attachments`.
+
+## Legacy parity reference (read only the cited ranges if needed)
+
+- `PARTH/parth_ui.py`
+  - `/api/models` (~822) -> `{models: P.list_models(), current: P.state["model"]}`
+  - `/uploads/<name>` (~833) -> serves image bytes; legacy token in query.
+  - `/api/study/list` (~848) -> `{subjects: P.study_list(), active: P.state["study"],
+    status: P.study_status(study)}`
+  - `/api/upload` (~962) -> base64 `{name, data}`, strip `data:` prefix, validate
+    base64/nonempty/≤ `P.MAX_IMAGE_BYTES`, force allowed ext else `.png`,
+    `P.save_attachment(blob, name)`; returns `{ok, name(fname), label, url}`.
+  - `/api/model` (~995) -> validate against installed names, set `P.state["model"]`,
+    reset `P.state["think_ok"] = True`; 400 "that model is not installed".
+  - `/api/settings` (~1016) -> toggle `P.state["tools"]`/`P.state["think"]`; turning
+    think on resets `think_ok = True`; returns `{ok, tools, think}`.
+  - `/api/study/*` (~1064-1125) -> start/open/next/review/checklist/grade/exam/off.
+  - `/api/chats/delete` (~1045) -> serialize with running turn then delete.
+  - `run_turn` (~376) shows image handling: if `image` and not `P.can_see_images()`,
+    set `image_dropped` nudge and clear image; if image is set, add
+    `{"role":"user","content":..., "image":name, "image_name":label}` and
+    `P.guard.mark(...)`; `[TOOLS OFF]` context block when tools off.
+- `PARTH/PARTH.py`
+  - Vision/uploads (~2588-2737): `IMAGE_EXTS` `.png/.jpg/.jpeg/.webp/.gif/.bmp`,
+    `looks_like_image(data, suffix)` signature checks, `save_attachment` sanitizes
+    name, requires valid image signature, writes timestamp+uuid prefix under
+    `UPLOADS_DIR`; `image_bytes(name)` refuses traversal; `expand_images(messages)`
+    uses `P.can_see_images()`; `MAX_IMAGE_BYTES` = 12 MiB.
+  - Study (~2820-3608): `STUDY_EXTS`, `STUDY_INTERVALS=[1,3,7,16,35,70]`;
+    `study_list/start/open/next/review/checklist/grade_current/set_study_exam/off`
+    via `P.STUDY_DIR/*.json`; active session dict `{slug, current, mode}`;
+    `study_prompt` is injected by `context_message` from `P.state["study"]`.
+  - Models/settings (~3679-3707, ~4563): `P.unload_model()`, `P.list_models()` ->
+    `[{name,size,params,family}]`, `P.model_capabilities()`, `P.can_see_images()`;
+    `context_message` (~4627) adds `[VISION]` when any message has `image`, and
+    `study_prompt` when `P.state["study"]` set; `P.chat_stream` expands images.
+
+## Frontend map (what matters when editing)
+
+- `desktop/src/lib/backend.ts`:
+  - Interfaces: `Attachment`, `AttachmentUploadResult`, `StudyState`,
+    `StudyActionResult`, `ModelsState`, `RuntimeSettings`, `ModelUnloadResult`,
+    `MessageUsage`, `Message`, `Conversation`, `SendMessageInput`,
+    `BackendAdapter`, voice types.
+  - Normalizers: `normalizeMessage`, `normalizeUsage`, `normalizeAttachment`,
+    `normalizeAttachmentUpload`, `normalizeStudyState`,
+    `normalizeStudyActionResult`, `normalizeModelsState`,
+    `normalizeRuntimeSettings`, `normalizeModelUnload`.
+  - `createTauriAdapter` calls `invoke('runtime_*')`; passes `attachments` in
+    `runtime_message_send`; `getAttachment` converts base64 via `base64ToBytes`
+    into a Blob.
+  - `createBrowserAdapter` is an explicit mock: seeded conversations, fake streaming
+    with simulated usage, voice reports `mock_preview`; uploads/attachments/study
+    actions/model switching reject with `mock_preview`; model list empty with
+    `mock-preview (simulated)`; settings toggles stay in-page; delete removes the
+    local conversation and cancels its active mock turn. Mock image messages are
+    labeled and never claim to see the image.
+- `desktop/src/App.tsx`: state for conversations/messages/sections; optimistic user
+  message creation on send (with attachments, empty-text-with-image allowed);
+  `backend.sendMessage`; stream events through `chatEvents.applyWireEvent`;
+  sections rendered `chat`/`settings`; `handleAttachFile`; conversation deletion
+  (close stream, clear cursors/turns, select next or new); sidebar collapse
+  persisted in `localStorage` key `yukteva.sidebar.collapsed` and `Ctrl+B`;
+  study and model/runtime controllers fetched lazily on panel/settings open.
+- `Composer.tsx`: textarea, send/stop, voice mic + status, single-image attach
+  button/file input, paste/drop handling with drag overlay, preview/remove/upload
+  state and honest errors.
+- `MessageItem.tsx`: renders message, tool calls, approvals, markdown, usage;
+  user attachments load authenticated blobs via `backend.getAttachment`, create
+  and revoke object URLs, open a lightbox preview, and fall back to a filename
+  chip when the image cannot be loaded.
+- `SettingsView.tsx`: theme, agent, connection, runtime sidecar, voice sections,
+  plus model/runtime section via `modelSettings` controller prop (model select +
+  Use model, tools/think switches, unload, error/message feedback).
+- `StudyPanel.tsx`: right-side drawer in `ChatView` (toggle button in top bar)
+  with status, active actions (next/review/checklist/grade/exam/off), subjects
+  with Open, and Start subject form; disabled/honest in mock.
+- `ConversationSidebar.tsx`: conversation list with inline two-step delete
+  confirmation, collapse/expand buttons, collapsed narrow strip with new-chat.
+- Tests: `desktop/src/**/*.test.ts(x)` (vitest; currently 9 files, 83 tests).
+  Run `npm run check`, `npm test`, `npm run build` from `desktop/`.
+
+## Conventions / gotchas
+
+- Work in `C:\Users\seepa\Desktop\YUKTEVA`, branch
+  `feat/context-usage-and-legacy-parity`. Session cwd is a different folder.
+- Preserve pre-existing uncommitted user edits: `PARTH/PARTH.py`, `PARTH/persona.md`,
+  `PARTH/personas/*.md`, `README.md`, `tests/test_friday*.py`, plus `/docs` and
+  `confirm=False` hunks in `runtime/agents_backend.py` and
+  `tests/test_runtime_agents.py`. Do not revert them. When staging mixed files, stage
+  only our hunks (previously used LF-normalized `git hash-object -w` +
+  `git update-index --cacheinfo`).
+- Repo Python files are LF in git, CRLF in worktree; preserve newline style.
+- Optional features (voice/vision/study deps) must stay lazy and degrade honestly.
+  Never fake transcripts, model results, or success.
+- `PARTH.py` module-global state is isolated per turn by `turn_scope`; settings/study
+  state that must survive turns belongs in `AgentsBackend` (persisted in
+  `desktop_settings.json`), applied to `P.state` inside the turn.
+- Uploaded images live under `P.UPLOADS_DIR` (`data_dir/parth/.jarvis/uploads`) so
+  `P.image_bytes(name)` / `expand_images` can read them. Stored filename must be
+  passed as `image`; original display label as `image_name`.
+- Legacy study `active` is `{slug, current, mode}`; `P.study_status` expects that.
+- Only one image per turn matches PARTH's `expand_images` (single `image` key).
+  Keep the composer single-image (replace existing) unless PARTH is extended.
+- Installed app rebuild after frontend/runtime changes:
+  from `desktop/` run `npm run tauri:build`; close `yukteva.exe`; run
+  `%LOCALAPPDATA%\YUKTEVA\...\YUKTEVA_1.0.0_x64-setup.exe /S` (or path produced by
+  build; check `desktop/src-tauri/target/release/bundle/nsis/`), then relaunch
+  `%LOCALAPPDATA%\YUKTEVA\yukteva.exe`. `npm run build` alone does not update the
+  installed app. Do not delete `%LOCALAPPDATA%\com.yukteva.desktop\journal` (voice
+  models/user data live there).
+- Downloads for the project go under project `models/`, not opencode temp.
+- Never disable Windows Defender or add exclusions.
+- Do not retire legacy browser UI (`PARTH/parth_ui.py` + `chat.html`) until all
+  parity features are done and user confirms.
+
+## Work state
+
+- Done and pushed (`605527b`, branch `feat/context-usage-and-legacy-parity`):
+  context usage meter (backend usage -> wire `message.done.usage` -> persisted
+  message -> UI `ContextMeter`/token detail), lightweight local voice chat
+  (sherpa-onnx Moonshine/Piper, lazy install), markdown/KaTeX math rendering.
+- Legacy parity slice implemented (uncommitted): image uploads (paste/file
+  picker/drop; single image; screen capture intentionally dropped), message
+  attachment thumbnails/lightbox, study panel (subjects/active/status/actions),
+  model/runtime settings (model select, tools/think switches, unload), additive
+  runtime routes + Rust bridge + frontend adapters + tests + protocol docs;
+  conversation deletion (`DELETE /v1/conversations/{id}`, Rust command, sidebar
+  two-step confirm, mock support); collapsible sidebar with persisted state and
+  `Ctrl+B`. Frontend tests 83 passing; cargo tests 13 passing.
+- Next: run full Python suite + Ruff, rebuild/reinstall/relaunch installed app,
+  verify live flows, update docs, then research optimizations/new features and
+  report; ask user before retiring legacy UI.
+
+## Research backlog / ideas (validate before implementing)
+
+- Attachment pruning: prune unreferenced uploads older than N days (mirror legacy
+  `prune_uploads`) to bound disk use; do it lazily on startup/upload, not a timer.
+- Cache attachment thumbnails/blob URLs in frontend with bounded memory; revoke old
+  object URLs when switching conversations (MessageItem currently revokes on
+  unmount per thumbnail; consider a small LRU cache keyed by attachment id).
+- Client-side pasted-image downscaling to cut upload size (only if quality
+  preserved; keep original option).
+- Model capability caching is already in PARTH (`_CAPS` keyed by model).
+- Avoid polling voice/study/settings; fetch on view open and after actions
+  (implemented for study and model/runtime settings).
+- Potential future: conversation search/rename/export/import, keyboard shortcuts
+  beyond current set, prompt cache hit indicators, model memory/VRAM status,
+  better error recovery for Ollama offline, attachment drag-overlay (implemented),
+  study due-count badges, streaming markdown performance profiling.

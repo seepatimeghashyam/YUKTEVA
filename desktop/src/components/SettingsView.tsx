@@ -1,13 +1,17 @@
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  Cpu,
   Download,
   Keyboard,
   Loader2,
   Mic,
   Palette,
+  Power,
   Radio,
+  RefreshCw,
   RotateCw,
   Volume2,
 } from 'lucide-react';
@@ -20,6 +24,7 @@ import type {
 } from '../lib/backend';
 import { RUNTIME_STATE_LABELS, type RuntimeStatus } from '../lib/runtime';
 import type { Theme } from '../lib/theme';
+import type { RuntimeSettingsController } from '../lib/useRuntimeSettings';
 import { formatVoiceBytes } from '../lib/voice';
 import { AgentAvatar, YuktevaMark } from './Logo';
 
@@ -48,10 +53,12 @@ interface SettingsViewProps {
   onToggleAutoRead?: (value: boolean) => void;
   onInstallVoice?: (component: VoiceComponent) => void;
   onRefreshVoice?: () => void;
+  modelSettings?: RuntimeSettingsController;
 }
 
 const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
   { label: 'New conversation', keys: ['Ctrl', 'N'] },
+  { label: 'Collapse or show sidebar', keys: ['Ctrl', 'B'] },
   { label: 'Switch to PARTH', keys: ['Ctrl', '1'] },
   { label: 'Switch to NALA', keys: ['Ctrl', '2'] },
   { label: 'Open or close settings', keys: ['Ctrl', ','] },
@@ -85,6 +92,7 @@ export function SettingsView({
   onToggleAutoRead,
   onInstallVoice,
   onRefreshVoice,
+  modelSettings,
 }: SettingsViewProps) {
   const adapterBadge =
     connectionStatus === 'error'
@@ -800,6 +808,151 @@ export function SettingsView({
             </div>
           </section>
 
+          {/* Model & runtime */}
+          {modelSettings && (
+            <section aria-labelledby="settings-model">
+              <div className="mb-3 flex items-start gap-2.5">
+                <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+                <div className="min-w-0 flex-1">
+                  <h2
+                    id="settings-model"
+                    className="font-display text-[13px] font-semibold text-ink"
+                  >
+                    Model &amp; runtime
+                  </h2>
+                  <p className="mt-0.5 text-[12px] text-ink-3">
+                    Choose which installed local model answers, and which tools it may use.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void modelSettings.refresh()}
+                  disabled={modelSettings.loading}
+                  aria-label="Refresh models"
+                  title="Refresh models and runtime settings"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${modelSettings.loading ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-line bg-surface/70">
+                <ModelControls controller={modelSettings} isMock={isMock} />
+
+                <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12.5px] font-medium text-ink">Allow tools</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+                      Let PARTH read files, search the web, and run approved local commands.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={modelSettings.settings?.tools ?? true}
+                    aria-label="Allow tools"
+                    onClick={() =>
+                      void modelSettings.updateSettings({
+                        tools: !(modelSettings.settings?.tools ?? true),
+                      })
+                    }
+                    disabled={
+                      modelSettings.busy !== null || modelSettings.settings === null
+                    }
+                    className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                      (modelSettings.settings?.tools ?? true)
+                        ? 'border-gold/50 bg-gold/30'
+                        : 'border-line-strong bg-surface-2'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full transition-all duration-200 ${
+                        (modelSettings.settings?.tools ?? true)
+                          ? 'left-[22px] bg-gold'
+                          : 'left-0.5 bg-ink-3'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12.5px] font-medium text-ink">Thinking mode</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+                      Ask the model to reason step by step when it supports thinking.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={modelSettings.settings?.think ?? false}
+                    aria-label="Enable thinking"
+                    onClick={() =>
+                      void modelSettings.updateSettings({
+                        think: !(modelSettings.settings?.think ?? false),
+                      })
+                    }
+                    disabled={
+                      modelSettings.busy !== null || modelSettings.settings === null
+                    }
+                    className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                      modelSettings.settings?.think
+                        ? 'border-teal/50 bg-teal/30'
+                        : 'border-line-strong bg-surface-2'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full transition-all duration-200 ${
+                        modelSettings.settings?.think ? 'left-[22px] bg-teal' : 'left-0.5 bg-ink-3'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12.5px] font-medium text-ink">Unload model</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+                      Free memory when you are done. The next message loads it again.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void modelSettings.unloadModel()}
+                    disabled={modelSettings.busy !== null}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-2 px-2.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {modelSettings.busy === 'unload' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Power className="h-3.5 w-3.5" />
+                    )}
+                    Unload model
+                  </button>
+                </div>
+
+                {modelSettings.message && (
+                  <div
+                    role="status"
+                    className="border-t border-line bg-surface-2/50 px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-2"
+                  >
+                    {modelSettings.message}
+                  </div>
+                )}
+                {modelSettings.error && (
+                  <div className="flex items-start gap-2.5 border-t border-danger/20 bg-danger/10 px-4 py-3">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+                    <p className="min-w-0 flex-1 break-words text-[11.5px] leading-relaxed text-danger">
+                      {modelSettings.error}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Shortcuts */}
           <section aria-labelledby="settings-shortcuts">
             <div className="mb-3 flex items-start gap-2.5">
@@ -902,6 +1055,99 @@ export function SettingsView({
         </div>
       </div>
     </main>
+  );
+}
+
+function ModelControls({
+  controller,
+  isMock,
+}: {
+  controller: RuntimeSettingsController;
+  isMock: boolean;
+}) {
+  const models = controller.models?.models ?? [];
+  const current = controller.models?.current ?? controller.settings?.model ?? null;
+  const [selected, setSelected] = useState(current ?? '');
+
+  useEffect(() => {
+    if (current) setSelected(current);
+  }, [current]);
+
+  const names = models.map((model) => model.name);
+  const options = current && !names.includes(current) ? [current, ...names] : names;
+  const chosen = models.find((model) => model.name === selected) ?? null;
+  const applyDisabled =
+    controller.busy !== null ||
+    controller.loading ||
+    !selected ||
+    models.length === 0 ||
+    selected === current;
+
+  return (
+    <div className="px-4 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[12.5px] font-medium text-ink">Active PARTH model</p>
+          <p className="mt-0.5 break-words text-[11px] text-ink-3">
+            {isMock
+              ? 'Browser preview mock — the model list is simulated.'
+              : current
+                ? `Currently answering with ${current}.`
+                : 'No model is selected yet.'}
+          </p>
+        </div>
+        {chosen && (
+          <span className="shrink-0 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-3">
+            {[
+              chosen.params,
+              chosen.family,
+              chosen.size > 0 ? formatVoiceBytes(chosen.size) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        )}
+      </div>
+
+      {controller.loading && controller.models === null ? (
+        <p className="mt-3 flex items-center gap-2 text-[11.5px] text-ink-3">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading installed models…
+        </p>
+      ) : models.length === 0 ? (
+        <p className="mt-3 rounded-lg border border-dashed border-line-strong/70 px-3 py-2 text-[11.5px] leading-relaxed text-ink-3">
+          {isMock
+            ? 'Model switching is only available in the desktop app with the local runtime.'
+            : 'No installed Ollama models were reported. Start Ollama and install a model, then refresh.'}
+        </p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select
+            value={selected}
+            onChange={(event) => setSelected(event.target.value)}
+            aria-label="Active PARTH model"
+            disabled={controller.busy !== null}
+            className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-bg/50 px-2.5 text-[12px] text-ink outline-none focus:border-line-strong disabled:opacity-50"
+          >
+            {!selected && <option value="">Choose a model…</option>}
+            {options.map((name) => (
+              <option key={name} value={name}>
+                {name}
+                {name === current ? ' (current)' : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void controller.selectModel(selected)}
+            disabled={applyDisabled}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-gold/35 bg-gold/10 px-3 text-[12px] font-medium text-gold transition-colors hover:bg-gold/15 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {controller.busy === 'model' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Use model
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -12,6 +12,72 @@ export interface Attachment {
   name: string;
 }
 
+export interface AttachmentUploadResult {
+  ok: boolean;
+  attachment: Attachment;
+  url: string;
+}
+
+export interface StudySubject {
+  slug: string;
+  title: string;
+  chunks: number;
+  source: string;
+}
+
+export interface StudyActive {
+  slug: string;
+  current: number;
+  mode: string;
+}
+
+export interface StudyState {
+  subjects: StudySubject[];
+  active: StudyActive | null;
+  status: string;
+}
+
+export type StudyAction = 'start' | 'open' | 'next' | 'review' | 'checklist' | 'grade' | 'exam' | 'off';
+
+export interface StudyActionResult {
+  ok: boolean;
+  message: string;
+  status: string;
+  active?: StudyActive | null;
+}
+
+export interface ModelInfo {
+  name: string;
+  size: number;
+  params: string;
+  family: string;
+}
+
+export interface ModelsState {
+  ok: boolean;
+  models: ModelInfo[];
+  current: string | null;
+}
+
+export interface RuntimeSettings {
+  ok: boolean;
+  tools: boolean;
+  think: boolean;
+  model: string | null;
+}
+
+export interface ModelSetResult {
+  ok: boolean;
+  model: string;
+  current: string;
+}
+
+export interface ModelUnloadResult {
+  ok: boolean;
+  pending: boolean;
+  message: string;
+}
+
 /** Token/context accounting reported for one assistant turn. */
 export interface MessageUsage {
   prompt_tokens: number;
@@ -101,6 +167,7 @@ export interface SendMessageInput {
   text: string;
   userMessageId: string;
   assistantMessageId: string;
+  attachments?: Attachment[];
 }
 
 export interface AcceptedTurn {
@@ -252,7 +319,17 @@ export interface BackendAdapter {
   listConversations(): Promise<Conversation[]>;
   listMessages(conversationId: string): Promise<MessagePage>;
   createConversation(title: string, agent: AgentId): Promise<Conversation>;
+  deleteConversation(conversationId: string): Promise<void>;
   sendMessage(input: SendMessageInput): Promise<AcceptedTurn>;
+  uploadAttachment(name: string, base64: string): Promise<AttachmentUploadResult>;
+  getAttachment(attachmentId: string): Promise<{ blob: Blob; mime: string; bytes: number }>;
+  studyState(): Promise<StudyState>;
+  studyAction(action: StudyAction, payload?: Record<string, unknown>): Promise<StudyActionResult>;
+  listModels(): Promise<ModelsState>;
+  setModel(model: string): Promise<ModelSetResult>;
+  unloadModel(): Promise<ModelUnloadResult>;
+  getSettings(): Promise<RuntimeSettings>;
+  updateSettings(update: { tools?: boolean; think?: boolean }): Promise<RuntimeSettings>;
   cancelTurn(turnId: string): Promise<void>;
   resolveApproval(approvalId: string, decision: 'allow' | 'deny'): Promise<void>;
   openStream(conversationId: string, afterEventId: string | null): Promise<void>;
@@ -417,7 +494,9 @@ export function normalizeMessage(raw: unknown): Message {
     content,
     status,
     attachments: Array.isArray(record.attachments)
-      ? (record.attachments as Attachment[])
+      ? (record.attachments as unknown[])
+          .map(normalizeAttachment)
+          .filter((attachment): attachment is Attachment => attachment !== null)
       : [],
     created_at:
       typeof record.created_at === 'number'
@@ -436,6 +515,18 @@ export function normalizeMessage(raw: unknown): Message {
   const usage = normalizeUsage(record.usage);
   if (usage) message.usage = usage;
   return message;
+}
+
+function normalizeAttachment(raw: unknown): Attachment | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const id = typeof record.id === 'string' ? record.id.trim() : '';
+  if (!id) return null;
+  return {
+    id,
+    kind: typeof record.kind === 'string' && record.kind ? record.kind : 'image',
+    name: typeof record.name === 'string' && record.name ? record.name : id,
+  };
 }
 
 function normalizeConversation(raw: unknown): Conversation {
@@ -459,6 +550,106 @@ function normalizeConversation(raw: unknown): Conversation {
     conversation.message_count = record.message_count;
   }
   return conversation;
+}
+
+export function normalizeAttachmentUpload(raw: unknown): AttachmentUploadResult {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const attachment = normalizeAttachment(record.attachment);
+  if (!attachment) {
+    throw new BackendError('The runtime did not return the uploaded attachment.', 'invalid_response');
+  }
+  const url =
+    typeof record.url === 'string' && record.url
+      ? record.url
+      : `/v1/attachments/${encodeURIComponent(attachment.id)}`;
+  return { ok: record.ok !== false, attachment, url };
+}
+
+function normalizeStudyActive(raw: unknown): StudyActive | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const slug = typeof record.slug === 'string' ? record.slug.trim() : '';
+  if (!slug) return null;
+  return {
+    slug,
+    current:
+      typeof record.current === 'number' && Number.isFinite(record.current)
+        ? Math.max(0, Math.trunc(record.current))
+        : 0,
+    mode: typeof record.mode === 'string' && record.mode ? record.mode : 'learn',
+  };
+}
+
+export function normalizeStudyState(raw: unknown): StudyState {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const subjects: StudySubject[] = [];
+  for (const item of Array.isArray(record.subjects) ? record.subjects : []) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const slug = typeof row.slug === 'string' ? row.slug.trim() : '';
+    if (!slug) continue;
+    subjects.push({
+      slug,
+      title: typeof row.title === 'string' && row.title ? row.title : slug,
+      chunks: typeof row.chunks === 'number' && Number.isFinite(row.chunks) ? row.chunks : 0,
+      source: typeof row.source === 'string' ? row.source : '',
+    });
+  }
+  return {
+    subjects,
+    active: normalizeStudyActive(record.active),
+    status: typeof record.status === 'string' ? record.status : '',
+  };
+}
+
+export function normalizeStudyActionResult(raw: unknown): StudyActionResult {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const result: StudyActionResult = {
+    ok: record.ok !== false,
+    message: typeof record.message === 'string' ? record.message : '',
+    status: typeof record.status === 'string' ? record.status : '',
+  };
+  if ('active' in record) result.active = normalizeStudyActive(record.active);
+  return result;
+}
+
+export function normalizeModelsState(raw: unknown): ModelsState {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const models: ModelInfo[] = [];
+  for (const item of Array.isArray(record.models) ? record.models : []) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const name = typeof row.name === 'string' ? row.name.trim() : '';
+    if (!name) continue;
+    models.push({
+      name,
+      size: typeof row.size === 'number' && Number.isFinite(row.size) ? row.size : 0,
+      params: typeof row.params === 'string' ? row.params : '',
+      family: typeof row.family === 'string' ? row.family : '',
+    });
+  }
+  const current =
+    typeof record.current === 'string' && record.current.trim() ? record.current.trim() : null;
+  return { ok: record.ok !== false, models, current };
+}
+
+export function normalizeRuntimeSettings(raw: unknown): RuntimeSettings {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    ok: record.ok !== false,
+    tools: record.tools !== false,
+    think: record.think === true,
+    model: typeof record.model === 'string' && record.model.trim() ? record.model.trim() : null,
+  };
+}
+
+export function normalizeModelUnload(raw: unknown): ModelUnloadResult {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    ok: record.ok !== false,
+    pending: record.pending === true,
+    message: typeof record.message === 'string' ? record.message : '',
+  };
 }
 
 function normalizeHealth(raw: unknown): RuntimeHealth {
@@ -623,7 +814,7 @@ interface RustStreamPayload {
   error: string | null;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let index = 0; index < bytes.length; index += chunkSize) {
@@ -728,13 +919,25 @@ function createTauriAdapter(): BackendAdapter {
       return { ...normalizeConversation(response), messages: [] };
     },
 
-    async sendMessage({ conversationId, text, userMessageId, assistantMessageId }) {
-      const response = await call<Record<string, unknown>>('runtime_message_send', {
+    async deleteConversation(conversationId) {
+      await call('runtime_conversation_delete', { conversationId });
+    },
+
+    async sendMessage({ conversationId, text, userMessageId, assistantMessageId, attachments }) {
+      const args: Record<string, unknown> = {
         conversationId,
         text,
         userMessageId,
         assistantMessageId,
-      });
+      };
+      if (attachments && attachments.length > 0) {
+        args.attachments = attachments.map((attachment) => ({
+          id: attachment.id,
+          kind: attachment.kind,
+          name: attachment.name,
+        }));
+      }
+      const response = await call<Record<string, unknown>>('runtime_message_send', args);
       if (!response || response.accepted !== true || typeof response.turn_id !== 'string') {
         throw new BackendError('The runtime did not accept the message.', 'invalid_response');
       }
@@ -747,6 +950,75 @@ function createTauriAdapter(): BackendAdapter {
         assistant_message_id: String(response.assistant_message_id ?? assistantMessageId),
         stream_url: String(response.stream_url ?? ''),
       };
+    },
+
+    async uploadAttachment(name, base64) {
+      const response = await call<unknown>('runtime_attachment_upload', { name, data: base64 });
+      return normalizeAttachmentUpload(response);
+    },
+
+    async getAttachment(attachmentId) {
+      const response = await call<Record<string, unknown>>('runtime_attachment_get', {
+        attachmentId,
+      });
+      const encoded = typeof response?.data === 'string' ? response.data : '';
+      if (!encoded) {
+        throw new BackendError('The runtime returned no image data.', 'invalid_response');
+      }
+      const bytes = base64ToBytes(encoded);
+      const mime =
+        typeof response?.mime === 'string' && response.mime ? response.mime : 'image/png';
+      return {
+        blob: new Blob([bytes.buffer as ArrayBuffer], { type: mime }),
+        mime,
+        bytes: bytes.byteLength,
+      };
+    },
+
+    async studyState() {
+      const response = await call<unknown>('runtime_study_get');
+      return normalizeStudyState(response);
+    },
+
+    async studyAction(action, payload) {
+      const response = await call<unknown>('runtime_study_action', {
+        action,
+        payload: payload ?? {},
+      });
+      return normalizeStudyActionResult(response);
+    },
+
+    async listModels() {
+      const response = await call<unknown>('runtime_models_list');
+      return normalizeModelsState(response);
+    },
+
+    async setModel(model) {
+      const response = await call<Record<string, unknown>>('runtime_model_set', { model });
+      const chosen = typeof response?.model === 'string' ? response.model : model;
+      return {
+        ok: response?.ok !== false,
+        model: chosen,
+        current: typeof response?.current === 'string' ? response.current : chosen,
+      };
+    },
+
+    async unloadModel() {
+      const response = await call<unknown>('runtime_model_unload');
+      return normalizeModelUnload(response);
+    },
+
+    async getSettings() {
+      const response = await call<unknown>('runtime_settings_get');
+      return normalizeRuntimeSettings(response);
+    },
+
+    async updateSettings(update) {
+      const args: Record<string, unknown> = {};
+      if (typeof update.tools === 'boolean') args.tools = update.tools;
+      if (typeof update.think === 'boolean') args.think = update.think;
+      const response = await call<unknown>('runtime_settings_update', args);
+      return normalizeRuntimeSettings(response);
     },
 
     async cancelTurn(turnId) {
@@ -893,6 +1165,12 @@ function createBrowserAdapter(): BackendAdapter {
   const handlers = new Set<(event: AdapterEvent) => void>();
   const conversations = new Map<string, Conversation>();
   const activeTurns = new Map<string, MockTurn>();
+  let mockSettings: RuntimeSettings = {
+    ok: true,
+    tools: true,
+    think: false,
+    model: 'mock-preview (simulated)',
+  };
 
   const dispatch = (event: AdapterEvent) => {
     for (const handler of [...handlers]) handler(event);
@@ -1063,18 +1341,34 @@ function createBrowserAdapter(): BackendAdapter {
       return { ...conversation, messages: [] };
     },
 
-    async sendMessage({ conversationId, text, userMessageId, assistantMessageId }) {
+    async deleteConversation(conversationId) {
+      if (!conversations.has(conversationId)) {
+        throw new BackendError('Conversation not found', 'conversation_not_found');
+      }
+      for (const [turnId, turn] of activeTurns) {
+        if (turn.conversationId !== conversationId) continue;
+        turn.cancelled = true;
+        for (const timer of turn.timers) window.clearTimeout(timer);
+        activeTurns.delete(turnId);
+      }
+      conversations.delete(conversationId);
+    },
+
+    async sendMessage({ conversationId, text, userMessageId, assistantMessageId, attachments }) {
       const conversation = findConversation(conversationId);
       const timestamp = Math.floor(Date.now() / 1000);
       const trimmed = text.trim();
       const turnId = makeId('turn-mock');
+      const storedAttachments = (attachments ?? []).map((attachment) => ({ ...attachment }));
+      const attachmentLabel = storedAttachments[0]?.name ?? null;
+      const previewText = trimmed || (attachmentLabel ? `Image: ${attachmentLabel}` : '');
 
       const userMessage: Message = {
         id: userMessageId,
         role: 'user',
         content: trimmed,
         status: 'done',
-        attachments: [],
+        attachments: storedAttachments,
         created_at: timestamp,
       };
       const assistantMessage: Message = {
@@ -1088,13 +1382,17 @@ function createBrowserAdapter(): BackendAdapter {
 
       conversation.messages.push(userMessage, assistantMessage);
       if (conversation.title === 'New conversation' || !conversation.title.trim()) {
-        conversation.title = trimmed.slice(0, 48);
+        conversation.title = (previewText || 'New conversation').slice(0, 48);
       }
       conversation.updated_at = timestamp;
-      conversation.preview = trimmed.slice(0, 160);
+      conversation.preview = previewText.slice(0, 160);
       conversation.message_count = conversation.messages.length;
 
-      const reply = mockReply(conversation.agent, trimmed);
+      const reply =
+        mockReply(conversation.agent, trimmed || `[image: ${attachmentLabel ?? 'attachment'}]`) +
+        (storedAttachments.length > 0
+          ? '\n\n_Image attachments are not uploaded or read in the browser preview mock._'
+          : '');
       const mockPromptTokens = 900 + Math.ceil(trimmed.length / 4);
       const mockContextLimit = 32768;
       const mockUsage: MessageUsage = {
@@ -1159,6 +1457,71 @@ function createBrowserAdapter(): BackendAdapter {
         assistant_message_id: assistantMessageId,
         stream_url: `/v1/conversations/${conversationId}/events`,
       };
+    },
+
+    async uploadAttachment() {
+      throw new BackendError(
+        'Image uploads are only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async getAttachment() {
+      throw new BackendError(
+        'Attachments are only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async studyState() {
+      return {
+        subjects: [],
+        active: null,
+        status: 'Study mode is only available in the desktop app with the local runtime.',
+      };
+    },
+
+    async studyAction() {
+      throw new BackendError(
+        'Study mode is only available in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async listModels() {
+      return {
+        ok: true,
+        models: [],
+        current: 'mock-preview (simulated)',
+      };
+    },
+
+    async setModel() {
+      throw new BackendError(
+        'Models can only be switched in the desktop app with the local runtime.',
+        'mock_preview',
+      );
+    },
+
+    async unloadModel() {
+      return {
+        ok: true,
+        pending: false,
+        message: 'Browser preview mock — nothing to unload.',
+      };
+    },
+
+    async getSettings() {
+      return { ...mockSettings };
+    },
+
+    async updateSettings(update) {
+      mockSettings = {
+        ...mockSettings,
+        tools: typeof update.tools === 'boolean' ? update.tools : mockSettings.tools,
+        think: typeof update.think === 'boolean' ? update.think : mockSettings.think,
+      };
+      return { ...mockSettings };
     },
 
     async cancelTurn(turnId) {

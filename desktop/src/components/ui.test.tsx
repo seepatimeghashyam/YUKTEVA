@@ -1,14 +1,27 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NavRail } from './NavRail';
 import { Composer } from './Composer';
 import { ContextMeter, latestContextUsage } from './ContextMeter';
+import { ConversationSidebar } from './ConversationSidebar';
 import { MessageItem } from './MessageItem';
 import { SettingsView } from './SettingsView';
-import type { Message, MessageUsage, RuntimeHealth, VoiceStatus } from '../lib/backend';
+import { StudyPanel } from './StudyPanel';
+import {
+  backend,
+  type Message,
+  type MessageUsage,
+  type RuntimeHealth,
+  type VoiceStatus,
+} from '../lib/backend';
 import type { RuntimeStatus } from '../lib/runtime';
+import type { RuntimeSettingsController } from '../lib/useRuntimeSettings';
+import type { StudyController } from '../lib/useStudy';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('NavRail', () => {
   it('reflects the active agent and emits navigation intents', () => {
@@ -331,6 +344,361 @@ describe('SettingsView voice', () => {
     render(<SettingsView {...baseProps} isMock />);
     expect(screen.getByText('Desktop app only')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Install/i })).toBeNull();
+  });
+});
+
+describe('ConversationSidebar delete and collapse', () => {
+  const conversations = [
+    {
+      id: 'c-1',
+      title: 'First chat',
+      agent: 'parth' as const,
+      messages: [],
+      created_at: 100,
+      updated_at: 200,
+      preview: 'Hello',
+      message_count: 0,
+    },
+    {
+      id: 'c-2',
+      title: 'Second chat',
+      agent: 'parth' as const,
+      messages: [],
+      created_at: 100,
+      updated_at: 150,
+      preview: 'World',
+      message_count: 0,
+    },
+  ];
+
+  it('asks for confirmation before deleting and toggles collapse', async () => {
+    const onDelete = vi.fn().mockResolvedValue(undefined);
+    const onToggleCollapse = vi.fn();
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <ConversationSidebar
+        agent="parth"
+        conversations={conversations}
+        activeId="c-1"
+        status="ready"
+        isMock={false}
+        onSelect={onSelect}
+        onNew={() => {}}
+        onDelete={onDelete}
+        onToggleCollapse={onToggleCollapse}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete conversation: Second chat' }));
+    expect(screen.getByRole('group', { name: /Confirm deleting Second chat/ })).toBeTruthy();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith('c-2'));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(onToggleCollapse).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ConversationSidebar
+        agent="parth"
+        conversations={conversations}
+        activeId="c-1"
+        status="ready"
+        isMock={false}
+        collapsed
+        onSelect={onSelect}
+        onNew={() => {}}
+        onDelete={onDelete}
+        onToggleCollapse={onToggleCollapse}
+        onOpenSettings={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(onToggleCollapse).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Composer image attachments', () => {
+  it('uploads a selected image and sends it even with empty text', async () => {
+    const attachment = { id: 'img-1', kind: 'image', name: 'photo.png' };
+    const onAttachFile = vi.fn().mockResolvedValue({
+      ok: true,
+      attachment,
+      url: '/v1/attachments/img-1',
+    });
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <Composer
+        agent="parth"
+        isStreaming={false}
+        onSend={onSend}
+        onAttachFile={onAttachFile}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText('photo.png')).toBeTruthy());
+    expect(onAttachFile).toHaveBeenCalledWith(file);
+
+    const send = screen.getByRole('button', { name: 'Send message to PARTH' });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('', [attachment]));
+  });
+
+  it('explains why an unsupported file was not attached', async () => {
+    const onAttachFile = vi.fn();
+    const { container } = render(
+      <Composer
+        agent="parth"
+        isStreaming={false}
+        onSend={() => {}}
+        onAttachFile={onAttachFile}
+      />,
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/Only images can be attached/i);
+    expect(onAttachFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('MessageItem attachments', () => {
+  it('loads authenticated thumbnails, opens a preview, and revokes blob URLs', async () => {
+    vi.spyOn(backend, 'getAttachment').mockResolvedValue({
+      blob: new Blob(['image-bytes'], { type: 'image/png' }),
+      mime: 'image/png',
+      bytes: 11,
+    });
+    const createObjectURL = vi.fn(() => 'blob:mock-image');
+    const revokeObjectURL = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const revokeDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { unmount } = render(
+        <MessageItem
+          agent="parth"
+          message={{
+            id: 'u-image',
+            role: 'user',
+            content: '',
+            status: 'done',
+            attachments: [{ id: 'img-1', kind: 'image', name: 'photo.png' }],
+            created_at: 100,
+          }}
+        />,
+      );
+      const thumb = await screen.findByRole('button', { name: 'Open image photo.png' });
+      expect(screen.getByRole('img', { name: 'photo.png' })).toBeTruthy();
+      fireEvent.click(thumb);
+      expect(screen.getByRole('dialog', { name: 'Image preview: photo.png' })).toBeTruthy();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      unmount();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-image');
+    } finally {
+      if (descriptor) Object.defineProperty(URL, 'createObjectURL', descriptor);
+      else delete (URL as unknown as Record<string, unknown>).createObjectURL;
+      if (revokeDescriptor) Object.defineProperty(URL, 'revokeObjectURL', revokeDescriptor);
+      else delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
+    }
+  });
+
+  it('falls back to a filename chip when the image cannot be loaded', async () => {
+    vi.spyOn(backend, 'getAttachment').mockRejectedValue(new Error('mock_preview'));
+    render(
+      <MessageItem
+        agent="parth"
+        message={{
+          id: 'u-image-failed',
+          role: 'user',
+          content: 'Describe this',
+          status: 'done',
+          attachments: [{ id: 'img-2', kind: 'image', name: 'diagram.png' }],
+          created_at: 100,
+        }}
+      />,
+    );
+    expect(await screen.findByText('diagram.png')).toBeTruthy();
+    expect(screen.queryByRole('img', { name: 'diagram.png' })).toBeNull();
+  });
+});
+
+function makeStudyController(overrides: Partial<StudyController> = {}): StudyController {
+  return {
+    open: true,
+    setOpen: vi.fn(),
+    state: {
+      subjects: [{ slug: 'bio', title: 'Biology', chunks: 4, source: 'notes/bio.md' }],
+      active: { slug: 'bio', current: 1, mode: 'learn' },
+      status: 'Study: Biology - 4 concepts\nConcept 2 of 4',
+    },
+    loading: false,
+    busy: false,
+    error: null,
+    notice: null,
+    refresh: vi.fn().mockResolvedValue(undefined),
+    run: vi.fn().mockResolvedValue(null),
+    clearNotice: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('StudyPanel', () => {
+  it('shows subjects and active state, and forwards study actions', () => {
+    const study = makeStudyController();
+    render(<StudyPanel study={study} agent="parth" />);
+
+    expect(screen.getByText(/Study: Biology - 4 concepts/)).toBeTruthy();
+    expect(screen.getByText(/concept 2/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Biology' }));
+    expect(study.run).toHaveBeenCalledWith('open', { slug: 'bio' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next concept' }));
+    expect(study.run).toHaveBeenCalledWith('next', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Review due' }));
+    expect(study.run).toHaveBeenCalledWith('review', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Checklist' }));
+    expect(study.run).toHaveBeenCalledWith('checklist', undefined);
+
+    fireEvent.change(screen.getByLabelText('Grade note'), { target: { value: 'half right' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Partial' }));
+    expect(study.run).toHaveBeenCalledWith('grade', { result: 'partial', note: 'half right' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'End study' }));
+    expect(study.run).toHaveBeenCalledWith('off', undefined);
+
+    const start = screen.getByRole('button', { name: 'Start subject' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Study subject path'), {
+      target: { value: 'notes/bio.md' },
+    });
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    expect(study.run).toHaveBeenCalledWith('start', { path: 'notes/bio.md', exam: '' });
+  });
+
+  it('is honest and disabled in the browser preview', () => {
+    const study = makeStudyController({
+      state: {
+        subjects: [],
+        active: null,
+        status: 'Study mode is only available in the desktop app with the local runtime.',
+      },
+    });
+    render(<StudyPanel study={study} agent="parth" isMock />);
+    expect(screen.getByText(/Browser preview mock/)).toBeTruthy();
+    expect(
+      screen.getByText(/Study mode is only available in the desktop app/),
+    ).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Start subject' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('SettingsView model and runtime controls', () => {
+  const baseProps = {
+    theme: 'dark' as const,
+    onThemeChange: () => {},
+    activeAgent: 'parth' as const,
+    onSelectAgent: () => {},
+    connectionStatus: 'ready' as const,
+    connectionError: null,
+    onRetryConnection: () => {},
+    onBack: () => {},
+    transportLabel: 'Local runtime bridge',
+    runtime: readyRuntime(),
+    runtimeError: null,
+    runtimeRestarting: false,
+    runtimeSupported: true,
+    onRestartRuntime: () => {},
+  };
+
+  function makeModelSettings(
+    overrides: Partial<RuntimeSettingsController> = {},
+  ): RuntimeSettingsController {
+    return {
+      models: {
+        ok: true,
+        models: [
+          { name: 'qwen3.5-9b-text', size: 6_400_000_000, params: '9B', family: 'qwen3' },
+          { name: 'llama3.2:3b', size: 2_000_000_000, params: '3B', family: 'llama' },
+        ],
+        current: 'qwen3.5-9b-text',
+      },
+      settings: { ok: true, tools: true, think: false, model: 'qwen3.5-9b-text' },
+      loading: false,
+      busy: null,
+      error: null,
+      message: null,
+      refresh: vi.fn().mockResolvedValue(undefined),
+      selectModel: vi.fn().mockResolvedValue(undefined),
+      unloadModel: vi.fn().mockResolvedValue(undefined),
+      updateSettings: vi.fn().mockResolvedValue(undefined),
+      clearMessage: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it('selects a model, toggles tools and thinking, and unloads', () => {
+    const modelSettings = makeModelSettings();
+    render(
+      <SettingsView {...baseProps} isMock={false} modelSettings={modelSettings} />,
+    );
+
+    const select = screen.getByRole('combobox', {
+      name: 'Active PARTH model',
+    }) as HTMLSelectElement;
+    expect(select.value).toBe('qwen3.5-9b-text');
+    const useButton = screen.getByRole('button', { name: 'Use model' }) as HTMLButtonElement;
+    expect(useButton.disabled).toBe(true);
+
+    fireEvent.change(select, { target: { value: 'llama3.2:3b' } });
+    expect(useButton.disabled).toBe(false);
+    fireEvent.click(useButton);
+    expect(modelSettings.selectModel).toHaveBeenCalledWith('llama3.2:3b');
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Allow tools' }));
+    expect(modelSettings.updateSettings).toHaveBeenCalledWith({ tools: false });
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable thinking' }));
+    expect(modelSettings.updateSettings).toHaveBeenCalledWith({ think: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unload model' }));
+    expect(modelSettings.unloadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces errors and stays honest with no installed models', () => {
+    const modelSettings = makeModelSettings({
+      models: { ok: true, models: [], current: 'mock-preview (simulated)' },
+      settings: { ok: true, tools: true, think: false, model: 'mock-preview (simulated)' },
+      error: 'that model is not installed',
+      message: 'Active model set to qwen3.5-9b-text.',
+    });
+    render(<SettingsView {...baseProps} isMock modelSettings={modelSettings} />);
+
+    expect(screen.getByText(/model list is simulated/)).toBeTruthy();
+    expect(screen.getByText(/Model switching is only available in the desktop app/)).toBeTruthy();
+    expect(screen.getByText('Active model set to qwen3.5-9b-text.')).toBeTruthy();
+    expect(screen.getByText('that model is not installed')).toBeTruthy();
   });
 });
 

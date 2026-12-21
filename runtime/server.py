@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
+from .attachments import MAX_ATTACHMENT_BODY_BYTES, mime_for_name
 from .backend import BackendUnavailable, RuntimeBackend
 from .protocol import (
     API_AGENTS,
@@ -184,7 +185,7 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _read_json_body(self) -> Any:
+    def _read_json_body(self, max_bytes: int = MAX_BODY_BYTES) -> Any:
         raw_length = self.headers.get("Content-Length")
         if raw_length is None:
             raise ProtocolError(411, "length_required", "Content-Length header is required")
@@ -194,11 +195,11 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
             raise ProtocolError(400, "invalid_request", "Invalid Content-Length header") from exc
         if length < 0:
             raise ProtocolError(400, "invalid_request", "Invalid Content-Length header")
-        if length > MAX_BODY_BYTES:
+        if length > max_bytes:
             raise ProtocolError(
                 413,
                 "payload_too_large",
-                f"Request body must be at most {MAX_BODY_BYTES} bytes",
+                f"Request body must be at most {max_bytes} bytes",
             )
         raw = self.rfile.read(length) if length else b""
         self._body_consumed = True
@@ -255,7 +256,7 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
             "Authorization, Content-Type, X-Yukteva-Token, Last-Event-ID",
@@ -272,6 +273,9 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API
         self._dispatch("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802 - http.server API
+        self._dispatch("DELETE")
 
     # -- dispatch ------------------------------------------------------- #
 
@@ -319,6 +323,22 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
 
         if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "voice":
             self._route_voice(method, segments)
+            return
+
+        if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "attachments":
+            self._route_attachments(method, segments, service)
+            return
+
+        if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "study":
+            self._route_study(method, segments, service)
+            return
+
+        if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "models":
+            self._route_models(method, segments, service)
+            return
+
+        if segments == ["v1", "settings"]:
+            self._route_settings(method, service)
             return
 
         if len(segments) >= 2 and segments[0] == "v1" and segments[1] == "conversations":
@@ -404,6 +424,110 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
 
         raise ProtocolError(404, "not_found", "Route not found")
 
+    def _route_attachments(
+        self, method: str, segments: list[str], service: RuntimeService
+    ) -> None:
+        if len(segments) == 2:
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            payload = self._read_json_body(MAX_ATTACHMENT_BODY_BYTES)
+            result = service.upload_attachment(payload)
+            self._send_json(HTTPStatus.CREATED, result)
+            return
+
+        if len(segments) == 3:
+            attachment_id = validate_identifier(segments[2], "attachment_id")
+            if method not in ("GET", "HEAD"):
+                self._method_not_allowed("GET, HEAD")
+                return
+            blob = service.get_attachment(attachment_id)
+            self._send_bytes(HTTPStatus.OK, blob, mime_for_name(attachment_id))
+            return
+
+        raise ProtocolError(404, "not_found", "Route not found")
+
+    def _route_study(
+        self, method: str, segments: list[str], service: RuntimeService
+    ) -> None:
+        actions = {"start", "open", "next", "review", "checklist", "grade", "exam", "off"}
+        if len(segments) == 2 or (len(segments) == 3 and segments[2] == "list"):
+            if method != "GET":
+                self._method_not_allowed("GET")
+                return
+            self._send_json(HTTPStatus.OK, service.study_state())
+            return
+
+        if len(segments) == 3 and segments[2] in actions:
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+            self._send_json(HTTPStatus.OK, service.study_action(segments[2], payload))
+            return
+
+        raise ProtocolError(404, "not_found", "Route not found")
+
+    def _route_models(
+        self, method: str, segments: list[str], service: RuntimeService
+    ) -> None:
+        if len(segments) == 2:
+            if method != "GET":
+                self._method_not_allowed("GET")
+                return
+            self._send_json(HTTPStatus.OK, service.list_models())
+            return
+
+        if len(segments) == 3 and segments[2] == "current":
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+            model = payload.get("model")
+            if not isinstance(model, str) or not model.strip():
+                raise ProtocolError(
+                    400, "invalid_request", "model must be a non-empty string", {"field": "model"}
+                )
+            self._send_json(HTTPStatus.OK, service.set_model(model.strip()))
+            return
+
+        if len(segments) == 3 and segments[2] == "unload":
+            if method != "POST":
+                self._method_not_allowed("POST")
+                return
+            self._send_json(HTTPStatus.OK, service.unload_model())
+            return
+
+        raise ProtocolError(404, "not_found", "Route not found")
+
+    def _route_settings(self, method: str, service: RuntimeService) -> None:
+        if method == "GET":
+            self._send_json(HTTPStatus.OK, service.get_settings())
+            return
+        if method != "POST":
+            self._method_not_allowed("GET, POST")
+            return
+        payload = self._read_json_body()
+        if not isinstance(payload, dict):
+            raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
+        updates: dict[str, Any] = {}
+        for field in ("tools", "think"):
+            if field in payload:
+                value = payload[field]
+                if not isinstance(value, bool):
+                    raise ProtocolError(
+                        400,
+                        "invalid_request",
+                        f"{field} must be a boolean",
+                        {"field": field},
+                    )
+                updates[field] = value
+        self._send_json(HTTPStatus.OK, service.update_settings(**updates))
+
     def _route_conversations(
         self,
         method: str,
@@ -430,7 +554,10 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
             if method == "GET":
                 self._send_json(HTTPStatus.OK, service.get_conversation(conversation_id))
                 return
-            self._method_not_allowed("GET")
+            if method == "DELETE":
+                self._send_json(HTTPStatus.OK, service.delete_conversation(conversation_id))
+                return
+            self._method_not_allowed("GET, DELETE")
             return
 
         if len(segments) != 4:

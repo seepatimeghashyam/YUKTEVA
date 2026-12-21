@@ -113,6 +113,78 @@ describe('browser development adapter', () => {
     });
   });
 
+  it('deletes a conversation and stops its active mock turn', async () => {
+    vi.useFakeTimers();
+    const conversation = await backend.createConversation('Delete me', 'parth');
+    const events: WireEvent[] = [];
+    const off = await backend.onEvent((event) => {
+      if (event.type === 'wire') events.push(event.event);
+    });
+    await backend.sendMessage({
+      conversationId: conversation.id,
+      text: 'Hello',
+      userMessageId: makeId('u'),
+      assistantMessageId: makeId('a'),
+    });
+    await backend.deleteConversation(conversation.id);
+    await vi.advanceTimersByTimeAsync(10_000);
+    off();
+
+    expect(events.some((event) => event.type === 'message.done')).toBe(false);
+    expect((await backend.listConversations()).some((c) => c.id === conversation.id)).toBe(false);
+    await expect(backend.deleteConversation(conversation.id)).rejects.toMatchObject({
+      code: 'conversation_not_found',
+    });
+  });
+
+  it('keeps parity features honest in the browser preview', async () => {
+    await expect(backend.uploadAttachment('photo.png', 'aGk=')).rejects.toMatchObject({
+      code: 'mock_preview',
+    });
+    await expect(backend.getAttachment('img-1')).rejects.toMatchObject({
+      code: 'mock_preview',
+    });
+    const study = await backend.studyState();
+    expect(study.subjects).toEqual([]);
+    expect(study.active).toBeNull();
+    expect(study.status).toMatch(/desktop app/i);
+    await expect(backend.studyAction('start', { path: 'notes' })).rejects.toMatchObject({
+      code: 'mock_preview',
+    });
+
+    const models = await backend.listModels();
+    expect(models.models).toEqual([]);
+    expect(models.current).toMatch(/simulated/i);
+    await expect(backend.setModel('qwen')).rejects.toMatchObject({ code: 'mock_preview' });
+    const unloaded = await backend.unloadModel();
+    expect(unloaded.message).toMatch(/nothing to unload/i);
+
+    const initial = await backend.getSettings();
+    expect(initial.tools).toBe(true);
+    const updated = await backend.updateSettings({ tools: false, think: true });
+    expect(updated).toMatchObject({ tools: false, think: true });
+    expect(await backend.getSettings()).toMatchObject({ tools: false, think: true });
+    await backend.updateSettings({ tools: true, think: false });
+  });
+
+  it('keeps mock image messages labeled and never claims to see the image', async () => {
+    vi.useFakeTimers();
+    const conversation = await backend.createConversation('New conversation', 'parth');
+    const attachment = { id: 'img-mock', kind: 'image', name: 'photo.png' };
+    await backend.sendMessage({
+      conversationId: conversation.id,
+      text: '',
+      userMessageId: makeId('u'),
+      assistantMessageId: makeId('a'),
+      attachments: [attachment],
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const stored = (await backend.listConversations()).find((c) => c.id === conversation.id);
+    expect(stored?.messages[0]?.attachments).toEqual([attachment]);
+    expect(stored?.title).toBe('Image: photo.png');
+    expect(stored?.messages[1]?.content).toMatch(/not uploaded or read in the browser preview mock/i);
+  });
+
   it('cancels an active mock turn and emits turn.cancelled instead of done', async () => {
     vi.useFakeTimers();
     const conversation = await backend.createConversation('Cancel me', 'nala');

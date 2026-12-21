@@ -21,6 +21,7 @@ behind one Tauri desktop app (`desktop/`) and loopback Python runtime
 - `desktop/` — Tauri 2 + React shell, Rust runtime supervisor, packaging and tests.
 - `runtime/` — loopback-only HTTP/SSE runtime sidecar; `shared/` — guard, turn/operation journals.
 - `docs/RUNTIME_PROTOCOL.md` — frozen v1 runtime wire protocol; `docs/DESKTOP_INTEGRATION_PLAN.md` — integration plan and measurements.
+- `docs/AGENT_NOTES.md` — living codebase map, legacy-parity notes and work log; read it before opening large files and update it when you learn something durable.
 - `PARTH/parth_ui.py` + `PARTH/chat.html` — deprecated legacy browser UI (PARTH only).
 - `tests/` — covers both agents, shared modules, runtime and packaging. `.github/workflows/ci.yml` runs Windows + Linux.
 

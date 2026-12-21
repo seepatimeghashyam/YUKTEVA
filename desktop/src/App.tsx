@@ -4,14 +4,18 @@ import {
   backend,
   makeId,
   type ApprovalCard,
+  type Attachment,
   type ConnectionStatus,
   type Conversation,
   type Message,
   type WireEvent,
 } from './lib/backend';
+import { uploadAttachmentFile } from './lib/attachments';
 import { applyWireEvent, wireEventSeconds } from './lib/chatEvents';
 import { deriveTitle, toErrorMessage } from './lib/format';
 import { useRuntimeHealth, useRuntimeStatus } from './lib/runtime';
+import { useRuntimeSettings } from './lib/useRuntimeSettings';
+import { useStudy } from './lib/useStudy';
 import { useVoice } from './lib/useVoice';
 import {
   readStoredTheme,
@@ -42,11 +46,24 @@ interface ActiveTurn {
 }
 
 const STREAM_FLUSH_MS = 40;
+const SIDEBAR_STORAGE_KEY = 'yukteva.sidebar.collapsed';
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function previewFromMessages(messages: Message[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const content = messages[index].content.replace(/\s+/g, ' ').trim();
+    const message = messages[index];
+    const content = message.content.replace(/\s+/g, ' ').trim();
     if (content) return content.slice(0, 160);
+    if (message.attachments?.length) {
+      return `Image: ${message.attachments[0].name}`;
+    }
   }
   return null;
 }
@@ -96,6 +113,9 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme());
   const [section, setSection] = useState<Section>('chat');
   const [activeAgent, setActiveAgent] = useState<AgentId>('parth');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readSidebarCollapsed(),
+  );
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeByAgent, setActiveByAgent] = useState<Record<AgentId, string | null>>({
@@ -158,6 +178,14 @@ export default function App() {
       ? `${runtime.status?.endpoint ?? ''}:${runtime.status?.pid ?? ''}:${runtime.status?.restartCount ?? 0}`
       : 'browser',
   });
+  const runtimeKey = runtime.supported
+    ? `${runtime.status?.endpoint ?? ''}:${runtime.status?.pid ?? ''}:${runtime.status?.restartCount ?? 0}`
+    : 'browser';
+  const modelSettings = useRuntimeSettings(
+    section === 'settings' && status === 'ready' && runtimeReady,
+    runtimeKey,
+  );
+  const study = useStudy(status === 'ready' && runtimeReady);
   const autoReadCandidateRef = useRef<{ conversationId: string; messageId: string } | null>(null);
 
   useEffect(() => {
@@ -200,6 +228,18 @@ export default function App() {
     }
     syncNativeWindowTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage failures; the sidebar still collapses for this session.
+    }
+  }, [sidebarCollapsed]);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((previous) => !previous);
+  }, []);
 
   /* ----- Reconnect / stream helpers ------------------------------------- */
   const cancelReconnect = useCallback((conversationId: string) => {
@@ -735,9 +775,10 @@ export default function App() {
 
   /* ----- Sending / stopping --------------------------------------------- */
   const handleSend = useCallback(
-    async (raw: string) => {
+    async (raw: string, attachments?: Attachment[]) => {
       const text = raw.trim();
-      if (!text) return;
+      const files = attachments ?? [];
+      if (!text && files.length === 0) return;
 
       const generation = runtimeGenerationRef.current;
       const agent = activeAgent;
@@ -788,7 +829,11 @@ export default function App() {
         role: 'user',
         content: text,
         status: 'done',
-        attachments: [],
+        attachments: files.map((attachment) => ({
+          id: attachment.id,
+          kind: attachment.kind,
+          name: attachment.name,
+        })),
         created_at: now,
       };
       const assistantMessage: Message = {
@@ -805,6 +850,11 @@ export default function App() {
 
       autoReadCandidateRef.current = { conversationId, messageId: assistantMessageId };
 
+      const titleSeed = text || files[0]?.name || 'Image';
+      const previewText = text
+        ? text.replace(/\s+/g, ' ').slice(0, 160)
+        : `Image: ${files[0]?.name ?? 'attachment'}`;
+
       setConversations((previous) =>
         previous.map((item) =>
           item.id === conversationId
@@ -812,10 +862,10 @@ export default function App() {
                 ...item,
                 title:
                   item.title === 'New conversation' || !item.title.trim()
-                    ? deriveTitle(text)
+                    ? deriveTitle(titleSeed)
                     : item.title,
                 updated_at: now,
-                preview: text.replace(/\s+/g, ' ').slice(0, 160),
+                preview: previewText,
                 message_count: item.messages.length + 2,
                 messages: [...item.messages, userMessage, assistantMessage],
               }
@@ -829,6 +879,7 @@ export default function App() {
           text,
           userMessageId,
           assistantMessageId,
+          ...(files.length > 0 ? { attachments: files } : {}),
         });
         if (runtimeGenerationRef.current !== generation) return;
         activeTurnsRef.current.set(accepted.turn_id, {
@@ -980,6 +1031,56 @@ export default function App() {
     [activeAgent],
   );
 
+  const handleAttachFile = useCallback(
+    (file: File) => uploadAttachmentFile(backend, file),
+    [],
+  );
+
+  const handleDeleteConversation = useCallback(
+    async (id: string) => {
+      const target = conversationsRef.current.find((item) => item.id === id);
+      if (!target) return;
+      const generation = runtimeGenerationRef.current;
+      cancelReconnect(id);
+      if (activeStreamRef.current === id) {
+        activeStreamRef.current = null;
+        void backend.closeStream(id);
+      }
+      try {
+        await backend.deleteConversation(id);
+      } catch (error) {
+        if (runtimeGenerationRef.current === generation) {
+          setNotice(`Couldn't delete that conversation: ${toErrorMessage(error)}`);
+        }
+        return;
+      }
+      if (runtimeGenerationRef.current !== generation) return;
+      hydratedRef.current.delete(id);
+      cursorsRef.current.delete(id);
+      lastSeqRef.current.delete(id);
+      reloadingRef.current.delete(id);
+      hydrationPromisesRef.current.delete(id);
+      for (const [turnId, turn] of activeTurnsRef.current) {
+        if (turn.conversationId === id) activeTurnsRef.current.delete(turnId);
+      }
+      if (turnByConversationRef.current.get(id)) {
+        turnByConversationRef.current.delete(id);
+      }
+      pendingCancelRef.current.delete(id);
+      const remaining = conversationsRef.current
+        .filter((item) => item.id !== id && item.agent === target.agent)
+        .sort((a, b) => b.updated_at - a.updated_at);
+      setConversations((previous) => previous.filter((item) => item.id !== id));
+      setActiveByAgent((previous) =>
+        previous[target.agent] === id
+          ? { ...previous, [target.agent]: remaining[0]?.id ?? null }
+          : previous,
+      );
+      setNotice('Conversation deleted.');
+    },
+    [cancelReconnect],
+  );
+
   const toggleSettings = useCallback(() => {
     setSection((previous) => (previous === 'settings' ? 'chat' : 'settings'));
   }, []);
@@ -998,6 +1099,11 @@ export default function App() {
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
 
+      if (mod && key === 'b') {
+        event.preventDefault();
+        toggleSidebar();
+        return;
+      }
       if (mod && key === 'n') {
         event.preventDefault();
         handleNewChat();
@@ -1020,7 +1126,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleNewChat, handleSelectAgent, section, toggleSettings]);
+  }, [handleNewChat, handleSelectAgent, section, toggleSettings, toggleSidebar]);
 
   const isMock = backend.isMock;
   const hydratingActive = Boolean(
@@ -1047,8 +1153,11 @@ export default function App() {
             status={status}
             isMock={isMock}
             health={runtimeHealth.health}
+            collapsed={sidebarCollapsed}
+            onToggleCollapse={toggleSidebar}
             onSelect={handleSelectConversation}
             onNew={handleNewChat}
+            onDelete={handleDeleteConversation}
             onOpenSettings={() => setSection('settings')}
           />
           <ChatView
@@ -1065,12 +1174,14 @@ export default function App() {
             onDismissSendError={() => setSendError(null)}
             onDismissNotice={() => setNotice(null)}
             onSend={handleSend}
+            onAttachFile={handleAttachFile}
             onStop={() => void handleStop()}
             onResolveApproval={(approvalId, decision) =>
               void handleResolveApproval(approvalId, decision)
             }
             onRetryConnection={handleRetryConnection}
             onOpenSettings={() => setSection('settings')}
+            study={study}
             voiceStatus={voice.status}
             voiceSpeech={voice.speech}
             speechError={voice.speechError}
@@ -1106,6 +1217,7 @@ export default function App() {
           onToggleAutoRead={voice.setAutoRead}
           onInstallVoice={(component) => void voice.installModels(component)}
           onRefreshVoice={() => void voice.refresh()}
+          modelSettings={modelSettings}
         />
       )}
     </div>

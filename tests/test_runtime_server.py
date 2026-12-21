@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import subprocess
@@ -75,6 +76,43 @@ def _request(port: int, path: str, token: str | None = TOKEN) -> tuple[int, dict
         finally:
             exc.close()
         return exc.code, payload
+
+
+def _delete(port: int, path: str, token: str | None = TOKEN) -> tuple[int, dict]:
+    url = f"http://127.0.0.1:{port}{path}"
+    req = urllib.request.Request(url, method="DELETE")
+    if token is not None:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
+        return exc.code, body
+
+
+def _post_json(port: int, path: str, payload: dict, token: str | None = TOKEN) -> tuple[int, dict]:
+    url = f"http://127.0.0.1:{port}{path}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    if token is not None:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
+        return exc.code, body
 
 
 def test_health_requires_token(runtime_server_instance):
@@ -293,6 +331,217 @@ def test_cors_preflight_and_origin_allowlist(runtime_server_instance):
         assert resp.status == 200
         headers = {k.lower(): v for k, v in resp.getheaders()}
         assert headers["access-control-allow-origin"] == "http://tauri.localhost"
+        resp.read()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def parity_server_instance(tmp_path, monkeypatch):
+    from runtime.agents_backend import AgentsBackend, _load_parth
+
+    _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    journal = tmp_path / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=tmp_path / "data")
+    srv = runtime_server.create_server(
+        token=TOKEN,
+        port=0,
+        journal_file=journal,
+        backend=backend,
+    )
+    yield from _serve(srv)
+
+
+def test_parity_routes_attachments_study_models_settings(parity_server_instance, tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+    from runtime.attachments import MAX_ATTACHMENT_BODY_BYTES
+
+    P = _load_parth()
+    port = parity_server_instance.server_port
+
+    # -- attachments ---------------------------------------------------- #
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    status, uploaded = _post_json(
+        port,
+        "/v1/attachments",
+        {"name": "shot.png", "data": base64.b64encode(png).decode("ascii")},
+    )
+    assert status == 201
+    assert uploaded["ok"] is True
+    attachment = uploaded["attachment"]
+    assert attachment["kind"] == "image"
+    assert attachment["name"] == "shot.png"
+    assert uploaded["url"] == f"/v1/attachments/{attachment['id']}"
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/attachments/{attachment['id']}",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        assert resp.status == 200
+        assert resp.headers.get("Content-Type") == "image/png"
+        assert resp.read() == png
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/attachments/{attachment['id']}")
+    with pytest.raises(urllib.error.HTTPError) as info:
+        urllib.request.urlopen(req, timeout=3)
+    assert info.value.code == 401
+    info.value.close()
+
+    status, error = _post_json(
+        port,
+        "/v1/attachments",
+        {"name": "bad.png", "data": base64.b64encode(b"not an image").decode("ascii")},
+    )
+    assert status == 400
+    assert error["error"]["code"] == "invalid_request"
+    status, error = _request(port, "/v1/attachments/missing.png")
+    assert status == 404
+    assert error["error"]["code"] == "attachment_not_found"
+
+    # Oversized body is rejected from Content-Length before reading.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.putrequest("POST", "/v1/attachments")
+        conn.putheader("Authorization", f"Bearer {TOKEN}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(MAX_ATTACHMENT_BODY_BYTES + 1))
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 413
+        assert json.loads(resp.read().decode("utf-8"))["error"]["code"] == "payload_too_large"
+    finally:
+        conn.close()
+
+    # -- study ---------------------------------------------------------- #
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "unit1.md").write_text(
+        "# Cells\nCells are the basic unit of life.\n\n## Nucleus\nThe nucleus holds DNA.\n",
+        encoding="utf-8",
+    )
+    status, study = _request(port, "/v1/study")
+    assert status == 200
+    assert study["subjects"] == []
+    assert study["active"] is None
+
+    status, started = _post_json(port, "/v1/study/start", {"path": str(notes)})
+    assert status == 200
+    assert started["ok"] is True
+    assert started["active"] == {"slug": "notes", "current": 0, "mode": "learn"}
+    assert "Study ready: notes" in started["message"]
+
+    status, listed = _request(port, "/v1/study/list")
+    assert status == 200
+    assert [row["slug"] for row in listed["subjects"]] == ["notes"]
+    assert listed["active"]["slug"] == "notes"
+    assert "Study: notes" in listed["status"]
+
+    status, advanced = _post_json(port, "/v1/study/next", {})
+    assert status == 200
+    assert advanced["active"]["current"] == 1
+    status, graded = _post_json(port, "/v1/study/grade", {"result": "partial", "note": "close"})
+    assert status == 200
+    assert graded["message"].startswith("PARTIAL")
+    status, checklist = _post_json(port, "/v1/study/checklist", {})
+    assert status == 200
+    assert "Revision checklist - notes" in checklist["message"]
+    status, error = _post_json(port, "/v1/study/grade", {"result": 5})
+    assert status == 400
+    assert error["error"]["code"] == "invalid_request"
+    status, error = _post_json(port, "/v1/study/nope", {})
+    assert status == 404
+    status, off = _post_json(port, "/v1/study/off", {})
+    assert status == 200
+    assert off["active"] is None
+    assert off["status"] == "Study mode off."
+
+    # -- models and settings -------------------------------------------- #
+    monkeypatch.setattr(
+        P,
+        "list_models",
+        lambda: [
+            {"name": "qwen3.5-9b-text", "size": 1, "params": "9B", "family": "qwen3"},
+            {"name": "vision-model", "size": 2, "params": "7B", "family": "llava"},
+        ],
+    )
+    monkeypatch.setattr(P, "unload_model", lambda: f"{P.state['model']} unloaded")
+    status, models = _request(port, "/v1/models")
+    assert status == 200
+    assert [row["name"] for row in models["models"]] == ["qwen3.5-9b-text", "vision-model"]
+    assert models["current"]
+
+    status, chosen = _post_json(port, "/v1/models/current", {"model": "vision-model"})
+    assert status == 200
+    assert chosen == {"ok": True, "model": "vision-model", "current": "vision-model"}
+    status, models = _request(port, "/v1/models")
+    assert models["current"] == "vision-model"
+    status, error = _post_json(port, "/v1/models/current", {"model": "missing"})
+    assert status == 400
+    assert error["error"]["code"] == "model_not_installed"
+    assert error["error"]["message"] == "that model is not installed"
+
+    status, settings = _request(port, "/v1/settings")
+    assert status == 200
+    assert settings["tools"] is True
+    assert settings["think"] is False
+    status, updated = _post_json(port, "/v1/settings", {"tools": False, "think": True})
+    assert status == 200
+    assert updated["tools"] is False
+    assert updated["think"] is True
+    status, error = _post_json(port, "/v1/settings", {"tools": "no"})
+    assert status == 400
+    assert error["error"]["code"] == "invalid_request"
+
+    status, unload = _post_json(port, "/v1/models/unload", {})
+    assert status == 200
+    assert unload["ok"] is True
+    assert unload["pending"] is False
+    assert unload["message"] == "vision-model unloaded"
+
+    # -- turn rejects unknown attachment ids before starting ------------- #
+    status, conv = _post_json(port, "/v1/conversations", {"agent": "parth", "title": "Image"})
+    assert status == 201
+    status, error = _post_json(
+        port,
+        f"/v1/conversations/{conv['id']}/messages",
+        {
+            "agent": None,
+            "text": "what is this?",
+            "user_message_id": "u-1",
+            "assistant_message_id": "a-1",
+            "attachments": [{"id": "missing.png", "kind": "image", "name": "x.png"}],
+        },
+    )
+    assert status == 400
+    assert error["error"]["code"] == "invalid_request"
+
+    # -- conversation delete --------------------------------------------- #
+    status, deleted = _delete(port, f"/v1/conversations/{conv['id']}")
+    assert status == 200
+    assert deleted == {"ok": True, "id": conv["id"]}
+    status, error = _request(port, f"/v1/conversations/{conv['id']}")
+    assert status == 404
+    assert error["error"]["code"] == "conversation_not_found"
+    status, error = _delete(port, f"/v1/conversations/{conv['id']}")
+    assert status == 404
+    assert error["error"]["code"] == "conversation_not_found"
+    status, listed = _request(port, "/v1/conversations")
+    assert all(row["id"] != conv["id"] for row in listed["conversations"])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request(
+            "POST",
+            f"/v1/conversations/{conv['id']}",
+            body=b"{}",
+            headers={
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        resp = conn.getresponse()
+        assert resp.status == 405
+        assert resp.getheader("Allow") == "GET, DELETE"
         resp.read()
     finally:
         conn.close()

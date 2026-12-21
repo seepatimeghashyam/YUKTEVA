@@ -374,6 +374,49 @@ def test_request_validation_rules():
         protocol.validate_send_message(["not", "an", "object"])
     assert info.value.code == "invalid_json"
 
+    # Additive: image attachments may accompany text or stand alone.
+    attached = protocol.validate_send_message(
+        {
+            "text": "   ",
+            "user_message_id": "u-1",
+            "assistant_message_id": "a-1",
+            "attachments": [{"id": "20260101-abc-photo.png", "kind": "image", "name": " photo.png "}],
+        }
+    )
+    assert attached == {
+        "agent": None,
+        "text": protocol.DEFAULT_IMAGE_PROMPT,
+        "user_message_id": "u-1",
+        "assistant_message_id": "a-1",
+        "attachments": [
+            {"id": "20260101-abc-photo.png", "kind": "image", "name": "photo.png"}
+        ],
+    }
+    for bad_attachments, field in (
+        (
+            [
+                {"id": "a.png", "kind": "image", "name": "a.png"},
+                {"id": "b.png", "kind": "image", "name": "b.png"},
+            ],
+            "attachments",
+        ),
+        ([{"id": "a.png", "kind": "file", "name": "a.png"}], "attachments.kind"),
+        ([{"id": "a.png", "kind": "image", "name": " "}], "attachments.name"),
+        ([{"id": "../a.png", "kind": "image", "name": "a.png"}], "attachments.id"),
+        ("not-a-list", "attachments"),
+    ):
+        with pytest.raises(protocol.ProtocolError) as info:
+            protocol.validate_send_message(
+                {
+                    "text": "hi",
+                    "user_message_id": "u-1",
+                    "assistant_message_id": "a-1",
+                    "attachments": bad_attachments,
+                }
+            )
+        assert info.value.status == 400
+        assert info.value.details["field"] == field
+
     assert protocol.validate_approval_decision({"decision": "allow"}) == "allow"
     assert protocol.validate_approval_decision({"decision": "deny"}) == "deny"
     with pytest.raises(protocol.ProtocolError):

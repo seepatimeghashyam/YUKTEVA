@@ -50,6 +50,7 @@ pub fn run() {
       runtime_bridge::runtime_conversations_list,
       runtime_bridge::runtime_conversation_create,
       runtime_bridge::runtime_conversation_get,
+      runtime_bridge::runtime_conversation_delete,
       runtime_bridge::runtime_messages_list,
       runtime_bridge::runtime_message_send,
       runtime_bridge::runtime_approval_resolve,
@@ -60,6 +61,15 @@ pub fn run() {
       runtime_bridge::runtime_voice_transcribe,
       runtime_bridge::runtime_voice_speak,
       runtime_bridge::runtime_voice_install,
+      runtime_bridge::runtime_attachment_upload,
+      runtime_bridge::runtime_attachment_get,
+      runtime_bridge::runtime_study_get,
+      runtime_bridge::runtime_study_action,
+      runtime_bridge::runtime_models_list,
+      runtime_bridge::runtime_model_set,
+      runtime_bridge::runtime_model_unload,
+      runtime_bridge::runtime_settings_get,
+      runtime_bridge::runtime_settings_update,
     ]);
 
   builder

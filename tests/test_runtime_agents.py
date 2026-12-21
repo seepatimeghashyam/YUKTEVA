@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import sys
@@ -28,7 +29,7 @@ from runtime.backend import (  # noqa: E402
     TurnCancelled,
     TurnResult,
 )
-from runtime.protocol import wire_event_from_journal  # noqa: E402
+from runtime.protocol import ProtocolError, wire_event_from_journal  # noqa: E402
 from runtime.service import RuntimeService  # noqa: E402
 from shared.turn_journal import get_turn_journal  # noqa: E402
 
@@ -546,7 +547,13 @@ class _FakeClient:
 
 
 class _FakeRequest:
-    def __init__(self, agent: str, text: str, conversation_id: str):
+    def __init__(
+        self,
+        agent: str,
+        text: str,
+        conversation_id: str,
+        attachments: list[dict] | None = None,
+    ):
         self.agent = agent.upper()
         self.agent_id = agent.lower()
         self.text = text
@@ -554,6 +561,7 @@ class _FakeRequest:
         self.turn_id = "turn-fake"
         self.user_message_id = "u-1"
         self.assistant_message_id = "a-1"
+        self.attachments = list(attachments or [])
         self.cancel_event = threading.Event()
         self.deltas: list[str] = []
         self.statuses: list[str] = []
@@ -752,3 +760,265 @@ def test_agent_status_reports_models_and_runner_availability(tmp_path):
     assert status["PARTH"]["reason"] == "ready"
     assert status["NALA"]["available"] is True
     assert status["NALA"]["model"]
+
+
+# --------------------------------------------------------------------------- #
+# Legacy parity: attachments, study, models, settings
+# --------------------------------------------------------------------------- #
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def test_attachment_upload_roundtrips_under_parth_uploads(tmp_path):
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        data_dir=tmp_path / "data",
+    )
+    service = RuntimeService(backend=backend, journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    result = service.upload_attachment(
+        {"name": "photo.png", "data": base64.b64encode(PNG_BYTES).decode("ascii")}
+    )
+    attachment = result["attachment"]
+    assert result["ok"] is True
+    assert attachment["kind"] == "image"
+    assert attachment["name"] == "photo.png"
+    assert attachment["id"].endswith("-photo.png")
+    assert result["url"] == f"/v1/attachments/{attachment['id']}"
+    stored = tmp_path / "data" / "parth" / ".jarvis" / "uploads" / attachment["id"]
+    assert stored.is_file()
+    assert service.get_attachment(attachment["id"]) == PNG_BYTES
+    assert backend.attachment_exists(attachment["id"]) is True
+    assert backend.attachment_exists("../photo.png") is False
+
+    with pytest.raises(ProtocolError) as info:
+        service.upload_attachment({"name": "bad.png", "data": base64.b64encode(b"nope").decode()})
+    assert info.value.code == "invalid_request"
+    with pytest.raises(ProtocolError) as info:
+        service.upload_attachment({"name": "photo.png", "data": "not-base64!!"})
+    assert info.value.code == "invalid_request"
+    with pytest.raises(ProtocolError) as info:
+        service.get_attachment("missing.png")
+    assert info.value.status == 404
+
+
+def test_delete_conversation_removes_it_and_keeps_backup(tmp_path):
+    store = ConversationStore(tmp_path / "conversations.json")
+    conv = store.create_conversation("parth", "Delete me")
+    store.append_user_message(conv["id"], "u-1", "hello")
+    assert store.delete_conversation(conv["id"]) is True
+    assert store.get_conversation(conv["id"]) is None
+    assert store.list_conversations() == []
+    assert store.delete_conversation(conv["id"]) is False
+
+    backups = list((tmp_path / "deleted_conversations").glob(f"*-{conv['id']}.json"))
+    assert len(backups) == 1
+    backup = json.loads(backups[0].read_text(encoding="utf-8"))
+    assert backup["title"] == "Delete me"
+    assert backup["messages"][0]["content"] == "hello"
+
+    # Deletion survives a reload (not resurrected from disk).
+    reloaded = ConversationStore(tmp_path / "conversations.json")
+    assert reloaded.get_conversation(conv["id"]) is None
+
+
+def test_conversation_history_keeps_image_attachment_metadata(tmp_path):
+    store = ConversationStore(tmp_path / "conversations.json")
+    conv = store.create_conversation("parth", "Image chat")
+    store.append_user_message(
+        conv["id"],
+        "u-1",
+        "what is this?",
+        attachments=[{"id": "20260101-abc-photo.png", "kind": "image", "name": "photo.png"}],
+    )
+    store.finish_assistant_done(conv["id"], "a-1", "A cat.")
+    messages = store.list_messages(conv["id"])
+    assert messages[0]["attachments"] == [
+        {"id": "20260101-abc-photo.png", "kind": "image", "name": "photo.png"}
+    ]
+    history = store.agent_history(conv["id"])
+    assert history[0] == {
+        "role": "user",
+        "content": "what is this?",
+        "image": "20260101-abc-photo.png",
+        "image_name": "photo.png",
+    }
+    assert history[1] == {"role": "assistant", "content": "A cat."}
+
+
+def test_parth_turn_passes_image_to_vision_model_and_is_honest_for_text_only(
+    tmp_path, monkeypatch
+):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    data_dir = tmp_path / "data"
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        data_dir=data_dir,
+    )
+    attachment = backend.save_attachment(PNG_BYTES, "cat.png")
+    conv = backend.create_conversation("parth", "Vision")
+    ref = [{"id": attachment["id"], "kind": "image", "name": "cat.png"}]
+
+    monkeypatch.setattr(P, "can_see_images", lambda: True)
+    fake = _FakeClient([[_chunk("I see a picture.")]])
+    monkeypatch.setattr(P, "client", fake)
+    request = _FakeRequest("parth", "what is this?", conv["id"], attachments=ref)
+    result = backend.start_turn(request)
+    assert result.reply == "I see a picture."
+    sent = fake.calls[0]["messages"]
+    user_messages = [m for m in sent if m.get("role") == "user"]
+    assert user_messages[-1]["images"] == [PNG_BYTES]
+    assert "image" not in user_messages[-1]
+    assert "image_name" not in user_messages[-1]
+    stored = backend.list_messages(conv["id"])[0]
+    assert stored["attachments"] == [
+        {"id": attachment["id"], "kind": "image", "name": "cat.png"}
+    ]
+    history = backend.store.agent_history(conv["id"])
+    assert history[0]["image"] == attachment["id"]
+    assert history[0]["image_name"] == "cat.png"
+
+    # A text-only model must not receive image bytes; it gets an honest nudge instead.
+    monkeypatch.setattr(P, "can_see_images", lambda: False)
+    fake = _FakeClient([[_chunk("I cannot read images.")]])
+    monkeypatch.setattr(P, "client", fake)
+    request = _FakeRequest(
+        "parth", "and this one?", conv["id"], attachments=ref
+    )
+    request.user_message_id = "u-2"
+    request.assistant_message_id = "a-2"
+    result = backend.start_turn(request)
+    assert result.reply == "I cannot read images."
+    sent = fake.calls[0]["messages"]
+    assert not any(m.get("images") for m in sent)
+    combined = "\n".join(str(m.get("content") or "") for m in sent)
+    assert "cannot read images" in combined
+    assert "cat.png" in combined
+
+
+def test_study_actions_persist_active_session_and_schedule(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "unit1.md").write_text(
+        "# Cells\nCells are the basic unit of life.\n\n## Nucleus\nThe nucleus holds DNA.\n",
+        encoding="utf-8",
+    )
+    (notes / "unit2.md").write_text(
+        "# Energy\nMitochondria make ATP.\n", encoding="utf-8"
+    )
+    data_dir = tmp_path / "data"
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
+
+    initial = backend.study_state()
+    assert initial["subjects"] == []
+    assert initial["active"] is None
+    assert "No study session" in initial["status"]
+
+    started = backend.study_action("start", {"path": str(notes)})
+    assert started["ok"] is True
+    assert started["active"] == {"slug": "notes", "current": 0, "mode": "learn"}
+    assert "Study ready: notes" in started["message"]
+    assert "Study: notes" in started["status"]
+    assert backend.study_state()["subjects"][0]["slug"] == "notes"
+    assert backend.study_state()["subjects"][0]["chunks"] >= 2
+
+    advanced = backend.study_action("next", {})
+    assert advanced["active"]["current"] == 1
+    graded = backend.study_action("grade", {"result": "correct", "note": "well done"})
+    assert graded["message"].startswith("CORRECT")
+    assert "next review" in graded["message"]
+    checklist = backend.study_action("checklist", {})
+    assert "Revision checklist - notes" in checklist["message"]
+    exam = backend.study_action("exam", {"exam": "2026-12-31"})
+    assert "Exam set" in exam["message"]
+    assert "Exam in" in exam["status"]
+    cleared = backend.study_action("exam", {"exam": ""})
+    assert cleared["message"] == "Exam date cleared."
+
+    # Persisted across a new backend instance (runtime restart).
+    reloaded = AgentsBackend(journal_file=journal, data_dir=data_dir)
+    state = reloaded.study_state()
+    assert state["active"] == {"slug": "notes", "current": 1, "mode": "learn"}
+    assert "Study: notes" in state["status"]
+
+    off = reloaded.study_action("off", {})
+    assert off["active"] is None
+    assert off["status"] == "Study mode off."
+    assert AgentsBackend(journal_file=journal, data_dir=data_dir).study_state()["active"] is None
+
+    with pytest.raises(ProtocolError) as info:
+        reloaded.study_action("grade", {"result": 5})
+    assert info.value.code == "invalid_request"
+
+
+def test_model_and_settings_persist_and_apply_to_parth_turn(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(
+        P,
+        "list_models",
+        lambda: [
+            {"name": "qwen3.5-9b-text", "size": 1, "params": "9B", "family": "qwen3"},
+            {"name": "vision-model", "size": 2, "params": "7B", "family": "llava"},
+        ],
+    )
+    unloaded = []
+    monkeypatch.setattr(
+        P, "unload_model", lambda: unloaded.append(P.state["model"]) or "vision-model unloaded"
+    )
+    data_dir = tmp_path / "data"
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
+
+    models = backend.list_models()
+    assert [m["name"] for m in models["models"]] == ["qwen3.5-9b-text", "vision-model"]
+    assert models["current"]
+    settings = backend.get_settings()
+    assert settings["tools"] is True
+    assert settings["think"] is False
+
+    updated = backend.update_settings(tools=False, think=True)
+    assert updated["tools"] is False
+    assert updated["think"] is True
+
+    fake = _FakeClient([[_chunk("Hello")]])
+    monkeypatch.setattr(P, "client", fake)
+    conv = backend.create_conversation("parth", "Settings")
+    result = backend.start_turn(_FakeRequest("parth", "hello", conv["id"]))
+    assert result.reply == "Hello"
+    call = fake.calls[0]
+    assert call["tools"] is None
+    assert call.get("think") is True
+    system_text = "\n".join(
+        str(m.get("content") or "") for m in call["messages"] if m.get("role") == "system"
+    )
+    assert "[TOOLS OFF]" in system_text
+
+    chosen = backend.set_model("vision-model")
+    assert chosen["model"] == "vision-model"
+    assert backend.list_models()["current"] == "vision-model"
+    assert backend._prefs["think_ok"] is True
+    with pytest.raises(ProtocolError) as info:
+        backend.set_model("not-installed")
+    assert info.value.code == "model_not_installed"
+
+    unload = backend.unload_model()
+    assert unload["ok"] is True
+    assert unload["pending"] is False
+    assert unloaded == ["vision-model"]
+
+    # Persisted across a new backend instance.
+    reloaded = AgentsBackend(journal_file=journal, data_dir=data_dir)
+    assert reloaded.list_models()["current"] == "vision-model"
+    assert reloaded.get_settings()["tools"] is False
+    assert reloaded.get_settings()["think"] is True
+    assert reloaded._prefs["think_ok"] is True

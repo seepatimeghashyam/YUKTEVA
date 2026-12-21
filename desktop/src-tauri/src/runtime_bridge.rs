@@ -47,6 +47,11 @@ const MAX_SSE_FRAME: usize = 2 * 1024 * 1024;
 const MAX_VOICE_AUDIO_BYTES: usize = 60 * 16_000 * 2;
 const MAX_VOICE_TEXT_CHARS: usize = 4_000;
 const MAX_VOICE_WAV_BYTES: usize = 24 * 1024 * 1024;
+/// Matches the legacy `/api/upload` cap (12 MiB decoded image bytes).
+const MAX_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(30);
+const STUDY_TIMEOUT: Duration = Duration::from_secs(60);
+const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BridgeError {
@@ -582,6 +587,26 @@ pub async fn runtime_conversation_get(
 }
 
 #[tauri::command]
+pub async fn runtime_conversation_delete(
+  state: State<'_, Arc<RuntimeBridge>>,
+  conversation_id: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    check_id(&conversation_id, "conversation_id")?;
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "DELETE",
+      &format!("/v1/conversations/{conversation_id}"),
+      None,
+      REQUEST_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
 pub async fn runtime_messages_list(
   state: State<'_, Arc<RuntimeBridge>>,
   conversation_id: String,
@@ -601,6 +626,125 @@ pub async fn runtime_messages_list(
   .await
 }
 
+fn normalize_send_attachments(raw: Option<Value>) -> Result<Option<Vec<Value>>, BridgeError> {
+  let Some(value) = raw else {
+    return Ok(None);
+  };
+  if value.is_null() {
+    return Ok(None);
+  }
+  let items = value.as_array().ok_or_else(|| {
+    BridgeError::new("invalid_request", "attachments must be a list")
+  })?;
+  if items.is_empty() {
+    return Ok(None);
+  }
+  if items.len() > 1 {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "at most one image can be attached per message",
+    ));
+  }
+  let mut normalized = Vec::with_capacity(items.len());
+  for item in items {
+    let object = item.as_object().ok_or_else(|| {
+      BridgeError::new("invalid_request", "each attachment must be an object")
+    })?;
+    let id = object.get("id").and_then(Value::as_str).unwrap_or("");
+    check_id(id, "attachments.id")?;
+    let kind = object.get("kind").and_then(Value::as_str).unwrap_or("image");
+    if kind != "image" {
+      return Err(BridgeError::new(
+        "invalid_request",
+        "only image attachments are supported",
+      ));
+    }
+    let name = object
+      .get("name")
+      .and_then(Value::as_str)
+      .map(str::trim)
+      .unwrap_or("");
+    if name.is_empty() {
+      return Err(BridgeError::new(
+        "invalid_request",
+        "attachment name must be a non-empty string",
+      ));
+    }
+    let name: String = name.chars().take(200).collect();
+    normalized.push(serde_json::json!({
+      "id": id,
+      "kind": "image",
+      "name": name,
+    }));
+  }
+  Ok(Some(normalized))
+}
+
+fn decode_attachment_data(encoded: &str) -> Result<Vec<u8>, BridgeError> {
+  let trimmed = encoded.trim();
+  let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+    rest.split_once(',').map(|(_, data)| data).unwrap_or("")
+  } else {
+    trimmed
+  };
+  if payload.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Image data must not be empty.",
+    ));
+  }
+  let bytes = base64::engine::general_purpose::STANDARD
+    .decode(payload)
+    .map_err(|_| BridgeError::new("invalid_request", "Image data is not valid base64."))?;
+  if bytes.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Image data must not be empty.",
+    ));
+  }
+  if bytes.len() > MAX_ATTACHMENT_BYTES {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Image is too large (12 MiB maximum).",
+    ));
+  }
+  Ok(bytes)
+}
+
+fn validate_attachment_name(name: &str) -> Result<String, BridgeError> {
+  let trimmed = name.trim();
+  if trimmed.is_empty() {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Image name must not be empty.",
+    ));
+  }
+  if trimmed.chars().count() > 255 {
+    return Err(BridgeError::new(
+      "invalid_request",
+      "Image name must be at most 255 characters.",
+    ));
+  }
+  Ok(trimmed.to_string())
+}
+
+fn attachment_mime(name: &str) -> &'static str {
+  let lower = name.to_ascii_lowercase();
+  if lower.ends_with(".png") {
+    "image/png"
+  } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if lower.ends_with(".webp") {
+    "image/webp"
+  } else if lower.ends_with(".gif") {
+    "image/gif"
+  } else if lower.ends_with(".bmp") {
+    "image/bmp"
+  } else {
+    "application/octet-stream"
+  }
+}
+
 #[tauri::command]
 pub async fn runtime_message_send(
   state: State<'_, Arc<RuntimeBridge>>,
@@ -608,22 +752,28 @@ pub async fn runtime_message_send(
   text: String,
   user_message_id: String,
   assistant_message_id: String,
+  attachments: Option<Value>,
 ) -> Result<Value, BridgeError> {
   let bridge = Arc::clone(state.inner());
   on_blocking(move || {
     check_id(&conversation_id, "conversation_id")?;
     check_id(&user_message_id, "user_message_id")?;
     check_id(&assistant_message_id, "assistant_message_id")?;
+    let attachments = normalize_send_attachments(attachments)?;
+    let mut payload = serde_json::json!({
+      "text": text,
+      "user_message_id": user_message_id,
+      "assistant_message_id": assistant_message_id,
+    });
+    if let Some(attachments) = attachments {
+      payload["attachments"] = Value::Array(attachments);
+    }
     let target = bridge.target()?;
     request_json(
       &target,
       "POST",
       &format!("/v1/conversations/{conversation_id}/messages"),
-      Some(&serde_json::json!({
-        "text": text,
-        "user_message_id": user_message_id,
-        "assistant_message_id": assistant_message_id,
-      })),
+      Some(&payload),
       REQUEST_TIMEOUT,
     )
   })
@@ -839,6 +989,206 @@ pub async fn runtime_voice_install(
       "/v1/voice/install",
       Some(&serde_json::json!({ "component": component })),
       VOICE_INSTALL_TIMEOUT,
+    )
+  })
+  .await
+}
+
+// ---------------------------------------------------------------------------
+// Legacy-parity commands (additive: attachments, study, models, settings)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn runtime_attachment_upload(
+  state: State<'_, Arc<RuntimeBridge>>,
+  name: String,
+  data: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let name = validate_attachment_name(&name)?;
+    let bytes = decode_attachment_data(&data)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/attachments",
+      Some(&serde_json::json!({ "name": name, "data": encoded })),
+      ATTACHMENT_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_attachment_get(
+  state: State<'_, Arc<RuntimeBridge>>,
+  attachment_id: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    check_id(&attachment_id, "attachment_id")?;
+    let target = bridge.target()?;
+    let blob = request_raw(
+      &target,
+      "GET",
+      &format!("/v1/attachments/{attachment_id}"),
+      None,
+      None,
+      REQUEST_TIMEOUT,
+      MAX_ATTACHMENT_BYTES,
+    )?;
+    if blob.is_empty() {
+      return Err(BridgeError::new(
+        "invalid_response",
+        "The runtime returned an empty attachment.",
+      ));
+    }
+    Ok(serde_json::json!({
+      "mime": attachment_mime(&attachment_id),
+      "data": base64::engine::general_purpose::STANDARD.encode(&blob),
+      "bytes": blob.len(),
+    }))
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_study_get(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(&target, "GET", "/v1/study", None, STUDY_TIMEOUT)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_study_action(
+  state: State<'_, Arc<RuntimeBridge>>,
+  action: String,
+  payload: Option<Value>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    if !matches!(
+      action.as_str(),
+      "start" | "open" | "next" | "review" | "checklist" | "grade" | "exam" | "off"
+    ) {
+      return Err(BridgeError::new("invalid_request", "Unknown study action."));
+    }
+    let payload = payload.unwrap_or_else(|| serde_json::json!({}));
+    if !payload.is_object() {
+      return Err(BridgeError::new(
+        "invalid_request",
+        "Study payload must be an object.",
+      ));
+    }
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      &format!("/v1/study/{action}"),
+      Some(&payload),
+      STUDY_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_models_list(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(&target, "GET", "/v1/models", None, MODEL_TIMEOUT)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_model_set(
+  state: State<'_, Arc<RuntimeBridge>>,
+  model: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let model = model.trim();
+    if model.is_empty() || model.chars().count() > 200 {
+      return Err(BridgeError::new(
+        "invalid_request",
+        "model must be a non-empty string",
+      ));
+    }
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/models/current",
+      Some(&serde_json::json!({ "model": model })),
+      MODEL_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_model_unload(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/models/unload",
+      None,
+      MODEL_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_settings_get(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(&target, "GET", "/v1/settings", None, REQUEST_TIMEOUT)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_settings_update(
+  state: State<'_, Arc<RuntimeBridge>>,
+  tools: Option<bool>,
+  think: Option<bool>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let mut payload = serde_json::Map::new();
+    if let Some(tools) = tools {
+      payload.insert("tools".to_string(), Value::Bool(tools));
+    }
+    if let Some(think) = think {
+      payload.insert("think".to_string(), Value::Bool(think));
+    }
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/settings",
+      Some(&Value::Object(payload)),
+      REQUEST_TIMEOUT,
     )
   })
   .await
@@ -1162,5 +1512,101 @@ mod tests {
     assert!(validate_voice_component("tts").is_ok());
     assert!(validate_voice_component("all").is_ok());
     assert!(validate_voice_component("video").is_err());
+  }
+
+  #[test]
+  fn validates_attachment_payloads() {
+    assert_eq!(decode_attachment_data("aGVsbG8h").expect("bytes"), b"hello!");
+    assert_eq!(
+      decode_attachment_data("data:image/png;base64,aGVsbG8h").expect("data url"),
+      b"hello!"
+    );
+    assert_eq!(
+      decode_attachment_data("not base64!!").expect_err("invalid").code,
+      "invalid_request"
+    );
+    assert_eq!(
+      decode_attachment_data("  ").expect_err("empty").code,
+      "invalid_request"
+    );
+    assert_eq!(
+      decode_attachment_data("data:image/png;base64,").expect_err("empty url").code,
+      "invalid_request"
+    );
+
+    assert_eq!(validate_attachment_name(" photo.png ").expect("name"), "photo.png");
+    assert_eq!(
+      validate_attachment_name("   ").expect_err("blank").code,
+      "invalid_request"
+    );
+    let long_name = "a".repeat(256);
+    assert_eq!(
+      validate_attachment_name(&long_name).expect_err("long").code,
+      "invalid_request"
+    );
+
+    assert_eq!(attachment_mime("photo.PNG"), "image/png");
+    assert_eq!(attachment_mime("photo.jpeg"), "image/jpeg");
+    assert_eq!(attachment_mime("photo.webp"), "image/webp");
+    assert_eq!(attachment_mime("photo.gif"), "image/gif");
+    assert_eq!(attachment_mime("photo.bmp"), "image/bmp");
+    assert_eq!(attachment_mime("photo.txt"), "application/octet-stream");
+  }
+
+  #[test]
+  fn normalizes_send_attachments() {
+    assert_eq!(normalize_send_attachments(None).expect("none"), None);
+    assert_eq!(
+      normalize_send_attachments(Some(Value::Null)).expect("null"),
+      None
+    );
+    assert_eq!(
+      normalize_send_attachments(Some(serde_json::json!([]))).expect("empty"),
+      None
+    );
+    let normalized = normalize_send_attachments(Some(serde_json::json!([{
+      "id": "20260101-abc-photo.png",
+      "kind": "image",
+      "name": " photo.png "
+    }])))
+    .expect("valid")
+    .expect("list");
+    assert_eq!(
+      normalized,
+      vec![serde_json::json!({
+        "id": "20260101-abc-photo.png",
+        "kind": "image",
+        "name": "photo.png"
+      })]
+    );
+    let two = serde_json::json!([
+      {"id": "a.png", "kind": "image", "name": "a.png"},
+      {"id": "b.png", "kind": "image", "name": "b.png"}
+    ]);
+    assert_eq!(
+      normalize_send_attachments(Some(two)).expect_err("two").code,
+      "invalid_request"
+    );
+    let bad_id = serde_json::json!([
+      {"id": "../a.png", "kind": "image", "name": "a.png"}
+    ]);
+    assert_eq!(
+      normalize_send_attachments(Some(bad_id)).expect_err("id").code,
+      "invalid_request"
+    );
+    let bad_kind = serde_json::json!([
+      {"id": "a.png", "kind": "file", "name": "a.png"}
+    ]);
+    assert_eq!(
+      normalize_send_attachments(Some(bad_kind)).expect_err("kind").code,
+      "invalid_request"
+    );
+    let bad_name = serde_json::json!([
+      {"id": "a.png", "kind": "image", "name": "  "}
+    ]);
+    assert_eq!(
+      normalize_send_attachments(Some(bad_name)).expect_err("name").code,
+      "invalid_request"
+    );
   }
 }

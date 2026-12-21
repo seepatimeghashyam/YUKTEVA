@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  BookOpen,
   Info,
   Loader2,
   RotateCw,
@@ -10,17 +11,21 @@ import {
 } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
 import type {
+  Attachment,
+  AttachmentUploadResult,
   ConnectionStatus,
   Conversation,
   RuntimeHealth,
   VoiceStatus,
   VoiceTranscription,
 } from '../lib/backend';
+import type { StudyController } from '../lib/useStudy';
 import type { VoiceSpeechState } from '../lib/useVoice';
 import { Composer } from './Composer';
 import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { EmptyState } from './EmptyState';
 import { MessageItem } from './MessageItem';
+import { StudyPanel } from './StudyPanel';
 
 interface ChatViewProps {
   agent: AgentId;
@@ -35,11 +40,13 @@ interface ChatViewProps {
   stoppingMessageIds: Set<string>;
   onDismissSendError: () => void;
   onDismissNotice: () => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments?: Attachment[]) => Promise<void> | void;
+  onAttachFile?: (file: File) => Promise<AttachmentUploadResult>;
   onStop: () => void;
   onResolveApproval: (approvalId: string, decision: 'allow' | 'deny') => void;
   onRetryConnection: () => void;
   onOpenSettings: () => void;
+  study?: StudyController;
   voiceStatus: VoiceStatus | null;
   voiceSpeech: VoiceSpeechState | null;
   speechError: string | null;
@@ -63,10 +70,12 @@ export function ChatView({
   onDismissSendError,
   onDismissNotice,
   onSend,
+  onAttachFile,
   onStop,
   onResolveApproval,
   onRetryConnection,
   onOpenSettings,
+  study,
   voiceStatus,
   voiceSpeech,
   speechError,
@@ -140,6 +149,7 @@ export function ChatView({
       onSend={onSend}
       onStop={onStop}
       isMock={isMock}
+      onAttachFile={onAttachFile}
       voiceStatus={voiceStatus}
       onTranscribe={onTranscribe}
       onOpenVoiceSettings={onOpenSettings}
@@ -148,7 +158,7 @@ export function ChatView({
 
   return (
     <main
-      className={`flex h-full min-w-0 flex-1 flex-col ${
+      className={`relative flex h-full min-w-0 flex-1 flex-col ${
         isParth ? 'chat-canvas-parth' : 'chat-canvas-nala'
       }`}
     >
@@ -168,6 +178,24 @@ export function ChatView({
 
         <div className="flex shrink-0 items-center gap-2">
           {contextUsage && <ContextMeter usage={contextUsage} />}
+          {study && (
+            <button
+              type="button"
+              onClick={() => study.setOpen(!study.open)}
+              aria-expanded={study.open}
+              title="Open study mode"
+              className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur transition-colors duration-200 ${
+                study.open
+                  ? isParth
+                    ? 'border-gold/40 bg-gold/10 text-gold'
+                    : 'border-teal/40 bg-teal/10 text-teal'
+                  : 'border-line/80 bg-surface-2/60 text-ink-2 hover:border-line-strong hover:bg-surface-2 hover:text-ink'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Study
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSettings}
@@ -350,6 +378,8 @@ export function ChatView({
           {composer(false, false)}
         </>
       )}
+
+      {study?.open && <StudyPanel study={study} agent={agent} isMock={isMock} />}
     </main>
   );
 }
