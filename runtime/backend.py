@@ -128,6 +128,17 @@ class RuntimeBackend:
     def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
         raise BackendUnavailable()
 
+    def rename_conversation(
+        self, conversation_id: str, title: str
+    ) -> Optional[dict[str, Any]]:
+        raise BackendUnavailable()
+
+    def export_conversations(self) -> dict[str, Any]:
+        raise BackendUnavailable()
+
+    def import_conversations(self, conversations: list[dict[str, Any]]) -> dict[str, Any]:
+        raise BackendUnavailable()
+
     def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
         raise BackendUnavailable()
 

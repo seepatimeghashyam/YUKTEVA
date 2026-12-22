@@ -31,6 +31,10 @@ MAX_ID_CHARS = 128
 MAX_TITLE_CHARS = 200
 MAX_APPROVAL_COMMAND_CHARS = 4_000
 MAX_BODY_BYTES = 64 * 1024
+MAX_IMPORT_BODY_BYTES = 8 * 1024 * 1024
+MAX_IMPORT_CONVERSATIONS = 200
+MAX_IMPORT_MESSAGES_PER_CONVERSATION = 5_000
+IMPORT_MESSAGE_STATUSES = ("done", "error", "stopped")
 RISK_LEVELS = ("low", "medium", "high")
 APPROVAL_DEFAULT_TIMEOUT = 120.0
 APPROVAL_MIN_TIMEOUT = 1.0
@@ -115,18 +119,27 @@ def validate_agent(value: Any, field: str = "agent") -> str:
     return value
 
 
+def _clean_title(value: Any, *, default: str = "New conversation") -> str:
+    if value is None:
+        value = default
+    if not isinstance(value, str):
+        raise _invalid("title", "title must be a string")
+    title = value.strip() or default
+    if len(title) > MAX_TITLE_CHARS:
+        title = title[:MAX_TITLE_CHARS].rstrip()
+    return title
+
+
 def validate_create_conversation(payload: Any) -> dict[str, str]:
     data = _require_object(payload)
     agent = validate_agent(data.get("agent"))
-    title_raw = data.get("title", "New conversation")
-    if title_raw is None:
-        title_raw = "New conversation"
-    if not isinstance(title_raw, str):
-        raise _invalid("title", "title must be a string")
-    title = title_raw.strip() or "New conversation"
-    if len(title) > MAX_TITLE_CHARS:
-        title = title[:MAX_TITLE_CHARS].rstrip()
+    title = _clean_title(data.get("title", "New conversation"))
     return {"agent": agent, "title": title}
+
+
+def validate_rename_conversation(payload: Any) -> dict[str, str]:
+    data = _require_object(payload)
+    return {"title": _clean_title(data.get("title"))}
 
 
 DEFAULT_IMAGE_PROMPT = "What is in this image? Be specific and only describe what is visible."
@@ -155,6 +168,141 @@ def _validate_attachments(raw: Any) -> list[dict[str, str]]:
             name = name[:200]
         attachments.append({"id": attachment_id, "kind": "image", "name": name})
     return attachments
+
+
+def _timestamp(value: Any, field: str) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid(field, f"{field} must be a Unix timestamp in seconds")
+    number = float(value)
+    if number != number or number < 0 or number > 10_000_000_000:
+        raise _invalid(field, f"{field} must be a Unix timestamp in seconds")
+    return number
+
+
+def _import_usage(raw: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        prompt = max(0, int(raw.get("prompt_tokens") or 0))
+        completion = max(0, int(raw.get("completion_tokens") or 0))
+        limit = max(0, int(raw.get("context_limit") or 0))
+    except (TypeError, ValueError):
+        return None
+    if limit <= 0:
+        return None
+    usage: dict[str, Any] = {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "context_limit": limit,
+        "remaining_tokens": max(0, limit - prompt),
+        "percent": round(min(100.0, prompt * 100.0 / limit), 1),
+        "estimated": bool(raw.get("estimated")),
+    }
+    model = raw.get("model")
+    if isinstance(model, str) and model.strip():
+        usage["model"] = model.strip()[:200]
+    return usage
+
+
+def _validate_import_message(raw: Any, index: int) -> dict[str, Any]:
+    field = f"conversations.messages[{index}]"
+    if not isinstance(raw, dict):
+        raise _invalid(field, "each imported message must be an object")
+    role = raw.get("role")
+    if role not in ("user", "assistant", "system"):
+        raise _invalid(f"{field}.role", "role must be user, assistant, or system")
+    content = raw.get("content", "")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise _invalid(f"{field}.content", "content must be a string")
+    if len(content) > MAX_MESSAGE_CHARS:
+        raise _invalid(
+            f"{field}.content",
+            f"content must be at most {MAX_MESSAGE_CHARS} characters",
+        )
+    status = raw.get("status", "done")
+    if status not in IMPORT_MESSAGE_STATUSES:
+        # Imported history can never be streaming: a spinner that cannot
+        # finish would be a lie, so settle it to a terminal status.
+        status = "done" if content.strip() else "error"
+    message: dict[str, Any] = {
+        "role": role,
+        "content": content,
+        "status": status,
+        "attachments": _validate_attachments(raw.get("attachments")),
+    }
+    created_at = _timestamp(raw.get("created_at"), f"{field}.created_at")
+    if created_at is not None:
+        message["created_at"] = created_at
+    usage = _import_usage(raw.get("usage"))
+    if usage is not None:
+        message["usage"] = usage
+    if status == "error":
+        error = raw.get("error")
+        message["error"] = (
+            error.strip()[:500]
+            if isinstance(error, str) and error.strip()
+            else "Imported as an incomplete message."
+        )
+    return message
+
+
+def _validate_import_conversation(raw: Any, index: int) -> dict[str, Any]:
+    field = f"conversations[{index}]"
+    if not isinstance(raw, dict):
+        raise _invalid(field, "each imported conversation must be an object")
+    agent = validate_agent(raw.get("agent"), f"{field}.agent")
+    title = _clean_title(raw.get("title"))
+    messages_raw = raw.get("messages", [])
+    if not isinstance(messages_raw, list):
+        raise _invalid(f"{field}.messages", "messages must be a list")
+    if len(messages_raw) > MAX_IMPORT_MESSAGES_PER_CONVERSATION:
+        raise _invalid(
+            f"{field}.messages",
+            f"a conversation can import at most {MAX_IMPORT_MESSAGES_PER_CONVERSATION} messages",
+        )
+    messages = [
+        _validate_import_message(message, message_index)
+        for message_index, message in enumerate(messages_raw)
+    ]
+    conversation: dict[str, Any] = {
+        "title": title,
+        "agent": agent,
+        "messages": messages,
+    }
+    created_at = _timestamp(raw.get("created_at"), f"{field}.created_at")
+    updated_at = _timestamp(raw.get("updated_at"), f"{field}.updated_at")
+    if created_at is not None:
+        conversation["created_at"] = created_at
+    if updated_at is not None:
+        conversation["updated_at"] = updated_at
+    return conversation
+
+
+def validate_import_bundle(payload: Any) -> list[dict[str, Any]]:
+    """Validate a conversation export bundle for additive import.
+
+    Only portable display history is accepted: title, agent, timestamps,
+    message text/status/usage and attachment metadata. Tool calls, approvals
+    and streaming state are intentionally dropped so an import can never
+    fabricate a pending approval or an unfinished turn.
+    """
+    data = _require_object(payload)
+    conversations_raw = data.get("conversations")
+    if not isinstance(conversations_raw, list):
+        raise _invalid("conversations", "conversations must be a list")
+    if len(conversations_raw) > MAX_IMPORT_CONVERSATIONS:
+        raise _invalid(
+            "conversations",
+            f"at most {MAX_IMPORT_CONVERSATIONS} conversations can be imported at once",
+        )
+    return [
+        _validate_import_conversation(conversation, index)
+        for index, conversation in enumerate(conversations_raw)
+    ]
 
 
 def validate_send_message(payload: Any) -> dict[str, Any]:

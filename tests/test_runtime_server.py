@@ -541,7 +541,7 @@ def test_parity_routes_attachments_study_models_settings(parity_server_instance,
         )
         resp = conn.getresponse()
         assert resp.status == 405
-        assert resp.getheader("Allow") == "GET, DELETE"
+        assert resp.getheader("Allow") == "GET, PATCH, DELETE"
         resp.read()
     finally:
         conn.close()

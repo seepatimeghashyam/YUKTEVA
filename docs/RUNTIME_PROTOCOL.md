@@ -123,6 +123,42 @@ Response `201 Conversation`.
 
 `200 Conversation` or `404 conversation_not_found`.
 
+### `PATCH /v1/conversations/{conversation_id}` (additive)
+
+Request: `{"title": "New title"}`; trimmed, defaults to `"New conversation"`
+when blank, truncated to 200 chars. Response `200 Conversation`; unknown id →
+`404 conversation_not_found`; non-string title → `400 invalid_request`
+(`details.field == "title"`). Persisted atomically with rollback on save
+failure. `Allow: GET, PATCH, DELETE` for other methods on this route.
+
+### `GET /v1/conversations/export` (additive)
+
+`200 {"version": 1, "exported_at": <unix seconds>, "conversations":
+[{"id", "title", "agent", "created_at", "updated_at", "messages": [Message,
+...]}, ...]}` newest first. Portable display history only: tool calls,
+approvals, turn ids and status text are stripped; a message that was still
+streaming is settled honestly (`done` when it has text, otherwise `error` with a
+detail). Attachment entries stay metadata-only (`id`, `kind`, `name`). The
+`export`/`import` segments are reserved before `{conversation_id}` matching.
+`Allow: GET` for other methods.
+
+### `POST /v1/conversations/import` (additive)
+
+Request: an export bundle (`{"conversations": [...]}`; `version`/`exported_at`
+are informational; at most 200 conversations, each at most 5000 messages of at
+most 32000 chars; body limit 8 MiB). Validated fields: `agent` in `parth|nala`,
+`title` cleaned as above, optional numeric `created_at`/`updated_at`/message
+`created_at`, `role` in `user|assistant|system`, and message `status` in
+`done|error|stopped` (missing/streaming statuses settle to `done` when text
+exists, else `error`). Tool calls, approvals and other ephemeral fields are
+ignored on import. Returns `201 {"ok": true, "imported": N, "conversations":
+[Conversation, ...]}` where each imported conversation and message gets a fresh
+id (original ids are never reused), timestamps are preserved when valid and
+otherwise generated, and the whole batch is persisted atomically with rollback
+on failure. Invalid bundles → `400 invalid_request`; invalid JSON → `400
+invalid_json`; oversized → `413 payload_too_large`. `Allow: POST` for other
+methods.
+
 ### `GET /v1/conversations/{conversation_id}/messages`
 
 ```json
@@ -213,8 +249,8 @@ Deletes a conversation and its persisted messages. `200 {"ok": true, "id":
 the conversation, it is cancelled first (the service waits briefly for the
 worker to stop before deleting). The store backs up the conversation JSON under
 `<store dir>/deleted_conversations/` before removal on a best-effort basis, and
-rolls back the file if the store update cannot be saved. `Allow: GET, DELETE` is
-returned for `405` on this route.
+rolls back the file if the store update cannot be saved. `Allow: GET, PATCH,
+DELETE` is returned for `405` on this route.
 
 ### `GET /v1/conversations/{conversation_id}/events` (SSE)
 
@@ -369,7 +405,10 @@ v1 routes. The Rust bridge wraps each one with token-safe commands.
 - `GET /v1/attachments/{id}` — returns the image bytes with its MIME type, or
   `404`. Only bare stored image filenames are accepted (no traversal).
 - `GET /v1/study` (alias `/v1/study/list`) — `200 {"subjects": [{slug, title,
-  chunks, source}], "active": {slug, current, mode} | null, "status": "..."}`.
+  chunks, source, due}], "active": {slug, current, mode} | null, "status": "...",
+  "due_total": N}`. `due` is the count of concepts in that subject whose
+  schedule is due now, and `due_total` is the sum across subjects (both additive;
+  computed lazily from stored study subjects on each request without polling).
 - `POST /v1/study/{action}` with action `start|open|next|review|checklist|grade|
   exam|off` and JSON payload (`start`: `{path, exam?}`; `open`: `{slug}`;
   `grade`: `{result: "correct"|"partial"|"missed", note?}`; `exam`: `{exam}`;
@@ -390,7 +429,9 @@ v1 routes. The Rust bridge wraps each one with token-safe commands.
 The browser preview keeps these honest: uploads/attachments/study actions/model
 switching reject with `mock_preview`; study state reports desktop-only; model
 list is empty with a simulated current model; settings toggles stay in-page and
-unload reports nothing to unload.
+unload reports nothing to unload. Conversation rename, export and import are
+supported locally in the browser preview mock and labeled as mock data (exports
+stay in-memory until downloaded by the user).
 
 ---
 

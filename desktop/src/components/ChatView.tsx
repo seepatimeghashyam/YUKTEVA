@@ -194,6 +194,18 @@ export function ChatView({
             >
               <BookOpen className="h-3.5 w-3.5" />
               Study
+              {(study.state?.due_total ?? 0) > 0 && (
+                <span
+                  className={`ml-0.5 rounded-full px-1.5 py-[1px] text-[9.5px] font-semibold tabular-nums ${
+                    isParth ? 'bg-gold/20 text-gold' : 'bg-teal/20 text-teal'
+                  }`}
+                  title={`${study.state?.due_total} concept${
+                    study.state?.due_total === 1 ? '' : 's'
+                  } due for review`}
+                >
+                  {study.state?.due_total}
+                </span>
+              )}
             </button>
           )}
           <button

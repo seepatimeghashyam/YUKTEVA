@@ -270,6 +270,7 @@ export function StudyPanel({ study, agent, isMock = false }: StudyPanelProps) {
                     </p>
                     <p className="mt-0.5 truncate text-[10.5px] text-ink-3" title={subject.source}>
                       {subject.chunks} concepts
+                      {typeof subject.due === 'number' ? ` · ${subject.due} due` : ''}
                       {subject.source ? ` · ${subject.source}` : ''}
                     </p>
                   </div>

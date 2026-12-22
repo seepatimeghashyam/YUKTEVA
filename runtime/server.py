@@ -38,6 +38,7 @@ from .backend import BackendUnavailable, RuntimeBackend
 from .protocol import (
     API_AGENTS,
     MAX_BODY_BYTES,
+    MAX_IMPORT_BODY_BYTES,
     PROTOCOL_VERSION,
     RUNTIME_VERSION,
     ProtocolError,
@@ -45,6 +46,8 @@ from .protocol import (
     validate_approval_decision,
     validate_create_conversation,
     validate_identifier,
+    validate_import_bundle,
+    validate_rename_conversation,
     validate_send_message,
 )
 from .service import DELTA_FLUSH_SECONDS, SSE_HEARTBEAT_SECONDS, RuntimeService
@@ -256,7 +259,7 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
             "Authorization, Content-Type, X-Yukteva-Token, Last-Event-ID",
@@ -273,6 +276,9 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API
         self._dispatch("POST")
+
+    def do_PATCH(self) -> None:  # noqa: N802 - http.server API
+        self._dispatch("PATCH")
 
     def do_DELETE(self) -> None:  # noqa: N802 - http.server API
         self._dispatch("DELETE")
@@ -551,13 +557,38 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
         conversation_id = validate_identifier(segments[2], "conversation_id")
 
         if len(segments) == 3:
+            if segments[2] == "export":
+                if method != "GET":
+                    self._method_not_allowed("GET")
+                    return
+                self._send_json(HTTPStatus.OK, service.export_conversations())
+                return
+            if segments[2] == "import":
+                if method != "POST":
+                    self._method_not_allowed("POST")
+                    return
+                payload = self._read_json_body(MAX_IMPORT_BODY_BYTES)
+                validated = validate_import_bundle(payload)
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    service.import_conversations(validated),
+                )
+                return
             if method == "GET":
                 self._send_json(HTTPStatus.OK, service.get_conversation(conversation_id))
+                return
+            if method == "PATCH":
+                payload = self._read_json_body()
+                validated = validate_rename_conversation(payload)
+                self._send_json(
+                    HTTPStatus.OK,
+                    service.rename_conversation(conversation_id, validated["title"]),
+                )
                 return
             if method == "DELETE":
                 self._send_json(HTTPStatus.OK, service.delete_conversation(conversation_id))
                 return
-            self._method_not_allowed("GET, DELETE")
+            self._method_not_allowed("GET, PATCH, DELETE")
             return
 
         if len(segments) != 4:

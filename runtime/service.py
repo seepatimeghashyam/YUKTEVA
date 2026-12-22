@@ -228,6 +228,22 @@ class RuntimeService:
     def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
         return self.backend.create_conversation(agent, title)
 
+    def rename_conversation(self, conversation_id: str, title: str) -> dict[str, Any]:
+        conversation = self.backend.rename_conversation(conversation_id, title)
+        if conversation is None:
+            raise ProtocolError(
+                404,
+                "conversation_not_found",
+                f"Conversation {conversation_id!r} was not found",
+            )
+        return conversation
+
+    def export_conversations(self) -> dict[str, Any]:
+        return self.backend.export_conversations()
+
+    def import_conversations(self, conversations: list[dict[str, Any]]) -> dict[str, Any]:
+        return self.backend.import_conversations(conversations)
+
     def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
         self.get_conversation(conversation_id)
         with self._cond:

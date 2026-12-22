@@ -104,6 +104,55 @@ class FakeBackend(RuntimeBackend):
                 return None
             return [dict(message) for message in messages]
 
+    def rename_conversation(
+        self, conversation_id: str, title: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conv = self.conversations.get(conversation_id)
+            if conv is None:
+                return None
+            conv["title"] = title
+            return dict(conv)
+
+    def export_conversations(self) -> dict[str, Any]:
+        with self._lock:
+            conversations = []
+            for conv in self.conversations.values():
+                entry = dict(conv)
+                entry["messages"] = [dict(m) for m in self.messages.get(conv["id"], [])]
+                conversations.append(entry)
+            return {
+                "version": 1,
+                "exported_at": int(time.time()),
+                "conversations": conversations,
+            }
+
+    def import_conversations(self, conversations: list[dict[str, Any]]) -> dict[str, Any]:
+        imported: list[dict[str, Any]] = []
+        with self._lock:
+            for entry in conversations:
+                self._next += 1
+                conversation_id = f"conv-{self._next}"
+                now = int(time.time())
+                conv = {
+                    "id": conversation_id,
+                    "title": entry.get("title") or "New conversation",
+                    "agent": entry["agent"],
+                    "created_at": entry.get("created_at") or now,
+                    "updated_at": entry.get("updated_at") or now,
+                }
+                self.conversations[conversation_id] = conv
+                self.messages[conversation_id] = [
+                    {
+                        **message,
+                        "id": f"m-{self._next}-{index}",
+                        "created_at": message.get("created_at") or now,
+                    }
+                    for index, message in enumerate(entry.get("messages") or [])
+                ]
+                imported.append(dict(conv))
+        return {"ok": True, "imported": len(imported), "conversations": imported}
+
     def start_turn(self, request: TurnRequest) -> TurnResult:
         self.turn_started.set()
         now = int(time.time())
@@ -337,6 +386,92 @@ def test_request_validation_rules():
     with pytest.raises(protocol.ProtocolError) as info:
         protocol.validate_create_conversation({"agent": "other"})
     assert info.value.code == "invalid_request"
+
+    assert protocol.validate_rename_conversation({"title": "  Renamed  "}) == {
+        "title": "Renamed"
+    }
+    assert protocol.validate_rename_conversation({"title": "   "})["title"] == "New conversation"
+    with pytest.raises(protocol.ProtocolError) as info:
+        protocol.validate_rename_conversation({"title": 5})
+    assert info.value.code == "invalid_request"
+
+    bundle = protocol.validate_import_bundle(
+        {
+            "conversations": [
+                {
+                    "title": "Imported chat",
+                    "agent": "parth",
+                    "created_at": 100,
+                    "updated_at": 200,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "hello",
+                            "status": "done",
+                            "attachments": [{"id": "img-1", "kind": "image", "name": "a.png"}],
+                            "created_at": 101,
+                            "tool_calls": [{"call_id": "fake"}],
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "partial",
+                            "status": "streaming",
+                            "approvals": [{"approval_id": "pending"}],
+                            "usage": {
+                                "prompt_tokens": 10,
+                                "completion_tokens": 5,
+                                "context_limit": 1000,
+                            },
+                        },
+                        {"role": "assistant", "content": "", "status": "streaming"},
+                    ],
+                }
+            ]
+        }
+    )
+    assert len(bundle) == 1
+    entry = bundle[0]
+    assert entry["title"] == "Imported chat"
+    assert entry["created_at"] == 100
+    messages = entry["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant", "assistant"]
+    assert messages[0]["attachments"][0]["id"] == "img-1"
+    assert "tool_calls" not in messages[0]
+    # Streaming history is settled honestly; stale approvals are dropped.
+    assert messages[1]["status"] == "done"
+    assert "approvals" not in messages[1]
+    assert messages[1]["usage"]["remaining_tokens"] == 990
+    assert messages[2]["status"] == "error"
+    assert messages[2]["error"]
+
+    for bad_bundle, field in (
+        ({}, "conversations"),
+        ({"conversations": [{"agent": "bogus"}]}, "conversations[0].agent"),
+        (
+            {"conversations": [{"agent": "parth", "messages": [{"role": "tool", "content": "x"}]}]},
+            "conversations.messages[0].role",
+        ),
+        (
+            {"conversations": [{"agent": "parth", "messages": "nope"}]},
+            "conversations[0].messages",
+        ),
+        (
+            {
+                "conversations": [
+                    {"agent": "parth", "messages": [{"role": "user", "content": "x" * 40000}]}
+                ]
+            },
+            "conversations.messages[0].content",
+        ),
+        (
+            {"conversations": [{"agent": "parth", "title": "x" * 5}] * 201},
+            "conversations",
+        ),
+    ):
+        with pytest.raises(protocol.ProtocolError) as info:
+            protocol.validate_import_bundle(bad_bundle)
+        assert info.value.code == "invalid_request"
+        assert info.value.details["field"] == field
 
     valid = protocol.validate_send_message(
         {
@@ -631,6 +766,136 @@ def test_conversation_endpoints_validation_and_health(make_server):
     assert nala["agent"] == "nala"
     status, payload, _ = _http(port, "GET", "/v1/conversations")
     assert {c["id"] for c in payload["conversations"]} == {"conv-1", "conv-2"}
+
+
+def test_conversation_rename_export_and_import_routes(make_server):
+    server, backend, _service, _journal = make_server()
+    port = server.server_port
+    conversation = _create_conversation(port, "parth", "Old title")
+
+    status, payload, _ = _http(
+        port,
+        "PATCH",
+        f"/v1/conversations/{conversation['id']}",
+        {"title": "  New title  "},
+    )
+    assert status == 200
+    assert payload["title"] == "New title"
+    status, payload, _ = _http(port, "GET", f"/v1/conversations/{conversation['id']}")
+    assert payload["title"] == "New title"
+
+    status, payload, _ = _http(
+        port, "PATCH", "/v1/conversations/conv-missing", {"title": "Nope"}
+    )
+    assert status == 404
+    assert payload["error"]["code"] == "conversation_not_found"
+
+    status, payload, _ = _http(
+        port, "PATCH", f"/v1/conversations/{conversation['id']}", {"title": 5}
+    )
+    assert status == 400
+    assert payload["error"]["details"]["field"] == "title"
+
+    status, payload, headers = _http(
+        port, "POST", f"/v1/conversations/{conversation['id']}", {"title": "x"}
+    )
+    assert status == 405
+    assert headers["allow"] == "GET, PATCH, DELETE"
+
+    backend.messages[conversation["id"]] = [
+        {
+            "id": "u-1",
+            "role": "user",
+            "content": "hello",
+            "status": "done",
+            "attachments": [{"id": "img-1", "kind": "image", "name": "a.png"}],
+            "created_at": 101,
+        },
+        {
+            "id": "a-1",
+            "role": "assistant",
+            "content": "partial",
+            "status": "streaming",
+            "tool_calls": [{"call_id": "tool-1"}],
+            "approvals": [{"approval_id": "approval-1"}],
+            "created_at": 102,
+        },
+    ]
+
+    status, exported, _ = _http(port, "GET", "/v1/conversations/export")
+    assert status == 200
+    assert exported["version"] == 1
+    assert isinstance(exported["exported_at"], int)
+    assert len(exported["conversations"]) == 1
+    exported_messages = exported["conversations"][0]["messages"]
+    assert [m["role"] for m in exported_messages] == ["user", "assistant"]
+    assert exported_messages[0]["attachments"][0]["id"] == "img-1"
+    assert exported_messages[1]["content"] == "partial"
+
+    status, payload, headers = _http(port, "POST", "/v1/conversations/export", {})
+    assert status == 405
+    assert headers["allow"] == "GET"
+
+    bundle = {
+        "version": 1,
+        "conversations": [
+            {
+                "title": "Imported chat",
+                "agent": "nala",
+                "created_at": 100,
+                "updated_at": 200,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "hello",
+                        "status": "done",
+                        "attachments": [{"id": "img-2", "kind": "image", "name": "b.png"}],
+                        "created_at": 101,
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "partial",
+                        "status": "streaming",
+                        "approvals": [{"approval_id": "stale"}],
+                        "usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 5,
+                            "context_limit": 1000,
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+    status, result, _ = _http(port, "POST", "/v1/conversations/import", bundle)
+    assert status == 201
+    assert result["ok"] is True
+    assert result["imported"] == 1
+    imported = result["conversations"][0]
+    assert imported["id"] != conversation["id"]
+    assert imported["title"] == "Imported chat"
+    assert imported["agent"] == "nala"
+
+    status, page, _ = _http(port, "GET", f"/v1/conversations/{imported['id']}/messages")
+    assert status == 200
+    assert [m["role"] for m in page["messages"]] == ["user", "assistant"]
+    assert page["messages"][0]["attachments"][0]["id"] == "img-2"
+    assert page["messages"][1]["status"] == "done"
+    assert "approvals" not in page["messages"][1]
+    assert page["messages"][1]["usage"]["remaining_tokens"] == 990
+
+    status, payload, _ = _http(port, "POST", "/v1/conversations/import", raw=b"{nope")
+    assert status == 400
+    assert payload["error"]["code"] == "invalid_json"
+    status, payload, _ = _http(
+        port, "POST", "/v1/conversations/import", {"conversations": [{"agent": "bogus"}]}
+    )
+    assert status == 400
+    assert payload["error"]["details"]["field"] == "conversations[0].agent"
+
+    status, payload, headers = _http(port, "GET", "/v1/conversations/import")
+    assert status == 405
+    assert headers["allow"] == "POST"
 
 
 def test_partial_agent_availability_reported_honestly(make_server):

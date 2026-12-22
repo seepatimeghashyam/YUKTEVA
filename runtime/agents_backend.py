@@ -654,6 +654,140 @@ class ConversationStore:
                 return None
             return copy.deepcopy(conv.get("messages") or [])
 
+    def rename_conversation(self, conversation_id: str, title: str) -> Optional[dict[str, Any]]:
+        clean_title = (title or "New conversation").strip() or "New conversation"
+        if len(clean_title) > MAX_TITLE_CHARS:
+            clean_title = clean_title[:MAX_TITLE_CHARS].rstrip()
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return None
+            previous_title = conv.get("title")
+            conv["title"] = clean_title
+            try:
+                self._save_locked()
+            except BackendUnavailable:
+                conv["title"] = previous_title
+                raise
+            return self._public_conversation_locked(conv)
+
+    @staticmethod
+    def _portable_export_conversation(conv: dict[str, Any]) -> dict[str, Any]:
+        """Strip ephemeral turn state so an export is safe to re-import."""
+        messages: list[dict[str, Any]] = []
+        for msg in conv.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            content = str(msg.get("content") or "")
+            raw_status = msg.get("status")
+            if raw_status in ("done", "error", "stopped"):
+                status = raw_status
+            else:
+                status = "done" if content.strip() else "error"
+            item: dict[str, Any] = {
+                "id": msg.get("id"),
+                "role": msg.get("role")
+                if msg.get("role") in ("user", "assistant", "system")
+                else "user",
+                "content": content,
+                "status": status,
+                "attachments": [
+                    copy.deepcopy(attachment)
+                    for attachment in (msg.get("attachments") or [])
+                    if isinstance(attachment, dict)
+                ],
+                "created_at": msg.get("created_at"),
+            }
+            if isinstance(msg.get("usage"), dict) and msg["usage"]:
+                item["usage"] = copy.deepcopy(msg["usage"])
+            if status == "error":
+                detail = msg.get("error")
+                if isinstance(detail, str) and detail.strip():
+                    item["error"] = detail.strip()[:500]
+                elif raw_status not in ("done", "error", "stopped"):
+                    item["error"] = "Exported while the reply was still streaming."
+                else:
+                    item["error"] = "The reply did not finish."
+            messages.append(item)
+        return {
+            "id": conv.get("id"),
+            "title": conv.get("title") or "New conversation",
+            "agent": conv.get("agent"),
+            "created_at": conv.get("created_at") or 0,
+            "updated_at": conv.get("updated_at") or 0,
+            "messages": messages,
+        }
+
+    def export_conversations(self) -> dict[str, Any]:
+        """Portable display-history bundle (attachments stay metadata-only)."""
+        with self._lock:
+            conversations = [
+                self._portable_export_conversation(conv)
+                for conv in self._data["conversations"].values()
+                if isinstance(conv, dict)
+            ]
+        conversations.sort(
+            key=lambda conv: (conv.get("updated_at") or 0, conv.get("created_at") or 0),
+            reverse=True,
+        )
+        return {
+            "version": 1,
+            "exported_at": int(time.time()),
+            "conversations": conversations,
+        }
+
+    def import_conversations(self, conversations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Insert validated portable conversations with fresh ids."""
+        imported: list[dict[str, Any]] = []
+        added_ids: list[str] = []
+        now = _now_secs()
+        with self._lock:
+            for index, entry in enumerate(conversations):
+                conversation_id = f"conv-{uuid.uuid4().hex[:16]}"
+                while conversation_id in self._data["conversations"]:
+                    conversation_id = f"conv-{uuid.uuid4().hex[:16]}"
+                created_at = entry.get("created_at")
+                updated_at = entry.get("updated_at")
+                messages: list[dict[str, Any]] = []
+                for message_index, message in enumerate(entry.get("messages") or []):
+                    if not isinstance(message, dict):
+                        continue
+                    created = message.get("created_at")
+                    stored: dict[str, Any] = {
+                        "id": f"msg-{uuid.uuid4().hex[:16]}",
+                        "role": message["role"],
+                        "content": message.get("content") or "",
+                        "status": message.get("status") or "done",
+                        "attachments": copy.deepcopy(message.get("attachments") or []),
+                        "created_at": created if isinstance(created, (int, float)) else now + message_index,
+                    }
+                    usage = message.get("usage")
+                    if isinstance(usage, dict) and usage:
+                        stored["usage"] = copy.deepcopy(usage)
+                    error = message.get("error")
+                    if isinstance(error, str) and error:
+                        stored["error"] = error
+                    messages.append(stored)
+                conv = {
+                    "id": conversation_id,
+                    "title": entry.get("title") or "New conversation",
+                    "agent": entry["agent"],
+                    "messages": messages,
+                    "created_at": created_at if isinstance(created_at, (int, float)) else now + index,
+                    "updated_at": updated_at if isinstance(updated_at, (int, float)) else now + index,
+                }
+                self._data["conversations"][conversation_id] = conv
+                added_ids.append(conversation_id)
+                imported.append(self._public_conversation_locked(conv))
+            if added_ids:
+                try:
+                    self._save_locked()
+                except BackendUnavailable:
+                    for conversation_id in added_ids:
+                        self._data["conversations"].pop(conversation_id, None)
+                    raise
+        return {"ok": True, "imported": len(imported), "conversations": imported}
+
     def delete_conversation(self, conversation_id: str) -> bool:
         """Remove a conversation after a best-effort recoverable backup."""
         with self._lock:
@@ -1612,6 +1746,17 @@ class AgentsBackend(RuntimeBackend):
     def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
         return self.store.create_conversation(agent, title)
 
+    def rename_conversation(
+        self, conversation_id: str, title: str
+    ) -> Optional[dict[str, Any]]:
+        return self.store.rename_conversation(conversation_id, title)
+
+    def export_conversations(self) -> dict[str, Any]:
+        return self.store.export_conversations()
+
+    def import_conversations(self, conversations: list[dict[str, Any]]) -> dict[str, Any]:
+        return self.store.import_conversations(conversations)
+
     def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
         return self.store.list_messages(conversation_id)
 
@@ -1668,6 +1813,23 @@ class AgentsBackend(RuntimeBackend):
             active = self._prefs_snapshot().get("study")
             study = copy.deepcopy(active)
             subjects = P.study_list()
+            if isinstance(subjects, list):
+                now = time.time()
+                due_total = 0
+                for row in subjects:
+                    if not isinstance(row, dict):
+                        continue
+                    due = 0
+                    try:
+                        subject = P.study_load(row.get("slug"))
+                        if subject:
+                            due = len(P._study_due(subject, now))
+                    except Exception:
+                        due = 0
+                    row["due"] = due
+                    due_total += due
+            else:
+                due_total = 0
             status = P.study_status(study)
             if active and study and study.get("current") != active.get("current"):
                 with self._prefs_lock:
@@ -1677,6 +1839,7 @@ class AgentsBackend(RuntimeBackend):
                 "subjects": subjects if isinstance(subjects, list) else [],
                 "active": active,
                 "status": status,
+                "due_total": due_total,
             }
 
     def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:

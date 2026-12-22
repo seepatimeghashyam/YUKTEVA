@@ -7,10 +7,12 @@ import {
   type Attachment,
   type ConnectionStatus,
   type Conversation,
+  type ConversationExportBundle,
   type Message,
   type WireEvent,
 } from './lib/backend';
 import { uploadAttachmentFile } from './lib/attachments';
+import { downloadConversationBundle } from './lib/conversationTransfer';
 import { applyWireEvent, wireEventSeconds } from './lib/chatEvents';
 import { deriveTitle, toErrorMessage } from './lib/format';
 import { useRuntimeHealth, useRuntimeStatus } from './lib/runtime';
@@ -1036,6 +1038,59 @@ export default function App() {
     [],
   );
 
+  const handleRenameConversation = useCallback(
+    async (id: string, title: string) => {
+      const updated = await backend.renameConversation(id, title);
+      setConversations((previous) =>
+        previous.map((conversation) =>
+          conversation.id === id
+            ? {
+                ...conversation,
+                title: updated.title,
+                updated_at: updated.updated_at,
+              }
+            : conversation,
+        ),
+      );
+      setNotice('Conversation renamed.');
+    },
+    [],
+  );
+
+  const handleExportConversations = useCallback(async () => {
+    const bundle = await backend.exportConversations();
+    downloadConversationBundle(bundle);
+    const count = bundle.conversations.length;
+    setNotice(`Exported ${count} conversation${count === 1 ? '' : 's'}.`);
+  }, []);
+
+  const handleImportConversations = useCallback(
+    async (bundle: ConversationExportBundle) => {
+      const result = await backend.importConversations(bundle);
+      if (result.imported > 0 && result.conversations.length > 0) {
+        setConversations((previous) =>
+          [...result.conversations, ...previous].sort(
+            (a, b) => b.updated_at - a.updated_at,
+          ),
+        );
+        setActiveByAgent((previous) => {
+          const next = { ...previous };
+          for (const agent of AGENT_ORDER) {
+            const imported = result.conversations
+              .filter((conversation) => conversation.agent === agent)
+              .sort((a, b) => b.updated_at - a.updated_at)[0];
+            if (imported) next[agent] = imported.id;
+          }
+          return next;
+        });
+        setSection('chat');
+      }
+      const count = result.imported;
+      setNotice(`Imported ${count} conversation${count === 1 ? '' : 's'}.`);
+    },
+    [],
+  );
+
   const handleDeleteConversation = useCallback(
     async (id: string) => {
       const target = conversationsRef.current.find((item) => item.id === id);
@@ -1158,6 +1213,9 @@ export default function App() {
             onSelect={handleSelectConversation}
             onNew={handleNewChat}
             onDelete={handleDeleteConversation}
+            onRename={handleRenameConversation}
+            onExport={handleExportConversations}
+            onImport={handleImportConversations}
             onOpenSettings={() => setSection('settings')}
           />
           <ChatView

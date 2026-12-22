@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { backend, makeId, normalizeMessage, normalizeUsage, type WireEvent } from './backend';
+import {
+  backend,
+  makeId,
+  normalizeMessage,
+  normalizeStudyState,
+  normalizeUsage,
+  type WireEvent,
+} from './backend';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -360,5 +367,119 @@ describe('normalizeMessage history fidelity', () => {
       content: '',
       error: 'Ollama is not running',
     });
+  });
+});
+
+describe('conversation rename/export/import (browser mock)', () => {
+  it('renames a conversation and rejects unknown ids', async () => {
+    const created = await backend.createConversation('Rename me', 'parth');
+    const renamed = await backend.renameConversation(created.id, '  Renamed mock  ');
+    expect(renamed.title).toBe('Renamed mock');
+    const listed = await backend.listConversations();
+    expect(listed.find((c) => c.id === created.id)?.title).toBe('Renamed mock');
+
+    await expect(backend.renameConversation(created.id, '   ')).resolves.toMatchObject({
+      title: 'New conversation',
+    });
+    await expect(backend.renameConversation('missing', 'Nope')).rejects.toMatchObject({
+      code: 'conversation_not_found',
+    });
+  });
+
+  it('exports conversations and imports copies with portable message state', async () => {
+    const created = await backend.createConversation('Export me', 'nala');
+    const exported = await backend.exportConversations();
+    expect(exported.version).toBe(1);
+    expect(typeof exported.exported_at).toBe('number');
+    expect(exported.conversations.some((c) => c.id === created.id)).toBe(true);
+
+    const result = await backend.importConversations({
+      version: 1,
+      conversations: [
+        {
+          id: 'ignored-id',
+          title: '  Imported preview  ',
+          agent: 'nala',
+          created_at: 100,
+          updated_at: 200,
+          messages: [
+            {
+              id: 'old-u',
+              role: 'user',
+              content: 'hello',
+              status: 'done',
+              attachments: [{ id: 'img-1', kind: 'image', name: 'a.png' }],
+              created_at: 101,
+            },
+            {
+              id: 'old-a',
+              role: 'assistant',
+              content: 'partial',
+              status: 'streaming',
+              attachments: [],
+              created_at: 102,
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                context_limit: 1000,
+                remaining_tokens: 990,
+                percent: 1,
+                estimated: false,
+              },
+            },
+            {
+              id: 'old-empty',
+              role: 'assistant',
+              content: '',
+              status: 'streaming',
+              attachments: [],
+              created_at: 103,
+            },
+          ],
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.imported).toBe(1);
+    const imported = result.conversations[0];
+    expect(imported.id).not.toBe('ignored-id');
+    expect(imported.title).toBe('Imported preview');
+    expect(imported.agent).toBe('nala');
+    expect(imported.messages).toHaveLength(3);
+    expect(imported.messages[0].attachments[0]).toEqual({
+      id: 'img-1',
+      kind: 'image',
+      name: 'a.png',
+    });
+    // Streaming history is settled honestly; stale formats never render spinners.
+    expect(imported.messages[1].status).toBe('done');
+    expect(imported.messages[1].usage?.remaining_tokens).toBe(990);
+    expect(imported.messages[2].status).toBe('error');
+    expect(imported.messages[2].error).toBeTruthy();
+    const page = await backend.listMessages(imported.id);
+    expect(page.messages.map((m) => m.content)).toEqual(['hello', 'partial', '']);
+  });
+});
+
+describe('normalizeStudyState due counts', () => {
+  it('keeps additive due counts when present and omits invalid values', () => {
+    const state = normalizeStudyState({
+      subjects: [
+        { slug: 'bio', title: 'Biology', chunks: 4, source: 'bio.md', due: 2 },
+        { slug: 'chem', title: 'Chemistry', chunks: 3, source: 'chem.md', due: -1 },
+        { slug: 'math', title: 'Math', chunks: 5, source: 'math.md', due: 'three' },
+      ],
+      active: null,
+      status: 'idle',
+      due_total: 2,
+    });
+    expect(state.subjects[0].due).toBe(2);
+    expect(state.subjects[1].due).toBe(0);
+    expect(state.subjects[2].due).toBeUndefined();
+    expect(state.due_total).toBe(2);
+
+    const legacy = normalizeStudyState({ subjects: [], status: 'idle' });
+    expect(legacy.due_total).toBeUndefined();
+    expect(legacy.subjects).toEqual([]);
   });
 });

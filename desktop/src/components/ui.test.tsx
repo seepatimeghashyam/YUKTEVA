@@ -424,6 +424,117 @@ describe('ConversationSidebar delete and collapse', () => {
   });
 });
 
+describe('ConversationSidebar rename, export and import', () => {
+  const conversations = [
+    {
+      id: 'c-1',
+      title: 'First chat',
+      agent: 'parth' as const,
+      messages: [],
+      created_at: 100,
+      updated_at: 200,
+      preview: 'Hello',
+      message_count: 0,
+    },
+  ];
+
+  function renderSidebar(overrides: Partial<Parameters<typeof ConversationSidebar>[0]> = {}) {
+    return render(
+      <ConversationSidebar
+        agent="parth"
+        conversations={conversations}
+        activeId="c-1"
+        status="ready"
+        isMock={false}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onOpenSettings={() => {}}
+        {...overrides}
+      />,
+    );
+  }
+
+  it('renames a conversation inline and supports Escape to cancel', async () => {
+    const onRename = vi.fn().mockResolvedValue(undefined);
+    renderSidebar({ onRename });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename conversation: First chat' }));
+    const input = screen.getByRole('textbox', { name: 'New title for First chat' });
+    expect((input as HTMLInputElement).value).toBe('First chat');
+
+    fireEvent.change(input, { target: { value: '  Renamed chat  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save conversation title' }));
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith('c-1', 'Renamed chat'));
+    await waitFor(() =>
+      expect(screen.queryByRole('textbox', { name: 'New title for First chat' })).toBeNull(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename conversation: First chat' }));
+    const again = screen.getByRole('textbox', { name: 'New title for First chat' });
+    fireEvent.keyDown(again, { key: 'Escape' });
+    expect(screen.queryByRole('textbox', { name: 'New title for First chat' })).toBeNull();
+  });
+
+  it('refuses to save an empty title and surfaces rename failures', async () => {
+    const onRename = vi.fn().mockRejectedValue(new Error('network down'));
+    renderSidebar({ onRename });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename conversation: First chat' }));
+    const input = screen.getByRole('textbox', { name: 'New title for First chat' });
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save conversation title' }));
+    expect(screen.getByRole('alert').textContent).toContain('cannot be empty');
+    expect(onRename).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'Will fail' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save conversation title' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('network down'));
+    expect(onRename).toHaveBeenCalledWith('c-1', 'Will fail');
+  });
+
+  it('exports conversations and imports a validated JSON file', async () => {
+    const onExport = vi.fn().mockResolvedValue(undefined);
+    const onImport = vi.fn().mockResolvedValue(undefined);
+    const { container } = renderSidebar({ onExport, onImport });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export conversations' }));
+    await waitFor(() => expect(onExport).toHaveBeenCalledTimes(1));
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    const bundle = {
+      version: 1,
+      conversations: [{ agent: 'parth', title: 'Imported', messages: [] }],
+    };
+    const file = {
+      name: 'export.json',
+      text: async () => JSON.stringify(bundle),
+    } as unknown as File;
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(onImport).toHaveBeenCalledTimes(1));
+    expect(onImport.mock.calls[0][0]).toMatchObject({
+      version: 1,
+      conversations: [{ agent: 'parth', title: 'Imported', messages: [] }],
+    });
+    expect(input.value).toBe('');
+  });
+
+  it('shows an honest error for invalid import files', async () => {
+    const onImport = vi.fn();
+    const { container } = renderSidebar({ onImport });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = {
+      name: 'broken.json',
+      text: async () => '{not json',
+    } as unknown as File;
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('not valid JSON'),
+    );
+    expect(onImport).not.toHaveBeenCalled();
+  });
+});
+
 describe('Composer image attachments', () => {
   it('uploads a selected image and sends it even with empty text', async () => {
     const attachment = { id: 'img-1', kind: 'image', name: 'photo.png' };
@@ -623,6 +734,27 @@ describe('StudyPanel', () => {
     expect(start.disabled).toBe(false);
     fireEvent.click(start);
     expect(study.run).toHaveBeenCalledWith('start', { path: 'notes/bio.md', exam: '' });
+  });
+
+  it('shows due review counts per subject when the runtime reports them', () => {
+    const study = makeStudyController({
+      state: {
+        subjects: [
+          {
+            slug: 'bio',
+            title: 'Biology',
+            chunks: 4,
+            source: 'notes/bio.md',
+            due: 2,
+          },
+        ],
+        active: null,
+        status: 'Study: Biology - 4 concepts',
+        due_total: 2,
+      },
+    });
+    render(<StudyPanel study={study} agent="parth" />);
+    expect(screen.getByText(/4 concepts · 2 due · notes\/bio\.md/)).toBeTruthy();
   });
 
   it('is honest and disabled in the browser preview', () => {

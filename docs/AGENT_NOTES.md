@@ -198,12 +198,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - `SettingsView.tsx`: theme, agent, connection, runtime sidecar, voice sections,
   plus model/runtime section via `modelSettings` controller prop (model select +
   Use model, tools/think switches, unload, error/message feedback).
-- `StudyPanel.tsx`: right-side drawer in `ChatView` (toggle button in top bar)
-  with status, active actions (next/review/checklist/grade/exam/off), subjects
-  with Open, and Start subject form; disabled/honest in mock.
-- `ConversationSidebar.tsx`: conversation list with inline two-step delete
+- `StudyPanel.tsx`: right-side drawer in `ChatView` (toggle button in top bar
+  with additive due-count badge `due_total`) with status, active actions
+  (next/review/checklist/grade/exam/off), subjects with Open and per-subject
+  `due` counts, and Start subject form; disabled/honest in mock. `useStudy.ts`
+  fetches study state once when the runtime becomes ready (no polling) and
+  refreshes after actions.
+- `ConversationSidebar.tsx`: conversation list with search filter, inline
+  rename (save/cancel/Escape, empty-title guard, honest error banner),
+  export/import buttons (`conversationTransfer.ts` validates import JSON and
+  downloads exports via a revoked object URL), inline two-step delete
   confirmation, collapse/expand buttons, collapsed narrow strip with new-chat.
-- Tests: `desktop/src/**/*.test.ts(x)` (vitest; currently 9 files, 83 tests).
+- Tests: `desktop/src/**/*.test.ts(x)` (vitest; currently 11 files, 104 tests).
   Run `npm run check`, `npm test`, `npm run build` from `desktop/`.
 
 ## Conventions / gotchas
@@ -292,9 +298,9 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - Batch plan (implement one at a time): 1) lazy markdown/KaTeX (done);
   2) disk bounds for uploads/deleted backups (done); 3) conversation store write
   amplification (done); 4) attachment preview cache/downscaling (done);
-  5) conversation features (rename/search, export/import, study due badges);
-  6) agent quality follow-ups (PARTH streaming/slash-command parity, NALA eval
-  telemetry).
+  5) conversation features (rename/search, export/import, study due badges)
+  (done); 6) agent quality follow-ups (PARTH streaming/slash-command parity,
+  NALA eval telemetry).
 - Batch 1 done (`docs/AGENT_NOTES.md` updated): split heavy markdown stack into
   `MarkdownContent.tsx` loaded via `React.lazy` from `MarkdownRenderer.tsx` with
   plain-text Suspense fallback; moved `normalizeMathDelimiters` to
@@ -336,6 +342,27 @@ when you learn something durable or finish a slice of work. Keep it concise.
   Tests in `attachmentCache.test.ts`, `attachments.test.ts`, `ui.test.tsx`;
   frontend 91 passing, `npm run check`/`npm run build` clean. Rebuilt,
   reinstalled, and relaunched installed app.
+- Batch 5 done: additive runtime routes `PATCH /v1/conversations/{id}` (rename,
+  trimmed/truncated, atomic save + rollback), `GET /v1/conversations/export`
+  (portable display history; strips tool calls/approvals/streaming state and
+  settles unfinished replies honestly), `POST /v1/conversations/import`
+  (validated bundle, fresh ids, atomic batch save + rollback, 8 MiB body bound,
+  max 200 conversations / 5000 messages each); `RuntimeBackend`/`RuntimeService`,
+  `ConversationStore`/`AgentsBackend`, HTTP `do_PATCH` + CORS `PATCH`, and Rust
+  bridge commands `runtime_conversation_rename`, `runtime_conversations_export`,
+  `runtime_conversations_import` (registered in `lib.rs`). `BackendAdapter` gained
+  `renameConversation`/`exportConversations`/`importConversations` for Tauri and
+  the clearly labeled browser mock; `ConversationSidebar` adds inline rename and
+  export/import buttons; `App` wires handlers/notices. Study state now reports
+  additive per-subject `due` and `due_total` computed lazily via
+  `P.study_load`/`P._study_due` (no PARTH edits, no polling); `StudyPanel` shows
+  per-subject due counts, `ChatView` shows a Study button due badge, and
+  `useStudy` fetches once when the runtime is ready. Protocol docs updated.
+  New tests `tests/test_runtime_conversation_transfer.py`,
+  `desktop/src/lib/conversationTransfer.test.ts`, plus route/protocol, mock
+  adapter, sidebar and StudyPanel tests. Verification: targeted runtime tests
+  54 passed, full Python suite 1066 passed / 2 skipped, Ruff clean; frontend
+  104 passed across 11 files, `npm run check`/`npm run build` clean.
 
 ## Research backlog / ideas (validate before implementing)
 

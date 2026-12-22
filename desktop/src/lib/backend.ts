@@ -23,6 +23,8 @@ export interface StudySubject {
   title: string;
   chunks: number;
   source: string;
+  /** Concepts whose review is due now (additive, computed by the runtime). */
+  due?: number;
 }
 
 export interface StudyActive {
@@ -35,6 +37,8 @@ export interface StudyState {
   subjects: StudySubject[];
   active: StudyActive | null;
   status: string;
+  /** Total concepts due across all subjects (additive). */
+  due_total?: number;
 }
 
 export type StudyAction = 'start' | 'open' | 'next' | 'review' | 'checklist' | 'grade' | 'exam' | 'off';
@@ -140,6 +144,19 @@ export interface Conversation {
   /** Last-message preview supplied by the runtime metadata list. */
   preview?: string;
   message_count?: number;
+}
+
+/** Portable display-history bundle used by export/import (additive). */
+export interface ConversationExportBundle {
+  version: number;
+  exported_at?: number;
+  conversations: Conversation[];
+}
+
+export interface ConversationImportResult {
+  ok: boolean;
+  imported: number;
+  conversations: Conversation[];
 }
 
 /** One decoded frame from the runtime SSE stream (frozen v1 wire event). */
@@ -319,6 +336,9 @@ export interface BackendAdapter {
   listConversations(): Promise<Conversation[]>;
   listMessages(conversationId: string): Promise<MessagePage>;
   createConversation(title: string, agent: AgentId): Promise<Conversation>;
+  renameConversation(conversationId: string, title: string): Promise<Conversation>;
+  exportConversations(): Promise<ConversationExportBundle>;
+  importConversations(bundle: ConversationExportBundle): Promise<ConversationImportResult>;
   deleteConversation(conversationId: string): Promise<void>;
   sendMessage(input: SendMessageInput): Promise<AcceptedTurn>;
   uploadAttachment(name: string, base64: string): Promise<AttachmentUploadResult>;
@@ -593,12 +613,18 @@ export function normalizeStudyState(raw: unknown): StudyState {
       title: typeof row.title === 'string' && row.title ? row.title : slug,
       chunks: typeof row.chunks === 'number' && Number.isFinite(row.chunks) ? row.chunks : 0,
       source: typeof row.source === 'string' ? row.source : '',
+      ...(typeof row.due === 'number' && Number.isFinite(row.due)
+        ? { due: Math.max(0, Math.floor(row.due)) }
+        : {}),
     });
   }
   return {
     subjects,
     active: normalizeStudyActive(record.active),
     status: typeof record.status === 'string' ? record.status : '',
+    ...(typeof record.due_total === 'number' && Number.isFinite(record.due_total)
+      ? { due_total: Math.max(0, Math.floor(record.due_total)) }
+      : {}),
   };
 }
 
@@ -917,6 +943,41 @@ function createTauriAdapter(): BackendAdapter {
     async createConversation(title, agent) {
       const response = await call<unknown>('runtime_conversation_create', { title, agent });
       return { ...normalizeConversation(response), messages: [] };
+    },
+
+    async renameConversation(conversationId, title) {
+      const response = await call<unknown>('runtime_conversation_rename', {
+        conversationId,
+        title,
+      });
+      return normalizeConversation(response);
+    },
+
+    async exportConversations() {
+      const response = await call<Record<string, unknown>>('runtime_conversations_export');
+      const conversations = Array.isArray(response?.conversations)
+        ? response.conversations.map(normalizeConversation)
+        : [];
+      return {
+        version: typeof response?.version === 'number' ? response.version : 1,
+        ...(typeof response?.exported_at === 'number'
+          ? { exported_at: response.exported_at }
+          : {}),
+        conversations,
+      };
+    },
+
+    async importConversations(bundle) {
+      const response = await call<Record<string, unknown>>('runtime_conversations_import', {
+        bundle,
+      });
+      return {
+        ok: response?.ok === true,
+        imported: typeof response?.imported === 'number' ? response.imported : 0,
+        conversations: Array.isArray(response?.conversations)
+          ? response.conversations.map(normalizeConversation)
+          : [],
+      };
     },
 
     async deleteConversation(conversationId) {
@@ -1339,6 +1400,96 @@ function createBrowserAdapter(): BackendAdapter {
       };
       conversations.set(conversation.id, conversation);
       return { ...conversation, messages: [] };
+    },
+
+    async renameConversation(conversationId, title) {
+      const conversation = findConversation(conversationId);
+      conversation.title = title.trim().slice(0, 200) || 'New conversation';
+      return {
+        ...conversation,
+        messages: conversation.messages.map((message) => ({ ...message })),
+      };
+    },
+
+    async exportConversations() {
+      const list = [...conversations.values()]
+        .map((conversation) => ({
+          ...conversation,
+          messages: conversation.messages.map((message) => ({ ...message })),
+        }))
+        .sort((a, b) => b.updated_at - a.updated_at);
+      return {
+        version: 1,
+        exported_at: Math.floor(Date.now() / 1000),
+        conversations: list,
+      };
+    },
+
+    async importConversations(bundle) {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const imported: Conversation[] = [];
+      for (const entry of bundle.conversations ?? []) {
+        if (!entry || typeof entry !== 'object') continue;
+        const raw = entry as Partial<Conversation>;
+        const agent: AgentId = raw.agent === 'nala' ? 'nala' : 'parth';
+        const messages: Message[] = (Array.isArray(raw.messages) ? raw.messages : []).map(
+          (rawMessage, index) => {
+            const source = (rawMessage && typeof rawMessage === 'object' ? rawMessage : {}) as Partial<Message>;
+            const role: MessageRole =
+              source.role === 'assistant' || source.role === 'system' ? source.role : 'user';
+            const content = typeof source.content === 'string' ? source.content : '';
+            const status: MessageStatus =
+              source.status === 'error' || source.status === 'stopped'
+                ? source.status
+                : content.trim()
+                  ? 'done'
+                  : 'error';
+            const attachments = Array.isArray(source.attachments)
+              ? source.attachments
+                  .map((attachment) => normalizeAttachment(attachment))
+                  .filter((attachment): attachment is Attachment => attachment !== null)
+              : [];
+            const message: Message = {
+              id: makeId('msg-mock'),
+              role,
+              content,
+              status,
+              attachments,
+              created_at:
+                typeof source.created_at === 'number' ? source.created_at : timestamp + index,
+            };
+            const usage = normalizeUsage(source.usage);
+            if (usage) message.usage = usage;
+            if (status === 'error') {
+              message.error =
+                typeof source.error === 'string' && source.error.trim()
+                  ? source.error.slice(0, 500)
+                  : 'Imported as an incomplete message.';
+            }
+            return message;
+          },
+        );
+        const conversation: Conversation = {
+          id: makeId('conv-browser'),
+          title:
+            typeof raw.title === 'string' && raw.title.trim()
+              ? raw.title.trim().slice(0, 200)
+              : 'New conversation',
+          agent,
+          messages,
+          created_at: typeof raw.created_at === 'number' ? raw.created_at : timestamp,
+          updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : timestamp,
+          preview: messages.reduce(
+            (preview, message) =>
+              message.content.trim() ? message.content.replace(/\s+/g, ' ').trim().slice(0, 160) : preview,
+            '',
+          ),
+          message_count: messages.length,
+        };
+        conversations.set(conversation.id, conversation);
+        imported.push({ ...conversation, messages: conversation.messages.map((m) => ({ ...m })) });
+      }
+      return { ok: true, imported: imported.length, conversations: imported };
     },
 
     async deleteConversation(conversationId) {

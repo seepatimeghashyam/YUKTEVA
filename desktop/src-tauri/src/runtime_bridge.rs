@@ -587,6 +587,64 @@ pub async fn runtime_conversation_get(
 }
 
 #[tauri::command]
+pub async fn runtime_conversation_rename(
+  state: State<'_, Arc<RuntimeBridge>>,
+  conversation_id: String,
+  title: String,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    check_id(&conversation_id, "conversation_id")?;
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "PATCH",
+      &format!("/v1/conversations/{conversation_id}"),
+      Some(&serde_json::json!({ "title": title })),
+      REQUEST_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_conversations_export(
+  state: State<'_, Arc<RuntimeBridge>>,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "GET",
+      "/v1/conversations/export",
+      None,
+      REQUEST_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn runtime_conversations_import(
+  state: State<'_, Arc<RuntimeBridge>>,
+  bundle: Value,
+) -> Result<Value, BridgeError> {
+  let bridge = Arc::clone(state.inner());
+  on_blocking(move || {
+    let target = bridge.target()?;
+    request_json(
+      &target,
+      "POST",
+      "/v1/conversations/import",
+      Some(&bundle),
+      REQUEST_TIMEOUT,
+    )
+  })
+  .await
+}
+
+#[tauri::command]
 pub async fn runtime_conversation_delete(
   state: State<'_, Arc<RuntimeBridge>>,
   conversation_id: String,

@@ -69,6 +69,13 @@ export function useStudy(enabled: boolean): StudyController {
     void refresh();
   }, [open, enabled, refresh]);
 
+  // Keep the due-count badge honest without polling: one lightweight fetch
+  // when the runtime becomes ready, then refresh after each study action.
+  useEffect(() => {
+    if (!enabled) return;
+    void refresh();
+  }, [enabled, refresh]);
+
   const run = useCallback(
     async (action: StudyAction, payload?: Record<string, unknown>) => {
       if (busy) return null;

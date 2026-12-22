@@ -1,18 +1,28 @@
-import { useDeferredValue, useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronRight,
+  Download,
   Loader2,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { AGENTS, type AgentId } from '../lib/agents';
-import type { ConnectionStatus, Conversation, RuntimeHealth } from '../lib/backend';
-import { conversationPreview, relativeTime } from '../lib/format';
+import type {
+  ConnectionStatus,
+  Conversation,
+  ConversationExportBundle,
+  RuntimeHealth,
+} from '../lib/backend';
+import { parseConversationBundle } from '../lib/conversationTransfer';
+import { conversationPreview, relativeTime, toErrorMessage } from '../lib/format';
 import { AgentAvatar } from './Logo';
 
 interface ConversationSidebarProps {
@@ -27,6 +37,9 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete?: (id: string) => Promise<void> | void;
+  onRename?: (id: string, title: string) => Promise<void> | void;
+  onExport?: () => Promise<void> | void;
+  onImport?: (bundle: ConversationExportBundle) => Promise<void> | void;
   onOpenSettings: () => void;
 }
 
@@ -42,12 +55,22 @@ export function ConversationSidebar({
   onSelect,
   onNew,
   onDelete,
+  onRename,
+  onExport,
+  onImport,
   onOpenSettings,
 }: ConversationSidebarProps) {
   const meta = AGENTS[agent];
   const [query, setQuery] = useState('');
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const deferredQuery = useDeferredValue(query);
 
   const filtered = useMemo(() => {
@@ -103,6 +126,65 @@ export function ConversationSidebar({
       setConfirmingId((current) => (current === id ? null : current));
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const startRename = (conversation: Conversation) => {
+    setConfirmingId(null);
+    setTransferError(null);
+    setRenamingId(conversation.id);
+    setRenameDraft(conversation.title);
+  };
+
+  const cancelRename = () => {
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const submitRename = async (id: string) => {
+    const title = renameDraft.trim();
+    if (!title) {
+      setTransferError('A conversation title cannot be empty.');
+      return;
+    }
+    if (!onRename || renameBusy) return;
+    setRenameBusy(true);
+    setTransferError(null);
+    try {
+      await onRename(id, title);
+      cancelRename();
+    } catch (error) {
+      setTransferError(toErrorMessage(error));
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (!onExport || exporting) return;
+    setExporting(true);
+    setTransferError(null);
+    try {
+      await onExport();
+    } catch (error) {
+      setTransferError(toErrorMessage(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    if (!onImport || importing) return;
+    setImporting(true);
+    setTransferError(null);
+    try {
+      const text = await file.text();
+      await onImport(parseConversationBundle(text));
+    } catch (error) {
+      setTransferError(toErrorMessage(error));
+    } finally {
+      setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = '';
     }
   };
 
@@ -227,16 +309,73 @@ export function ConversationSidebar({
 
       {/* History */}
       <div className="flex min-h-0 flex-1 flex-col pt-4">
-        <div className="flex items-center justify-between px-4 pb-2">
+        <div className="flex items-center justify-between gap-2 px-4 pb-2">
           <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-3">
             Conversations
           </span>
-          {status === 'ready' && (
-            <span className="text-[10.5px] tabular-nums text-ink-3">{filtered.length}</span>
+          <span className="flex items-center gap-1">
+            {onExport && (
+              <button
+                type="button"
+                onClick={() => void handleExport()}
+                disabled={exporting}
+                aria-label="Export conversations"
+                title="Export all conversations as JSON"
+                className="grid h-6 w-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {exporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+            {onImport && (
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                disabled={importing}
+                aria-label="Import conversations"
+                title="Import conversations from a JSON export"
+                className="grid h-6 w-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {importing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+            {status === 'ready' && (
+              <span className="pl-0.5 text-[10.5px] tabular-nums text-ink-3">
+                {filtered.length}
+              </span>
+            )}
+          </span>
+          {onImport && (
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json,.json"
+              aria-label="Import conversations file"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImportFile(file);
+              }}
+            />
           )}
         </div>
 
         <div className="scroll-stable min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+          {transferError && (
+            <div
+              role="alert"
+              className="mb-2 rounded-lg border border-danger/25 bg-danger/[0.08] px-2.5 py-2 text-[11px] leading-relaxed text-danger"
+            >
+              {transferError}
+            </div>
+          )}
           {status === 'loading' ? (
             <div className="space-y-2 px-1 pt-1" aria-label="Loading conversations">
               {[72, 56, 64, 48].map((width, index) => (
@@ -272,8 +411,57 @@ export function ConversationSidebar({
                 const active = conversation.id === activeId;
                 const confirming = confirmingId === conversation.id;
                 const deleting = deletingId === conversation.id;
+                const renaming = renamingId === conversation.id;
                 return (
                   <div key={conversation.id}>
+                    {renaming ? (
+                      <form
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void submitRename(conversation.id);
+                        }}
+                        className="flex items-center gap-1 rounded-xl border border-line-strong bg-surface-2 p-1.5"
+                      >
+                        <input
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(event) => setRenameDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') {
+                              event.preventDefault();
+                              cancelRename();
+                            }
+                          }}
+                          maxLength={200}
+                          disabled={renameBusy}
+                          aria-label={`New title for ${conversation.title}`}
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg/60 px-2.5 text-[12.5px] text-ink outline-none focus:border-line-strong disabled:opacity-50"
+                        />
+                        <button
+                          type="submit"
+                          disabled={renameBusy}
+                          aria-label="Save conversation title"
+                          title="Save title"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line-strong bg-surface text-ink transition-colors hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {renameBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelRename}
+                          disabled={renameBusy}
+                          aria-label="Cancel rename"
+                          title="Cancel"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
                     <div
                       className={`group relative flex items-stretch rounded-xl border transition-all duration-200 ${
                         active
@@ -311,6 +499,24 @@ export function ConversationSidebar({
                           {conversationPreview(conversation)}
                         </p>
                       </button>
+                      {onRename && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            startRename(conversation);
+                          }}
+                          aria-label={`Rename conversation: ${conversation.title}`}
+                          title="Rename conversation"
+                          className={`my-auto grid h-7 w-6 shrink-0 place-items-center rounded-lg text-ink-3 transition-all duration-200 hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 ${
+                            active || confirming
+                              ? 'opacity-70'
+                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                          }`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {onDelete && (
                         <button
                           type="button"
@@ -337,7 +543,8 @@ export function ConversationSidebar({
                         </button>
                       )}
                     </div>
-                    {confirming && (
+                    )}
+                    {confirming && !renaming && (
                       <div
                         role="group"
                         aria-label={`Confirm deleting ${conversation.title}`}
