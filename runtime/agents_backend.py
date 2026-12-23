@@ -1543,6 +1543,12 @@ def _configure_parth_dirs(P: Any, data_root: Path) -> None:
         pass
 
 
+def _parth_keep_alive(P: Any) -> str:
+    """One keep-alive setting for console and desktop; the env var wins."""
+    value = os.environ.get("PARTH_KEEP_ALIVE") or getattr(P, "KEEP_ALIVE", "5m")
+    return str(value).strip() or "5m"
+
+
 def _configure_nala_dirs(N: Any, data_root: Path) -> None:
     base = data_root / "nala"
     try:
@@ -2907,7 +2913,7 @@ class AgentsBackend(RuntimeBackend):
                     think=False,
                     model=P.state["model"],
                     messages=usage_messages,
-                    keep_alive=os.environ.get("PARTH_KEEP_ALIVE", "10m"),
+                    keep_alive=_parth_keep_alive(P),
                     options={
                         "num_ctx": P.state["ctx"],
                         "temperature": P.TEMPERATURE,
@@ -2977,7 +2983,7 @@ class AgentsBackend(RuntimeBackend):
                     model=P.state["model"],
                     messages=full_call,
                     tools=P.TOOLS if tools_on else None,
-                    keep_alive=os.environ.get("PARTH_KEEP_ALIVE", "10m"),
+                    keep_alive=_parth_keep_alive(P),
                     options={
                         "num_ctx": P.state["ctx"],
                         "temperature": P.TEMPERATURE,
@@ -3107,6 +3113,7 @@ class AgentsBackend(RuntimeBackend):
             estimated=bool(usage_tracker["estimated"]),
             model=str(P.state.get("model") or ""),
         )
+        P.record_recalled()
         return TurnResult(reply=reply, trace=trace, usage=usage)
 
     # -- NALA ----------------------------------------------------------- #

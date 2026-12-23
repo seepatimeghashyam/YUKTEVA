@@ -34,7 +34,7 @@ def parth(tmp_path, monkeypatch):
     # or a search topic from whichever test ran before it.
     P._LAST_DIR.update(path="", at=0.0)
     P._FILE_CACHE.update(key=None, text="", at=0.0)
-    P._CHAT_CACHE.update(key=None, text="", found=None, at=0.0)
+    P._CHAT_CACHE.update(key=None, text="", found=None, at=0.0, stamp=None)
     P._INDEXED_DIRS.clear()
     monkeypatch.setitem(P.state, "summary", "")
     monkeypatch.setitem(P.state, "prompt_tokens", 0)

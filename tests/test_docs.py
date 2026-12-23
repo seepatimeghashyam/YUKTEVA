@@ -374,3 +374,32 @@ def test_parth_docs_lookup_uses_6000_char_budget(parth, tmp_path, monkeypatch):
 
     assert "bluebird" in out
     assert seen == [6000]
+
+
+def test_parth_docs_lookup_picks_up_edits_and_deletions(parth, tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("the old bluebird secret", encoding="utf-8")
+    parth.docs_indexing(str(notes))
+    assert "bluebird" in parth.docs_lookup("bluebird")
+
+    notes.write_text("a completely different greenfinch passage for later",
+                     encoding="utf-8")
+    out = parth.docs_lookup("greenfinch")
+    assert "greenfinch" in out
+    assert "No relevant passages" in parth.docs_lookup("bluebird")
+
+    notes.unlink()
+    assert "notes.txt" not in parth.docs_lookup("greenfinch")
+
+
+def test_parth_docs_indexing_reports_image_only_pdf(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(parth, "_extract_pages",
+                        lambda p: ([(1, ""), (2, "   ")], ""))
+
+    out = parth.docs_indexing(str(pdf))
+
+    assert "Indexed 0 file(s)" in out
+    assert "no extractable text" in out
+    assert "ocr_pdf" in out

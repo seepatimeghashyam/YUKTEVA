@@ -1225,3 +1225,13 @@ def test_model_and_settings_persist_and_apply_to_parth_turn(tmp_path, monkeypatc
     assert reloaded.get_settings()["tools"] is False
     assert reloaded.get_settings()["think"] is True
     assert reloaded._prefs["think_ok"] is True
+
+
+def test_parth_keep_alive_uses_the_agents_own_setting(parth, monkeypatch):
+    from runtime.agents_backend import _parth_keep_alive
+
+    monkeypatch.delenv("PARTH_KEEP_ALIVE", raising=False)
+    assert _parth_keep_alive(parth) == parth.KEEP_ALIVE
+
+    monkeypatch.setenv("PARTH_KEEP_ALIVE", "7m")
+    assert _parth_keep_alive(parth) == "7m"

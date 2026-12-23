@@ -116,7 +116,8 @@ except Exception:  # keep the single-file agent usable if docs.py is absent
 NAME = "PARTH"
 MODEL = "qwen3.5-9b-text"        # check the exact tag with: ollama list
 NUM_CTX = 32768                  # measured: ~30 tok/s gen holds through ~32k ctx
-KEEP_ALIVE = "5m"                # unload quickly after idle so the laptop stays light
+KEEP_ALIVE = (os.environ.get("PARTH_KEEP_ALIVE") or "5m").strip() or "5m"
+# unload quickly after idle so the laptop stays light; desktop runtime reads the same setting
 TEMPERATURE = 0.3
 MAX_TOOL_ROUNDS = 10
 MAX_TURNS_KEPT = 16
@@ -1272,6 +1273,7 @@ def new_turn():
     # The duplicate/uncertain-operation ledger belongs to one turn: a new
     # message may legitimately repeat a write the model already made.
     state["_operations"] = {}
+    state["_recall_pending"] = []
     return state["turn"]
 
 
@@ -2134,6 +2136,17 @@ class LivePrinter:
 
 # ---------------------------------------------------------------- prompt + memory
 _MEM_CACHE = {"items": None, "fault": ""}
+_MEM_LOCK = threading.RLock()
+
+
+def _mem_locked(fn):
+    """Serialise access to the shared memory cache and files."""
+    def wrapper(*args, **kwargs):
+        with _MEM_LOCK:
+            return fn(*args, **kwargs)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
 _MEM_STOP = {
     "the", "a", "an", "and", "or", "but", "if", "then", "so", "to", "of", "in", "on",
     "for", "with", "at", "by", "from", "as", "is", "are", "was", "were", "be", "been",
@@ -2232,6 +2245,7 @@ def _mem_migrate():
     return items
 
 
+@_mem_locked
 def _mem_write():
     if _MEM_CACHE.get("fault"):
         raise ValueError("memory.json could not be read "
@@ -2248,6 +2262,7 @@ def _mem_write():
     _atomic_write(MEMORY_FILE, "\n".join(lines).strip() + "\n")
 
 
+@_mem_locked
 def _mem_load(force=False):
     if _MEM_CACHE["items"] is not None and not force:
         return _MEM_CACHE["items"]
@@ -2288,6 +2303,7 @@ def _mem_load(force=False):
     return items
 
 
+@_mem_locked
 def memory_add(text, tags=None, source="user", pinned=False, trust=None):
     """Add or merge a durable memory. Near-duplicates update instead of piling up."""
     text = " ".join((text or "").split())
@@ -2325,6 +2341,7 @@ def _memory_candidates(items):
     return "\n".join(f"- [{it['id']}] {it['text'][:100]}" for it in items)
 
 
+@_mem_locked
 def memory_forget(target, force=False):
     target = (target or "").strip()
     if not target:
@@ -2365,8 +2382,13 @@ def memory_forget(target, force=False):
     return "Forgot: " + "; ".join(it["text"][:80] for it in removed)
 
 
-def memory_search(query, k=6, include_quarantined=False):
-    """Rank memories by keyword overlap, tags, recency, and pinning (no network needed)."""
+@_mem_locked
+def memory_search(query, k=6, include_quarantined=False, record=True):
+    """Rank memories by keyword overlap, tags, recency, and pinning (no network needed).
+
+    `record=False` is for prompt building: recall hits are counted once the turn
+    settles via `record_recalled()`, not on every model round.
+    """
     items = memory_all()
     if not include_quarantined:
         items = [it for it in items if it.get("trust") != "quarantined"]
@@ -2404,24 +2426,72 @@ def memory_search(query, k=6, include_quarantined=False):
             scored.append((score, it))
     scored.sort(key=lambda x: x[0], reverse=True)
     top = [it for _, it in scored[:max(1, k)]]
-    for it in top:
-        it["hits"] = int(it.get("hits") or 0) + 1
-        it["last_used"] = now
+    if record and top:
+        _record_memory_hits(top, now)
     return top
 
 
-def memory_context(query="", budget=1400):
-    hits = memory_search(query, k=8)
+def _record_memory_hits(items, now=None):
+    """Bump usage counters and persist them; callers hold _MEM_LOCK."""
+    if not items:
+        return 0
+    stamp = time.time() if now is None else now
+    count = 0
+    for it in items:
+        if not isinstance(it, dict) or not it.get("id"):
+            continue
+        it["hits"] = int(it.get("hits") or 0) + 1
+        it["last_used"] = stamp
+        count += 1
+    if count:
+        try:
+            _mem_write()
+        except Exception:
+            # Losing a usage counter must never break recall or a reply.
+            pass
+    return count
+
+
+def _queue_recall(items):
+    """Remember which memories were injected so a settled turn can count them."""
+    if not items or not reliability.in_turn():
+        return
+    pending = state.get("_recall_pending")
+    if not isinstance(pending, list):
+        pending = []
+    for it in items:
+        ident = it.get("id")
+        if ident and ident not in pending:
+            pending.append(ident)
+    state["_recall_pending"] = pending
+
+
+@_mem_locked
+def record_recalled():
+    """Count memories that were injected into a turn which actually produced a reply."""
+    pending = state.pop("_recall_pending", None)
+    if not pending:
+        return 0
+    wanted = set(pending)
+    items = [it for it in _mem_load() if it.get("id") in wanted]
+    return _record_memory_hits(items)
+
+
+def memory_context(query="", budget=1400, record=False):
+    hits = memory_search(query, k=8, record=record)
     if not hits:
         return ""
-    lines, used = [], 0
+    lines, used, selected = [], 0, []
     for it in hits:
         label = "[UNVERIFIED] " if it.get("trust") == "unverified" else ""
         line = f"- {label}{it['text']}"
         if used + len(line) > budget:
             break
         lines.append(line)
+        selected.append(it)
         used += len(line) + 1
+    if not record:
+        _queue_recall(selected)
     return "\n".join(lines)
 
 
@@ -2437,6 +2507,7 @@ def memory_search_text(query):
     return "\n".join(out)
 
 
+@_mem_locked
 def memory_why(target):
     target = (target or "").strip()
     if not target:
@@ -2460,10 +2531,12 @@ def memory_why(target):
             f"  hits: {it.get('hits', 0)} | pinned: {bool(it.get('pinned'))}")
 
 
+@_mem_locked
 def memory_all():
     return _mem_load()
 
 
+@_mem_locked
 def memory_stats():
     items = memory_all()
     pinned = sum(1 for it in items if it.get("pinned"))
@@ -2480,6 +2553,7 @@ def memory_stats():
     return line
 
 
+@_mem_locked
 def read_memory():
     items = memory_all()
     if not items:
@@ -2566,6 +2640,7 @@ def new_chat(title=""):
 def save_chat(chat):
     chat["updated"] = time.time()
     _atomic_write(_chat_path(chat["id"]), json.dumps(chat, indent=1))
+    forget_chat_topic()
     return chat
 
 
@@ -2589,6 +2664,7 @@ def delete_chat(cid):
             stamp = time.strftime("%Y%m%d-%H%M%S")
             shutil.copy2(path, keep / f"{stamp}-{cid}.json")
         path.unlink()
+        forget_chat_topic()
         return True
     except Exception:
         return False
@@ -2985,6 +3061,18 @@ def _extract_pages(p):
     return None, f"unsupported study file: {ext}"
 
 
+def _docs_extractor(p):
+    """Extraction for the document index; image-only PDFs need OCR first."""
+    pages, err = _extract_pages(p)
+    if err:
+        return None, err
+    if (Path(p).suffix.lower() == ".pdf" and pages
+            and not any(str(text or "").strip() for _, text in pages)):
+        return None, ("no extractable text (scanned or image-only PDF); "
+                      "run ocr_pdf first")
+    return pages, ""
+
+
 # ---------------------------------------------------------------- OCR for scanned PDFs
 # A scanned PDF has no extractable text, only one image per page. read_file only
 # sees the empty text layer, so vision-capable models still cannot read the PDF
@@ -3255,6 +3343,34 @@ def _docs_connect():
     return docs.connect(DOCS_DB)
 
 
+def _docs_refresh(conn):
+    """Re-sync indexed targets so lookup never cites stale or deleted text.
+
+    `docs.reindex` is incremental (mtime/size), so unchanged files are only
+    stat-ed. A target that disappeared is pruned and its row dropped.
+    """
+    if docs is None:
+        return []
+    errors = []
+    try:
+        targets = [row["path"] for row in conn.execute("SELECT path FROM targets")]
+    except Exception:
+        return errors
+    for target in targets:
+        path = Path(target)
+        try:
+            if not path.exists():
+                docs.reindex(conn, path, _docs_extractor, exts=STUDY_EXTS)
+                conn.execute("DELETE FROM targets WHERE path=?", (target,))
+                conn.commit()
+                continue
+            result = docs.reindex(conn, path, _docs_extractor, exts=STUDY_EXTS)
+            errors.extend(result.get("errors") or [])
+        except Exception as exc:
+            errors.append((target, str(exc)))
+    return errors
+
+
 def docs_lookup(query, k=6):
     """Search the indexed documents. Returns citable text or a clear no-answer."""
     if docs is None:
@@ -3262,6 +3378,7 @@ def docs_lookup(query, k=6):
     try:
         conn = _docs_connect()
         try:
+            _docs_refresh(conn)
             rows = docs.search(conn, query, k=k)
             total = docs.stats(conn)["chunks"]
         finally:
@@ -3285,7 +3402,7 @@ def docs_indexing(target, force=False):
     try:
         conn = _docs_connect()
         try:
-            result = docs.reindex(conn, p, _extract_pages, exts=STUDY_EXTS, force=force)
+            result = docs.reindex(conn, p, _docs_extractor, exts=STUDY_EXTS, force=force)
         finally:
             conn.close()
     except Exception as e:
@@ -3985,7 +4102,7 @@ def _ensure_index(folder, on_status=None):
     try:
         conn = _docs_connect()
         try:
-            docs.reindex(conn, folder, _extract_pages, exts=STUDY_EXTS)
+            docs.reindex(conn, folder, _docs_extractor, exts=STUDY_EXTS)
         finally:
             conn.close()
     except Exception:
@@ -4232,7 +4349,7 @@ _HISTORY_STOP = (_RETRIEVE_STOP - {
     "tonight", "night", "last", "previous", "earlier", "time", "did", "was", "were",
     "do", "we", "i", "me", "my", "us",
 }
-_CHAT_CACHE = {"key": None, "text": "", "found": None, "at": 0.0}
+_CHAT_CACHE = {"key": None, "text": "", "found": None, "at": 0.0, "stamp": None}
 NO_HISTORY_REPLY = (
     "I can't find a record of that in our saved chats, and I won't invent one. Tell me the "
     "topic (or what we said) and I'll search the chats again.")
@@ -4250,7 +4367,19 @@ def _history_query(text):
 
 def forget_chat_topic():
     """A new chat must not reuse another chat's recall answer."""
-    _CHAT_CACHE.update(key=None, text="", found=None, at=0.0)
+    _CHAT_CACHE.update(key=None, text="", found=None, at=0.0, stamp=None)
+
+
+def _chat_dir_stamp():
+    """Cheap fingerprint of the saved chats, so external edits also miss the cache."""
+    try:
+        rows = []
+        for path in CHATS_DIR.glob("*.json"):
+            stat = path.stat()
+            rows.append((path.name, stat.st_size, stat.st_mtime_ns))
+        return tuple(sorted(rows))
+    except OSError:
+        return None
 
 
 def auto_chat_context(query):
@@ -4259,7 +4388,10 @@ def auto_chat_context(query):
     if not body or not state.get("tools", True) or not _HISTORY_RX.search(body):
         return ""
     key = body.lower()
-    if _CHAT_CACHE["key"] == key and (time.time() - _CHAT_CACHE["at"]) < WEB_CACHE_TTL:
+    stamp = _chat_dir_stamp()
+    if (_CHAT_CACHE["key"] == key
+            and (time.time() - _CHAT_CACHE["at"]) < WEB_CACHE_TTL
+            and stamp is not None and _CHAT_CACHE.get("stamp") == stamp):
         return _CHAT_CACHE["text"]
     q = _history_query(body)
     tokens = set(re.findall(r"[a-z0-9]{3,}", q))
@@ -4279,12 +4411,15 @@ def auto_chat_context(query):
                         + out)
         if not found:
             try:
-                found = bool(memory_search(q))
+                remembered = memory_search(q, record=False)
+                found = bool(remembered)
+                if remembered:
+                    _queue_recall(remembered)
             except Exception:
                 found = False
     if not found:
         text = NO_HISTORY_NOTE
-    _CHAT_CACHE.update(key=key, text=text, found=found, at=time.time())
+    _CHAT_CACHE.update(key=key, text=text, found=found, at=time.time(), stamp=stamp)
     return text
 
 
@@ -5423,6 +5558,7 @@ def _console_turn(messages, user_text, image_name="", image_label=""):
             if replaced and final_text:
                 messages.append({"role": "assistant", "content": final_text})
         print()
+        record_recalled()
         speak(final_text)
         return compact(messages)
     except Exception as e:

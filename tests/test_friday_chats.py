@@ -69,3 +69,48 @@ def test_search_chats_finds_resumed_conversation(parth):
     out = parth.search_chats("eigenvalues")
 
     assert "eigenvalues" in out
+
+
+# ------------------------------------------- recall cache follows the chats
+
+
+def test_saving_a_chat_invalidates_the_recall_cache(parth):
+    query = "what did we talk about eigenvalues yesterday"
+    assert parth.auto_chat_context(query) == parth.NO_HISTORY_NOTE
+
+    chat = parth.new_chat("Algebra")
+    chat["messages"] = [{"role": "user", "content": "explain eigenvalues please"}]
+    parth.save_chat(chat)
+
+    out = parth.auto_chat_context(query)
+    assert "[CHATS NOW" in out
+    assert "Algebra" in out
+
+
+def test_deleting_a_chat_invalidates_the_recall_cache(parth):
+    query = "what did we talk about eigenvalues yesterday"
+    chat = parth.new_chat("Algebra")
+    chat["messages"] = [{"role": "user", "content": "explain eigenvalues please"}]
+    parth.save_chat(chat)
+    assert "Algebra" in parth.auto_chat_context(query)
+
+    assert parth.delete_chat(chat["id"]) is True
+
+    assert parth.auto_chat_context(query) == parth.NO_HISTORY_NOTE
+
+
+def test_externally_added_chat_is_seen_without_a_stale_cache(parth):
+    import json
+
+    query = "what did we talk about eigenvalues yesterday"
+    assert parth.auto_chat_context(query) == parth.NO_HISTORY_NOTE
+
+    parth.CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    (parth.CHATS_DIR / "c1.json").write_text(
+        json.dumps({"id": "c1", "title": "Algebra", "messages": [
+            {"role": "user", "content": "eigenvalues explained"}]}),
+        encoding="utf-8")
+
+    out = parth.auto_chat_context(query)
+    assert "[CHATS NOW" in out
+    assert "Algebra" in out

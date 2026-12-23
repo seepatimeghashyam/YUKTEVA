@@ -551,3 +551,26 @@ when you learn something durable or finish a slice of work. Keep it concise.
   No new dependencies, runtime/polling changes, or renderer rewrites.
 - Verification: desktop `tsc --noEmit` clean, `106 passed` (11 files),
   `vite build` clean. Added Study context-bar assertions to `ui.test.tsx`.
+
+## PARTH P1 correctness bundle (Dec 2026)
+
+- Memory: `_MEM_LOCK` (RLock) + `_mem_locked` decorator serialise cache/file
+  access; explicit `memory_search(..., record=True)` persists `hits`/`last_used`
+  via `_record_memory_hits`; prompt recall (`memory_context`/`context_message`)
+  uses `record=False` and queues ids in `state["_recall_pending"]` (reset by
+  `new_turn()`); `record_recalled()` commits one hit per recalled memory when a
+  turn settles (called by `_parth_loop` and `_console_turn`).
+- Chat recall: `_CHAT_CACHE` now carries a `_chat_dir_stamp()` fingerprint and
+  `save_chat`/`delete_chat` call `forget_chat_topic()`, so new/edited/deleted
+  chats are seen immediately instead of waiting out the 5-minute TTL.
+- Docs: `_docs_extractor` reports image-only PDFs as an index error (run
+  `ocr_pdf` first) instead of indexing zero chunks; `docs_lookup` runs
+  incremental `_docs_refresh` over indexed `targets` (edits, additions, deletions
+  reflected without manual `/docs add`); `docs_indexing` and `_ensure_index` use
+  the same extractor.
+- Keep-alive: `PARTH.KEEP_ALIVE` reads `PARTH_KEEP_ALIVE` (default `5m`); the
+  desktop runtime uses `_parth_keep_alive(P)` instead of its own `10m` default.
+- Tests added for persisted hit counters, deferred per-turn recall accounting,
+  chat-cache invalidation/external edits, docs freshness/scanned-PDF reporting,
+  and keep-alive parity. Verification: `1063 passed, 2 skipped`; `ruff check .`
+  clean.
