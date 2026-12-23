@@ -1,5 +1,6 @@
 """Scanned/image-only PDFs are transcribed locally instead of asking for screenshots."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -216,3 +217,290 @@ def test_guard_protects_ocr_output_paths(parth, tmp_path):
 
     assert denied.deny is True
     assert allowed.allow is True
+
+
+def test_vision_transcription_retries_transient_failure(parth, monkeypatch):
+    monkeypatch.setattr(parth, "model_capabilities",
+                        lambda: frozenset({"completion", "vision"}))
+    monkeypatch.setitem(parth.state, "model", "qwen3.5:4b")
+    calls = []
+
+    class FakeClient:
+        def chat(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("connection reset")
+            return SimpleNamespace(
+                message=SimpleNamespace(content="recovered page"),
+                done_reason="stop",
+            )
+
+    monkeypatch.setattr(parth, "client", FakeClient())
+
+    text, method, err = parth._transcribe_page_images([PNG], 1, 1)
+
+    assert err == ""
+    assert text == "recovered page"
+    assert method == "vision (qwen3.5:4b)"
+    assert len(calls) == 2
+
+
+def test_vision_transcription_empty_reply_is_a_failure(parth, monkeypatch):
+    monkeypatch.setattr(parth, "model_capabilities",
+                        lambda: frozenset({"completion", "vision"}))
+    monkeypatch.setitem(parth.state, "model", "qwen3.5:4b")
+    calls = []
+
+    class FakeClient:
+        def chat(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(content="   "),
+                done_reason="stop",
+            )
+
+    monkeypatch.setattr(parth, "client", FakeClient())
+
+    text, method, err = parth._transcribe_page_images([PNG], 1, 1)
+
+    assert text == "" and method == ""
+    assert "empty response" in err
+    assert len(calls) == parth.OCR_MAX_RETRIES + 1
+
+
+def test_vision_transcription_marks_truncation_at_continuation_limit(
+    parth, monkeypatch
+):
+    monkeypatch.setattr(parth, "model_capabilities",
+                        lambda: frozenset({"completion", "vision"}))
+    monkeypatch.setattr(parth, "OCR_MAX_CONTINUATIONS", 1)
+    monkeypatch.setitem(parth.state, "model", "qwen3.5:4b")
+    calls = []
+
+    class FakeClient:
+        def chat(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(content="still writing "),
+                done_reason="length",
+            )
+
+    monkeypatch.setattr(parth, "client", FakeClient())
+
+    text, method, err = parth._transcribe_page_images([PNG], 1, 1)
+
+    assert err == "" and method == "vision (qwen3.5:4b)"
+    assert len(calls) == 2
+    assert text.startswith("still writing still writing")
+    assert "OCR truncated" in text
+
+
+def test_vision_transcription_continues_likely_cut_off_stop(parth, monkeypatch):
+    monkeypatch.setattr(parth, "model_capabilities",
+                        lambda: frozenset({"completion", "vision"}))
+    monkeypatch.setitem(parth.state, "model", "qwen3.5:4b")
+    replies = [
+        SimpleNamespace(
+            message=SimpleNamespace(content="row one, row two and"),
+            done_reason="stop",
+        ),
+        SimpleNamespace(
+            message=SimpleNamespace(content=" row three."),
+            done_reason="stop",
+        ),
+    ]
+    calls = []
+
+    class FakeClient:
+        def chat(self, **kwargs):
+            calls.append(kwargs)
+            return replies[len(calls) - 1]
+
+    monkeypatch.setattr(parth, "client", FakeClient())
+
+    text, method, err = parth._transcribe_page_images([PNG], 1, 1)
+
+    assert err == ""
+    assert len(calls) == 2
+    assert "Continue transcribing" in calls[1]["messages"][-1]["content"]
+    assert text == "row one, row two and row three."
+    assert "OCR truncated" not in text
+
+
+def test_ocr_pdf_partial_output_marks_failed_pages(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "partial.txt"
+    pages = [
+        {"page": 1, "text": "", "images": [PNG]},
+        {"page": 2, "text": "", "images": [PNG]},
+        {"page": 3, "text": "page three text", "images": []},
+    ]
+    monkeypatch.setattr(parth, "_pdf_ocr_pages", lambda _p: (pages, ""))
+
+    def fake_transcribe(images, page_no, total):
+        if page_no == 2:
+            return "", "", "qwen3.5:4b: model failed"
+        return f"page {page_no} text", "vision (qwen3.5:4b)", ""
+
+    monkeypatch.setattr(parth, "_transcribe_page_images", fake_transcribe)
+
+    out = parth.call_tool(
+        "ocr_pdf", {"path": str(pdf), "output": str(output), "partial": "true"}
+    )
+
+    assert out.startswith("Converted scan.pdf")
+    assert "failed page" in out.lower()
+    text = output.read_text(encoding="utf-8")
+    assert "[p1]\npage 1 text" in text
+    assert "[page 2: OCR failed]" in text
+    assert "model failed" in text
+    assert "[p3]\npage three text" in text
+    status, chars, why = parth.read_status(text)
+    assert status == "snippet"
+    assert chars == len(text.rstrip("\n"))
+    assert why == "OCR output has failed or truncated pages"
+
+
+def test_ocr_pdf_partial_all_failed_still_writes_nothing(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "partial.txt"
+    output.write_text("keep old", encoding="utf-8")
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": "", "images": [PNG]}], ""),
+    )
+    monkeypatch.setattr(
+        parth, "_transcribe_page_images",
+        lambda images, page_no, total: ("", "", "qwen3.5:4b: model failed"),
+    )
+
+    out = parth.call_tool(
+        "ocr_pdf", {"path": str(pdf), "output": str(output), "partial": True}
+    )
+
+    assert out.startswith("ERROR: OCR failed; nothing was written")
+    assert output.read_text(encoding="utf-8") == "keep old"
+
+
+def test_ocr_pdf_reports_progress_and_cancels_between_pages(
+    parth, tmp_path, monkeypatch
+):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "out.txt"
+    pages = [
+        {"page": 1, "text": "", "images": [PNG]},
+        {"page": 2, "text": "", "images": [PNG]},
+        {"page": 3, "text": "", "images": [PNG]},
+    ]
+    statuses = []
+    transcribe_calls = []
+    monkeypatch.setitem(parth.state, "on_status", statuses.append)
+    monkeypatch.setattr(parth, "_pdf_ocr_pages", lambda _p: (pages, ""))
+
+    def fake_transcribe(images, page_no, total):
+        transcribe_calls.append(page_no)
+        return f"page {page_no}", "vision (qwen3.5:4b)", ""
+
+    monkeypatch.setattr(parth, "_transcribe_page_images", fake_transcribe)
+
+    class Cancelled(Exception):
+        pass
+
+    def cancel_after_first_page():
+        if len(transcribe_calls) >= 1:
+            raise Cancelled("cancelled by user")
+
+    monkeypatch.setitem(parth.state, "cancel_check", cancel_after_first_page)
+    result = parth.ocr_pdf(str(pdf), str(output))
+
+    assert result == "ERROR: OCR cancelled; nothing was written."
+    assert transcribe_calls == [1]
+    assert any("page 1/3" in text for text in statuses)
+    assert not output.exists()
+
+
+def test_ocr_pdf_renders_missing_page_messages_with_actionable_detail(
+    parth, tmp_path, monkeypatch
+):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    pages = [{"page": 1, "text": "", "images": []}]
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setitem(sys.modules, "fitz", None)
+    parth._render_missing_pdf_pages(pdf, pages)
+
+    assert "PyMuPDF" in pages[0]["render_error"]
+    assert "pip install pymupdf" in pages[0]["render_error"]
+
+    monkeypatch.setattr(parth, "_pdf_ocr_pages", lambda _p: (pages, ""))
+    out = parth.ocr_pdf(str(pdf))
+
+    assert out.startswith("ERROR: OCR failed; nothing was written")
+    assert "pip install pymupdf" in out
+    assert "page 1" in out
+
+
+def test_ocr_pdf_reports_extraction_and_render_error_details(
+    parth, tmp_path, monkeypatch
+):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    pages = [{
+        "page": 1, "text": "", "images": [],
+        "image_error": "embedded image decode failed",
+        "render_error": "PyMuPDF could not render page 1: bad xref",
+    }]
+    monkeypatch.setattr(parth, "_pdf_ocr_pages", lambda _p: (pages, ""))
+
+    out = parth.ocr_pdf(str(pdf))
+
+    assert "embedded image decode failed" in out
+    assert "PyMuPDF could not render page 1: bad xref" in out
+
+
+def test_ocr_pdf_empty_page_text_is_a_failure(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "out.txt"
+    output.write_text("keep old", encoding="utf-8")
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": "", "images": [PNG]}], ""),
+    )
+    monkeypatch.setattr(
+        parth, "_transcribe_page_images",
+        lambda images, page_no, total: ("", "vision (qwen3.5:4b)", ""),
+    )
+
+    out = parth.call_tool("ocr_pdf", {"path": str(pdf), "output": str(output)})
+
+    assert out.startswith("ERROR: OCR failed; nothing was written")
+    assert "no text recognized" in out
+    assert output.read_text(encoding="utf-8") == "keep old"
+
+
+def test_ocr_pdf_auto_indexes_written_output(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "scan.txt"
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": "", "images": [PNG]}], ""),
+    )
+    monkeypatch.setattr(
+        parth, "_transcribe_page_images",
+        lambda images, page_no, total: (
+            "zirconium calibration notes", "vision (qwen3.5:4b)", ""
+        ),
+    )
+
+    out = parth.ocr_pdf(str(pdf), str(output))
+
+    assert out.startswith("Converted scan.pdf")
+    assert "Indexed for search_docs" in out
+    found = parth.docs_lookup("zirconium")
+    assert "zirconium calibration notes" in found
+    assert str(output.resolve()) in found

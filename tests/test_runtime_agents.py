@@ -853,6 +853,54 @@ def test_real_parth_tool_call_runs_with_full_access(tmp_path, monkeypatch):
     assert result.usage["completion_tokens"] == 14
 
 
+def test_real_parth_ocr_streams_progress_and_cancels_between_pages(
+    tmp_path, monkeypatch
+):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "out.txt"
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call(
+                "ocr_pdf", {"path": str(pdf), "output": str(output)}
+            )])],
+            [_chunk("OCR done.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    pages = [
+        {"page": 1, "text": "", "images": [b"img"]},
+        {"page": 2, "text": "", "images": [b"img"]},
+        {"page": 3, "text": "", "images": [b"img"]},
+    ]
+    monkeypatch.setattr(P, "_pdf_ocr_pages", lambda _p: (pages, ""))
+    transcribe_calls = []
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "OCR cancel")
+    request = _FakeRequest("parth", "ocr this pdf", conv["id"])
+
+    def fake_transcribe(images, page_no, total):
+        transcribe_calls.append(page_no)
+        request.cancel_event.set()
+        return f"page {page_no}", "vision (qwen3.5:4b)", ""
+
+    monkeypatch.setattr(P, "_transcribe_page_images", fake_transcribe)
+
+    with pytest.raises(TurnCancelled):
+        backend.start_turn(request)
+
+    assert transcribe_calls == [1]
+    assert any("page 1/3" in status for status in request.statuses)
+    assert request.tool_results
+    assert request.tool_results[-1][2] == "cancelled"
+    assert not output.exists()
+
+
 def test_real_nala_cancel_stops_the_turn(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_nala
 

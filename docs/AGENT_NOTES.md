@@ -605,3 +605,35 @@ when you learn something durable or finish a slice of work. Keep it concise.
   stemming, per-file diversity, context skipping/trimming, adaptive budgets,
   chat-index reuse/refresh, desktop conversation recall, wider history phrasing,
   and late-topic history queries.
+
+## PARTH P3 OCR resilience (Dec 2026)
+
+- Retry and empty-output handling: `_vision_page_call` bounds retries with
+  `OCR_MAX_RETRIES` (default 1 retry) and treats an empty reply as a failure
+  rather than a successful blank page; cancellation (`TurnCancelled` or
+  `cancel_event`) propagates instead of being retried.
+- Dense pages: `OCR_MAX_CONTINUATIONS` raised to 4; a natural stop with an
+  obvious cut-off tail (trailing comma/dash/hyphen or dangling function word)
+  gets at most one extra continuation; hitting the continuation limit appends
+  `[OCR truncated: reached the continuation limit]` and OCR results surface
+  truncated pages instead of silently accepting them.
+- Partial output: `ocr_pdf(..., partial=True)` keeps successful pages and emits
+  explicit `[page N: OCR failed] <reason>` markers, while default all-or-nothing
+  behavior and atomic output writes remain unchanged (an all-failed run still
+  writes nothing). Partial/truncated OCR text is recorded as snippet evidence,
+  not a full read.
+- Progress and cancellation: runtime tool calls expose `state["on_status"]`,
+  `state["cancel_check"]` and `state["cancel_event"]`; `ocr_pdf` reports
+  `OCR page N/M of <file>...` per page and stops between pages/requests on
+  cancellation, returning `ERROR: OCR cancelled; nothing was written.`
+- Renderer diagnostics: `_render_missing_pdf_pages` records per-page
+  `render_error` detail distinguishing missing PyMuPDF (with an actionable
+  `pip install pymupdf` hint), open failures, empty renders, oversize images and
+  render exceptions; `_pdf_ocr_pages` preserves page text/image extraction errors.
+- Auto-indexing: when `ocr_pdf` writes `output=<path>.txt`, it forces a docs
+  reindex of that file (best-effort; the conversion still succeeds if docs are
+  unavailable) so `search_docs`/Study can find the OCR text.
+- Tests added in `tests/test_parth_ocr_pdf.py` and `tests/test_runtime_agents.py`
+  for transient retry, empty replies, continuation limit truncation, natural
+  cut-off continuation, partial markers, cancelled runs, actionable renderer
+  errors, extraction error detail and OCR output indexing.

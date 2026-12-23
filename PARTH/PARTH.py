@@ -1135,10 +1135,14 @@ TOOLS = [
           {"path": "File path"}, ["path"]),
     _tool("ocr_pdf", "Transcribe a scanned or image-only PDF to text using the current "
           "vision-capable model (for example qwen3.5:4b). Pass output=<path>.txt to write "
-          "the complete transcription to a file; omit output to return the text. Never ask "
+          "the complete transcription to a file (also indexed for search_docs); omit "
+          "output to return the text. Set partial='true' to keep successful pages with "
+          "[page N: OCR failed] markers instead of failing the whole PDF. Never ask "
           "the user to upload page images for a PDF - use this tool instead.",
           {"path": "PDF file path",
-           "output": "Optional .txt output file to write every page to"},
+           "output": "Optional .txt output file to write every page to",
+           "partial": "Optional: pass 'true' to keep successful pages with "
+                      "[page N: OCR failed] markers when a page fails"},
           ["path"]),
     _tool("write_file", "Create or overwrite a file anywhere on this PC.",
           {"path": "File path", "content": "Full file content"}, ["path", "content"]),
@@ -1166,7 +1170,9 @@ TOOLS = [
 DISPATCH = {
     "list_files": lambda a: list_files(a.get("path", ".")),
     "read_file": lambda a: read_file(a["path"]),
-    "ocr_pdf": lambda a: ocr_pdf(a["path"], a.get("output", "")),
+    "ocr_pdf": lambda a: ocr_pdf(
+        a["path"], a.get("output", ""),
+        a.get("partial", a.get("allow_partial", False))),
     "write_file": lambda a: write_file(a["path"], a["content"]),
     "run_command": lambda a: run_command(a["command"]),
     "system_info": lambda a: system_info(),
@@ -1189,7 +1195,7 @@ _REQUIRED = {
 _PARAM_ORDER = {t["function"]["name"]: list(t["function"]["parameters"]["properties"]) for t in TOOLS}
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
             "cmd": "command", "directory": "path", "dir": "path", "q": "query",
-            "out": "output", "output_path": "output"}
+            "out": "output", "output_path": "output", "allow_partial": "partial"}
 _NAME_RX = "|".join(sorted(DISPATCH, key=len, reverse=True))
 _PSEUDO_LINE = re.compile(rf"^\s*(?:[$>]\s*|PS[^>\n]*>\s*)?`?({_NAME_RX})\b(.*)$")
 _FENCE = re.compile(r"`{3}[a-zA-Z]*[ \t]*\n?(.*?)(?:`{3}|$)", re.DOTALL)
@@ -1515,6 +1521,10 @@ _PAGE_ONLY_RX = re.compile(r"(?:\[p\d+\]\s*)+\Z")
 # its own line. A substring match demoted any result whose path or body merely
 # contains the word "truncated" to a snippet.
 _CUT_MARKER_RX = re.compile(r"^\.\.\.\[(?:truncated|trimmed)\b", re.M)
+# Partial OCR keeps successful pages but marks failures/truncation explicitly;
+# such a result is a snippet of the PDF, never a full read.
+_OCR_INCOMPLETE_RX = re.compile(
+    r"^(?:\[page \d+: OCR failed\]|\[OCR truncated\b)", re.M)
 
 
 def read_status(text):
@@ -1547,6 +1557,8 @@ def read_status(text):
             return "failed", 0, why
     if _PAGE_ONLY_RX.match(body):
         return "failed", 0, "no extractable text"
+    if _OCR_INCOMPLETE_RX.search(body):
+        return "snippet", len(body), "OCR output has failed or truncated pages"
     if _CUT_MARKER_RX.search(whole):
         return "snippet", len(body), "cut to fit a budget"
     return "full", len(body), ""
@@ -1720,7 +1732,11 @@ def note_tool_evidence(name, args, result, ledger=None):
         match = re.search(r"\((\d[\d,]*) chars,", body)
         if body.startswith("Converted ") and match:
             chars = int(match.group(1).replace(",", ""))
-            ledger.note(args["path"], "tool_read_full", "ocr_pdf", chars)
+            low = body.lower()
+            if "failed page" in low or "truncated page" in low:
+                ledger.note(args["path"], "snippet", "ocr_pdf", chars)
+            else:
+                ledger.note(args["path"], "tool_read_full", "ocr_pdf", chars)
         else:
             status, chars, why = read_status(result)
             if status == "full":
@@ -3225,7 +3241,87 @@ OCR_NUM_CTX = 12288
 OCR_MAX_TOKENS = 1800
 OCR_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 OCR_MAX_IMAGES_PER_PAGE = 8
-OCR_MAX_CONTINUATIONS = 2
+OCR_MAX_CONTINUATIONS = 4
+OCR_MAX_RETRIES = 1
+
+
+class OcrCancelled(Exception):
+    """Raised when a turn cancellation stops OCR between pages."""
+
+
+def _ocr_status(text):
+    """Report OCR progress through the runtime's status hook when present."""
+    cb = state.get("on_status")
+    if callable(cb):
+        try:
+            cb(text)
+        except Exception:
+            pass
+
+
+def _ocr_cancelled_error(exc=None):
+    """True when a cancellation event or cancellation exception stopped OCR."""
+    event = state.get("cancel_event")
+    try:
+        if event is not None and callable(getattr(event, "is_set", None)):
+            if event.is_set():
+                return True
+    except Exception:
+        pass
+    return type(exc).__name__ in ("TurnCancelled", "OcrCancelled")
+
+
+def _ocr_check_cancel():
+    """Raise the runtime's cancellation error (or OcrCancelled) if cancelled."""
+    check = state.get("cancel_check")
+    if callable(check):
+        try:
+            check()
+        except Exception as exc:
+            if _ocr_cancelled_error(exc):
+                raise
+            raise OcrCancelled(str(exc)) from exc
+    if _ocr_cancelled_error():
+        raise OcrCancelled("cancelled by user")
+
+
+def _ocr_flag(value):
+    """Interpret a tool's optional boolean-ish argument."""
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {
+        "1", "true", "yes", "y", "on", "partial", "allow_partial"
+    }
+
+
+_OCR_DANGLING_WORDS = frozenset({
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "is",
+    "of", "on", "or", "that", "the", "to", "was", "were", "with", "without",
+    "but", "if", "than", "then",
+})
+
+
+def _ocr_likely_truncated(text):
+    """Heuristic for OCR text the model stopped naturally mid-page.
+
+    Only obvious cut-off signals count: trailing comma/dash, a hyphenated
+    split word, or a dangling function word on the last line. Bare page
+    numbers and ordinary headings are not treated as truncated.
+    """
+    tail = str(text or "").rstrip()
+    if not tail or tail.endswith(("...", "…")):
+        return False
+    if tail[-1] in ",;:-–—":
+        return True
+    last = tail.rsplit("\n", 1)[-1].strip()
+    if not last:
+        return False
+    if last[-1] in ".!?\"')]}»”’":
+        return False
+    if re.fullmatch(r"[\d\s.,/\-–—]+", last):
+        return False
+    words = re.findall(r"[A-Za-z]+", last.lower())
+    return bool(words and words[-1] in _OCR_DANGLING_WORDS)
 
 
 def _image_suffix(data):
@@ -3260,8 +3356,8 @@ def _render_missing_pdf_pages(p, pages):
     """Render pages that have neither text nor embedded images, if PyMuPDF exists.
 
     PyMuPDF is optional: the packaged runtime relies on pypdf's embedded-image
-    extraction and simply reports that a page cannot be rendered when it is
-    absent, instead of inventing text.
+    extraction and reports an actionable reason per page when it is absent or
+    cannot render instead of inventing text.
     """
     missing = [pg for pg in pages
                if not str(pg.get("text") or "").strip() and not pg.get("images")]
@@ -3273,20 +3369,33 @@ def _render_missing_pdf_pages(p, pages):
         try:
             import fitz as pymupdf
         except ImportError:
+            for pg in missing:
+                pg["render_error"] = (
+                    "PyMuPDF is not installed and the page has no embedded image; "
+                    "install it with 'pip install pymupdf' or use a PDF with page images")
             return
     try:
         doc = pymupdf.open(str(p))
-    except Exception:
+    except Exception as exc:
+        for pg in missing:
+            pg["render_error"] = f"PyMuPDF could not open the PDF to render page: {exc}"
         return
     try:
         for pg in missing:
+            page_no = int(pg["page"])
             try:
-                pix = doc[int(pg["page"]) - 1].get_pixmap(dpi=150)
+                pix = doc[page_no - 1].get_pixmap(dpi=150)
                 data = pix.tobytes("png")
-                if data and len(data) <= OCR_MAX_IMAGE_BYTES:
+                if not data:
+                    pg["render_error"] = "PyMuPDF rendered an empty page image"
+                elif len(data) > OCR_MAX_IMAGE_BYTES:
+                    pg["render_error"] = (
+                        f"rendered page image is {len(data)} bytes "
+                        f"(limit {OCR_MAX_IMAGE_BYTES})")
+                else:
                     pg["images"] = [data]
-            except Exception:
-                continue
+            except Exception as exc:
+                pg["render_error"] = f"PyMuPDF could not render page {page_no}: {exc}"
     finally:
         try:
             doc.close()
@@ -3303,14 +3412,17 @@ def _pdf_ocr_pages(p):
         reader = PdfReader(str(p))
         pages = []
         for i, page in enumerate(reader.pages):
+            text_error = ""
             try:
                 text = page.extract_text() or ""
-            except Exception:
+            except Exception as exc:
                 text = ""
+                text_error = f"could not extract page text: {exc}"
             if text.strip():
                 pages.append({"page": i + 1, "text": tidy_pdf_text(text), "images": []})
                 continue
             images = []
+            image_error = ""
             try:
                 for im in page.images:
                     data = getattr(im, "data", b"") or b""
@@ -3321,9 +3433,14 @@ def _pdf_ocr_pages(p):
                     if (suffix and len(data) <= OCR_MAX_IMAGE_BYTES
                             and len(images) < OCR_MAX_IMAGES_PER_PAGE):
                         images.append(data)
-            except Exception:
-                images = []
-            pages.append({"page": i + 1, "text": "", "images": images})
+            except Exception as exc:
+                image_error = f"could not extract embedded page images: {exc}"
+            entry = {"page": i + 1, "text": "", "images": images}
+            if text_error:
+                entry["text_error"] = text_error
+            if image_error:
+                entry["image_error"] = image_error
+            pages.append(entry)
         _render_missing_pdf_pages(p, pages)
         return pages, ""
     except Exception as e:
@@ -3345,38 +3462,91 @@ def _ocr_response_content(resp):
     return str(content or ""), str(done or "")
 
 
-def _vision_transcribe_page(images, model, caps, page_no, total):
-    """Transcribe one page image with one vision model. Returns (text, error)."""
-    messages = [{"role": "user", "content": OCR_PROMPT, "images": list(images)}]
-    options = {"num_ctx": OCR_NUM_CTX, "temperature": 0.1,
-               "num_predict": OCR_MAX_TOKENS}
-    extra = {"think": False} if "thinking" in (caps or ()) else {}
-    parts = []
-    for attempt in range(OCR_MAX_CONTINUATIONS + 1):
+def _vision_page_call(messages, model, options, extra_box):
+    """One model request with think fallback, bounded retry and empty guard.
+
+    Returns (content, done_reason, error). Empty replies are treated as a
+    transient failure rather than a successful blank page.
+    """
+    last_error = ""
+    attempts = max(1, int(OCR_MAX_RETRIES) + 1)
+    for _attempt in range(attempts):
+        _ocr_check_cancel()
         try:
             try:
                 resp = client.chat(model=model, messages=messages, stream=False,
-                                   options=options, **extra)
+                                   options=options, **extra_box[0])
             except ollama_errors() as e:
-                if extra and "think" in str(e).lower():
-                    extra = {}
+                if extra_box[0] and "think" in str(e).lower():
+                    extra_box[0] = {}
                     resp = client.chat(model=model, messages=messages, stream=False,
                                        options=options)
                 else:
                     raise
         except Exception as e:
-            return "", f"{model}: {e}"
+            _ocr_check_cancel()
+            if _ocr_cancelled_error(e):
+                raise
+            last_error = f"{model}: {e}"
+            continue
         content, done = _ocr_response_content(resp)
-        parts.append(content)
-        if done != "length" or not content.strip():
+        if str(content or "").strip():
+            return str(content), done, ""
+        last_error = f"{model}: empty response"
+    return "", "", last_error
+
+
+def _vision_transcribe_page(images, model, caps, page_no, total):
+    """Transcribe one page image with one vision model. Returns (text, error)."""
+    _ocr_check_cancel()
+    messages = [{"role": "user", "content": OCR_PROMPT, "images": list(images)}]
+    options = {"num_ctx": OCR_NUM_CTX, "temperature": 0.1,
+               "num_predict": OCR_MAX_TOKENS}
+    extra_box = [{"think": False} if "thinking" in (caps or ()) else {}]
+    content, done, err = _vision_page_call(messages, model, options, extra_box)
+    if err:
+        return "", err
+    parts = [content]
+    last = content
+    continuations = 0
+    natural_used = False
+    truncated = False
+    while True:
+        need = done == "length"
+        natural = False
+        if (not need and continuations == 0 and not natural_used
+                and _ocr_likely_truncated("".join(parts))):
+            need = True
+            natural = True
+            natural_used = True
+        if not need:
             break
-        messages.append({"role": "assistant", "content": content})
+        if continuations >= max(0, int(OCR_MAX_CONTINUATIONS)):
+            truncated = True
+            break
+        continuations += 1
+        _ocr_check_cancel()
+        messages.append({"role": "assistant", "content": last})
         messages.append({
             "role": "user",
             "content": ("Continue transcribing from exactly where you stopped. "
                         "Do not repeat text already written and do not add commentary."),
         })
-    return "".join(parts).strip(), ""
+        more, done, err = _vision_page_call(messages, model, options, extra_box)
+        if err:
+            if "empty response" in err:
+                if not natural:
+                    truncated = True
+                break
+            return "", err
+        parts.append(more)
+        last = more
+    text = "".join(parts).strip()
+    if not text:
+        return "", f"{model}: empty response"
+    if truncated:
+        text += "\n[OCR truncated: reached the continuation limit]"
+    return text, ""
 
 
 def _transcribe_page_images(images, page_no, total):
@@ -3397,11 +3567,13 @@ def _transcribe_page_images(images, page_no, total):
     return text, f"vision ({model})", ""
 
 
-def ocr_pdf(path, output=""):
+def ocr_pdf(path, output="", partial=False):
     """Transcribe a scanned/image-only PDF, optionally writing every page to a file.
 
-    All pages must succeed before an output file is written, so an OCR failure
-    can never leave a silently truncated text file behind.
+    By default all pages must succeed before an output file is written, so an
+    OCR failure can never leave a silently truncated text file behind. With
+    partial=True, successful pages are kept and failed pages get explicit
+    ``[page N: OCR failed]`` markers (an all-failed run still writes nothing).
     """
     p = resolve(path)
     if not p.is_file():
@@ -3409,7 +3581,14 @@ def ocr_pdf(path, output=""):
     if p.suffix.lower() != ".pdf":
         return f"ERROR: ocr_pdf only works on PDF files: {p.name}"
     remember_dir(p.parent)
-    pages, err = _pdf_ocr_pages(p)
+    allow_partial = _ocr_flag(partial)
+    try:
+        _ocr_check_cancel()
+        pages, err = _pdf_ocr_pages(p)
+    except Exception as exc:
+        if _ocr_cancelled_error(exc):
+            return "ERROR: OCR cancelled; nothing was written."
+        raise
     if err:
         return f"ERROR: {err}"
     if not pages:
@@ -3417,38 +3596,77 @@ def ocr_pdf(path, output=""):
     texts = {}
     methods = set()
     errors = []
-    for item in pages:
-        number = int(item["page"])
-        plain = str(item.get("text") or "").strip()
-        if plain:
-            texts[number] = plain
-            methods.add("PDF text")
-            continue
-        images = item.get("images") or []
-        if not images:
-            errors.append(f"page {number}: no embedded image and PyMuPDF is not "
-                          "available to render it")
-            continue
-        text, method, why = _transcribe_page_images(images, number, len(pages))
-        if why:
-            errors.append(f"page {number}: {why}")
-            continue
-        texts[number] = text.strip()
-        methods.add(method)
-    if errors:
+    total_pages = len(pages)
+    try:
+        for item in pages:
+            _ocr_check_cancel()
+            number = int(item["page"])
+            _ocr_status(f"OCR page {number}/{total_pages} of {p.name}...")
+            plain = str(item.get("text") or "").strip()
+            if plain:
+                texts[number] = plain
+                methods.add("PDF text")
+                continue
+            images = item.get("images") or []
+            if not images:
+                reasons = []
+                for key in ("text_error", "image_error", "render_error"):
+                    if item.get(key):
+                        reasons.append(str(item[key]))
+                if not reasons:
+                    reasons.append(
+                        "no embedded image and PyMuPDF is not available to render it "
+                        "(install it with 'pip install pymupdf')")
+                errors.append(f"page {number}: " + "; ".join(reasons))
+                continue
+            _ocr_check_cancel()
+            text, method, why = _transcribe_page_images(images, number, total_pages)
+            if why or not str(text or "").strip():
+                errors.append(f"page {number}: {why or 'no text recognized'}")
+                continue
+            texts[number] = text.strip()
+            methods.add(method)
+    except Exception as exc:
+        if _ocr_cancelled_error(exc):
+            return "ERROR: OCR cancelled; nothing was written."
+        raise
+    if errors and (not allow_partial or not texts):
         extra = f" (+{len(errors) - 6} more)" if len(errors) > 6 else ""
         return ("ERROR: OCR failed; nothing was written. "
                 + "; ".join(errors[:6]) + extra)
+    failure_by_page = {}
+    for item in errors:
+        if item.startswith("page "):
+            try:
+                number = int(item.split(":", 1)[0].split()[1])
+                failure_by_page[number] = item.split(":", 1)[1].strip()
+            except (ValueError, IndexError):
+                pass
+    rendered = {}
+    for item in pages:
+        number = int(item["page"])
+        if number in texts:
+            rendered[number] = texts[number]
+        elif number in failure_by_page:
+            rendered[number] = (f"[page {number}: OCR failed] "
+                                f"{failure_by_page[number]}".rstrip())
     blocks = []
     for item in pages:
         number = int(item["page"])
-        text = texts.get(number, "")
+        text = rendered.get(number, "")
         blocks.append(f"[p{number}]\n{text}".rstrip())
     full = "\n\n".join(blocks).strip()
     total_chars = sum(len(texts.get(int(item["page"]), "")) for item in pages)
-    if not full:
+    if not full or not texts:
         return f"ERROR: no text could be read from {p.name}."
     method_label = ", ".join(sorted(methods)) or "OCR"
+    truncated_pages = sorted(n for n, text in texts.items() if "[OCR truncated:" in text)
+    notes = []
+    if errors:
+        notes.append(f"partial: {len(errors)} failed page(s)")
+    if truncated_pages:
+        notes.append("truncated page(s): " + ", ".join(f"p{n}" for n in truncated_pages))
+    note_text = (" (" + "; ".join(notes) + ")") if notes else ""
     if output:
         out_path = resolve(str(output).strip())
         if out_path.is_dir():
@@ -3458,13 +3676,25 @@ def ocr_pdf(path, output=""):
         written = write_file(str(out_path), full + "\n")
         if not written.startswith("Wrote "):
             return written
+        indexed = ""
+        if docs is not None:
+            try:
+                msg = docs_indexing(str(out_path), force=True)
+                if msg.startswith("Indexed "):
+                    indexed = " Indexed for search_docs."
+                else:
+                    first = msg.splitlines()[0] if msg else "unavailable"
+                    indexed = f" (document index: {first})"
+            except Exception as exc:
+                indexed = f" (document index failed: {exc})"
         return (f"Converted {p.name} ({len(pages)} pages, {total_chars} chars, "
-                f"{method_label}) -> {out_path}. {written}")
+                f"{method_label}) -> {out_path}. {written}{note_text}{indexed}")
     budget = max(2000, MAX_TOOL_CHARS - 1000)
     if len(full) <= budget:
-        return full
+        return full + (f"\n\n[Partial OCR: {len(errors)} page(s) failed; "
+                       "the markers above show where.]" if errors else "")
     condensed = condense_pages(
-        [(int(item["page"]), texts.get(int(item["page"]), "")) for item in pages],
+        [(int(item["page"]), rendered.get(int(item["page"]), "")) for item in pages],
         budget=budget,
     )
     return (condensed + f"\n\n[Full text is {len(full)} chars; pass output=<path>.txt "

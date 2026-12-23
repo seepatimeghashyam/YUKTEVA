@@ -2826,6 +2826,14 @@ class AgentsBackend(RuntimeBackend):
                 risk=_risk_for(str(name)),
                 decision=None,
             )
+            prev_hooks = (
+                P.state.get("on_status"),
+                P.state.get("cancel_check"),
+                P.state.get("cancel_event"),
+            )
+            P.state["on_status"] = on_status
+            P.state["cancel_check"] = check_cancel
+            P.state["cancel_event"] = getattr(request, "cancel_event", None)
             try:
                 result = P.call_tool(name, args)
             except TurnCancelled:
@@ -2837,6 +2845,7 @@ class AgentsBackend(RuntimeBackend):
                 )
                 raise
             finally:
+                P.state["on_status"], P.state["cancel_check"], P.state["cancel_event"] = prev_hooks
                 tool_ctx.update(call_id=None, name=None, decision=None)
             if request.is_cancelled():
                 request.emit_tool_result(
