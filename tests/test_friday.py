@@ -17,15 +17,18 @@ def test_real_arguments_run(monkeypatch):
     assert P.call_tool("read_file", {"path": "C:/real.txt"}) == "ok"
 
 
-def test_body_is_not_in_the_cached_prompt(monkeypatch):
+def test_prompt_is_the_assistant_not_the_laptop_body(monkeypatch):
     monkeypatch.setattr(P, "read_persona", lambda: "")
     monkeypatch.setattr(P, "read_memory", lambda: "")
-    monkeypatch.setattr(P, "body_status", lambda: "CPU 1%")
 
     prompt = P.system_prompt()
+    low = prompt.lower()
 
-    assert "MY BODY RIGHT NOW" not in prompt
-    assert P.body_message()["content"] == "[BODY NOW] CPU 1%"
+    assert "mind of this laptop" not in low
+    assert "machine is your body" not in low
+    assert "[body now]" not in low
+    assert "full access" in low and "powershell" in low
+    assert not hasattr(P, "body_message")
 
 
 def test_system_prompt_is_identical_between_turns(monkeypatch):
@@ -57,20 +60,44 @@ def test_system_prompt_forbids_inventing_shared_history(monkeypatch):
     assert "do not invent past" in prompt
 
 
+def test_system_prompt_never_narrates_before_a_tool_runs(monkeypatch):
+    """A reply may not claim a read, a run, or a known value before the tool output."""
+    monkeypatch.setattr(P, "read_persona", lambda: "")
+
+    prompt = P.system_prompt()
+
+    assert "Never narrate before a tool has run" in prompt
+    assert "Call the tool first, then describe the result." in prompt
+
+
+def test_system_prompt_says_when_you_are_not_sure(monkeypatch):
+    """Claims about materials, files, commands, dates, versions or numbers need evidence."""
+    monkeypatch.setattr(P, "read_persona", lambda: "")
+
+    prompt = P.system_prompt()
+
+    assert "You are not reliable on facts you did not establish" in prompt
+    assert "say you are unsure or do not know instead of guessing." in prompt
+
+
 def test_clock_cwd_and_summary_live_in_the_volatile_message(monkeypatch):
-    monkeypatch.setattr(P, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(P, "memory_context", lambda q="": "")
     monkeypatch.setattr(P, "_ram_warning", lambda: "[HOST LOAD] busy")
+    monkeypatch.setattr(P, "auto_web_context", lambda q="": "")
+    monkeypatch.setattr(P, "auto_file_context", lambda q, **k: "")
+    monkeypatch.setattr(P, "auto_chat_context", lambda q="": "")
+    monkeypatch.setattr(P, "body_status", lambda: "CPU 99%; GPU 95% load, 73 C")
     monkeypatch.setitem(P.state, "cwd", "C:/work")
 
-    text = P.context_message([{"role": "user", "content": "hi"}], None,
-                             "we planned the rewrite")["content"]
+    text = P.context_message([{"role": "user", "content": "hi"}],
+                             summary="we planned the rewrite")["content"]
 
     assert "[CLOCK]" in text
     assert "[WORKING DIR] C:/work" in text
     assert "we planned the rewrite" in text
     assert "[HOST LOAD] busy" in text
-    assert text.rstrip().endswith("[BODY NOW] CPU 1%")
+    assert "[BODY NOW]" not in text
+    assert "CPU 99%" not in text and "GPU 95%" not in text
 
 
 def test_compact_keeps_recent_turns(monkeypatch):

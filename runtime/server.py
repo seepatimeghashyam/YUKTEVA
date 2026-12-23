@@ -456,7 +456,7 @@ class RuntimeRequestHandler(BaseHTTPRequestHandler):
     def _route_study(
         self, method: str, segments: list[str], service: RuntimeService
     ) -> None:
-        actions = {"start", "open", "next", "review", "checklist", "grade", "exam", "off"}
+        actions = {"add_subject", "delete_subject", "add_unit", "delete_unit"}
         if len(segments) == 2 or (len(segments) == 3 and segments[2] == "list"):
             if method != "GET":
                 self._method_not_allowed("GET")

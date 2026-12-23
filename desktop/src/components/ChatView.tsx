@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
-  BookOpen,
   Info,
   Loader2,
   RotateCw,
@@ -19,13 +18,11 @@ import type {
   VoiceStatus,
   VoiceTranscription,
 } from '../lib/backend';
-import type { StudyController } from '../lib/useStudy';
 import type { VoiceSpeechState } from '../lib/useVoice';
 import { Composer } from './Composer';
 import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { EmptyState } from './EmptyState';
 import { MessageItem } from './MessageItem';
-import { StudyPanel } from './StudyPanel';
 
 interface ChatViewProps {
   agent: AgentId;
@@ -46,7 +43,6 @@ interface ChatViewProps {
   onResolveApproval: (approvalId: string, decision: 'allow' | 'deny') => void;
   onRetryConnection: () => void;
   onOpenSettings: () => void;
-  study?: StudyController;
   voiceStatus: VoiceStatus | null;
   voiceSpeech: VoiceSpeechState | null;
   speechError: string | null;
@@ -75,7 +71,6 @@ export function ChatView({
   onResolveApproval,
   onRetryConnection,
   onOpenSettings,
-  study,
   voiceStatus,
   voiceSpeech,
   speechError,
@@ -163,7 +158,7 @@ export function ChatView({
       }`}
     >
       {/* Top bar */}
-      <header className="chat-topbar flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-line/80 px-5">
+      <header className="chat-topbar z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-line/80 px-5">
         <div className="flex min-w-0 items-center gap-2.5">
           <h1 className="truncate font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">
             {conversation ? conversation.title : 'New conversation'}
@@ -178,41 +173,11 @@ export function ChatView({
 
         <div className="flex shrink-0 items-center gap-2">
           {contextUsage && <ContextMeter usage={contextUsage} />}
-          {study && (
-            <button
-              type="button"
-              onClick={() => study.setOpen(!study.open)}
-              aria-expanded={study.open}
-              title="Open study mode"
-              className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur transition-colors duration-200 ${
-                study.open
-                  ? isParth
-                    ? 'border-gold/40 bg-gold/10 text-gold'
-                    : 'border-teal/40 bg-teal/10 text-teal'
-                  : 'border-line/80 bg-surface-2/60 text-ink-2 hover:border-line-strong hover:bg-surface-2 hover:text-ink'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              Study
-              {(study.state?.due_total ?? 0) > 0 && (
-                <span
-                  className={`ml-0.5 rounded-full px-1.5 py-[1px] text-[9.5px] font-semibold tabular-nums ${
-                    isParth ? 'bg-gold/20 text-gold' : 'bg-teal/20 text-teal'
-                  }`}
-                  title={`${study.state?.due_total} concept${
-                    study.state?.due_total === 1 ? '' : 's'
-                  } due for review`}
-                >
-                  {study.state?.due_total}
-                </span>
-              )}
-            </button>
-          )}
           <button
             type="button"
             onClick={onOpenSettings}
             title="Open runtime settings"
-            className="flex shrink-0 items-center gap-2 rounded-full border border-line/80 bg-surface-2/60 px-2.5 py-1 text-[11px] font-medium text-ink-2 backdrop-blur transition-colors duration-200 hover:border-line-strong hover:bg-surface-2 hover:text-ink"
+            className="flex shrink-0 items-center gap-2 rounded-full border border-line/80 bg-surface-2/75 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-ink"
           >
             <span className={`h-1.5 w-1.5 rounded-full ${connectionChip.dot}`} />
             {connectionChip.label}
@@ -221,8 +186,8 @@ export function ChatView({
       </header>
 
       {sendError && (
-        <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-6 py-2.5">
-          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-danger">
+        <div className="shrink-0 border-b border-danger/15 bg-danger/[0.07] px-5 py-1.5">
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[11.5px] text-danger">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate" title={sendError}>
               {sendError}
@@ -240,8 +205,8 @@ export function ChatView({
       )}
 
       {speechError && (
-        <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-6 py-2.5">
-          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-danger">
+        <div className="shrink-0 border-b border-danger/15 bg-danger/[0.07] px-5 py-1.5">
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[11.5px] text-danger">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate" title={speechError}>
               {speechError}
@@ -259,8 +224,8 @@ export function ChatView({
       )}
 
       {notice && (
-        <div className="shrink-0 border-b border-gold/20 bg-gold/[0.08] px-6 py-2.5">
-          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[12px] text-ink-2">
+        <div className="shrink-0 border-b border-gold/15 bg-gold/[0.06] px-5 py-1.5">
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[11.5px] text-ink-2">
             <Info className="h-3.5 w-3.5 shrink-0 text-gold" />
             <span className="min-w-0 flex-1 truncate" title={notice}>
               {notice}
@@ -299,7 +264,7 @@ export function ChatView({
         </div>
       ) : status === 'error' ? (
         <div className="flex flex-1 items-center justify-center px-6 py-10">
-          <div className="view-enter w-full max-w-[420px] rounded-2xl border border-danger/20 bg-surface/70 p-6 text-center shadow-2xl">
+          <div className="view-enter w-full max-w-[420px] rounded-2xl border border-danger/20 bg-surface/80 p-6 text-center shadow-[0_18px_44px_-30px_rgba(0,0,0,0.75)]">
             <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-danger/25 bg-danger/10 text-danger">
               <WifiOff className="h-5 w-5" />
             </div>
@@ -347,7 +312,7 @@ export function ChatView({
               className="scroll-stable h-full overflow-y-auto"
               aria-label={`Conversation with ${meta.name}`}
             >
-              <div className="mx-auto w-full max-w-[760px] space-y-6 px-6 py-7">
+              <div className="mx-auto w-full max-w-[760px] space-y-5 px-6 py-6">
                 {messages.map((message) => (
                   <MessageItem
                     key={message.id}
@@ -368,7 +333,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={scrollToLatest}
-                className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-surface-2/95 px-3 py-1.5 text-[11.5px] font-medium text-ink shadow-xl backdrop-blur transition-all duration-200 hover:bg-surface-3 active:scale-95"
+                className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-surface-2 px-3 py-1.5 text-[11.5px] font-medium text-ink shadow-[0_10px_24px_-16px_rgba(0,0,0,0.7)] transition-all duration-150 hover:bg-surface-3 active:scale-95"
               >
                 <ArrowDown className="h-3.5 w-3.5" />
                 Latest
@@ -383,7 +348,6 @@ export function ChatView({
           <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
             <EmptyState
               agent={agent}
-              isMock={isMock}
               onSuggestion={(prompt) => void onSend(prompt)}
             />
           </div>
@@ -391,7 +355,6 @@ export function ChatView({
         </>
       )}
 
-      {study?.open && <StudyPanel study={study} agent={agent} isMock={isMock} />}
     </main>
   );
 }

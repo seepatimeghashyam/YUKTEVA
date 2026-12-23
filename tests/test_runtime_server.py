@@ -423,38 +423,58 @@ def test_parity_routes_attachments_study_models_settings(parity_server_instance,
     status, study = _request(port, "/v1/study")
     assert status == 200
     assert study["subjects"] == []
-    assert study["active"] is None
 
-    status, started = _post_json(port, "/v1/study/start", {"path": str(notes)})
+    status, added = _post_json(
+        port,
+        "/v1/study/add_subject",
+        {"name": "Biology", "folder": str(notes)},
+    )
     assert status == 200
-    assert started["ok"] is True
-    assert started["active"] == {"slug": "notes", "current": 0, "mode": "learn"}
-    assert "Study ready: notes" in started["message"]
+    assert added["ok"] is True
+    subject = added["state"]["subjects"][0]
+    assert subject["name"] == "Biology"
+    assert subject["folder"] == str(notes.resolve())
+    assert subject["folder_exists"] is True
+
+    status, unit = _post_json(
+        port,
+        "/v1/study/add_unit",
+        {"subject_id": subject["id"], "title": "Cells", "file": "unit1.md"},
+    )
+    assert status == 200
+    assert unit["ok"] is True
+    conversation = unit["conversation"]
+    assert conversation["agent"] == "parth"
+    assert conversation["study"] == {
+        "subject_id": subject["id"],
+        "unit_id": unit["state"]["subjects"][0]["units"][0]["id"],
+    }
+    row = unit["state"]["subjects"][0]["units"][0]
+    assert row["file_exists"] is True
+    assert row["conversation_id"] == conversation["id"]
 
     status, listed = _request(port, "/v1/study/list")
     assert status == 200
-    assert [row["slug"] for row in listed["subjects"]] == ["notes"]
-    assert listed["active"]["slug"] == "notes"
-    assert "Study: notes" in listed["status"]
+    assert [s["name"] for s in listed["subjects"]] == ["Biology"]
 
-    status, advanced = _post_json(port, "/v1/study/next", {})
-    assert status == 200
-    assert advanced["active"]["current"] == 1
-    status, graded = _post_json(port, "/v1/study/grade", {"result": "partial", "note": "close"})
-    assert status == 200
-    assert graded["message"].startswith("PARTIAL")
-    status, checklist = _post_json(port, "/v1/study/checklist", {})
-    assert status == 200
-    assert "Revision checklist - notes" in checklist["message"]
-    status, error = _post_json(port, "/v1/study/grade", {"result": 5})
-    assert status == 400
-    assert error["error"]["code"] == "invalid_request"
     status, error = _post_json(port, "/v1/study/nope", {})
     assert status == 404
-    status, off = _post_json(port, "/v1/study/off", {})
+    status, error = _post_json(port, "/v1/study/add_subject", {"name": "X", "folder": str(tmp_path / "missing")})
+    assert status == 400
+    assert error["error"]["code"] == "invalid_request"
+
+    status, removed = _post_json(
+        port,
+        "/v1/study/delete_unit",
+        {"subject_id": subject["id"], "unit_id": row["id"]},
+    )
     assert status == 200
-    assert off["active"] is None
-    assert off["status"] == "Study mode off."
+    assert removed["removed_conversation_ids"] == [conversation["id"]]
+    status, removed = _post_json(
+        port, "/v1/study/delete_subject", {"subject_id": subject["id"]}
+    )
+    assert status == 200
+    assert removed["state"]["subjects"] == []
 
     # -- models and settings -------------------------------------------- #
     monkeypatch.setattr(

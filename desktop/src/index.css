@@ -12,15 +12,15 @@
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace,
     monospace;
 
-  --color-bg: #0d0d10;
-  --color-surface: #131317;
-  --color-surface-2: #19191f;
-  --color-surface-3: #22222b;
-  --color-line: #22222b;
-  --color-line-strong: #343440;
+  --color-bg: #0c0c0f;
+  --color-surface: #121216;
+  --color-surface-2: #18181e;
+  --color-surface-3: #21212a;
+  --color-line: #23232c;
+  --color-line-strong: #363643;
   --color-ink: #f2ede3;
-  --color-ink-2: #b0a99e;
-  --color-ink-3: #7f786f;
+  --color-ink-2: #b5aea3;
+  --color-ink-3: #857e74;
   --color-gold: #e2a355;
   --color-gold-2: #c98532;
   --color-teal: #58b8b1;
@@ -32,13 +32,13 @@
 html.light {
   --color-bg: #f7f7f4;
   --color-surface: #ffffff;
-  --color-surface-2: #f4f4f0;
-  --color-surface-3: #eae9e4;
-  --color-line: #e9e8e3;
-  --color-line-strong: #d3d1ca;
+  --color-surface-2: #f3f3ef;
+  --color-surface-3: #e9e8e3;
+  --color-line: #e7e6e0;
+  --color-line-strong: #cfcdc5;
   --color-ink: #191918;
-  --color-ink-2: #53524d;
-  --color-ink-3: #7c7a73;
+  --color-ink-2: #504f4a;
+  --color-ink-3: #74726b;
   --color-gold: #a45d0d;
   --color-gold-2: #854a07;
   --color-teal: #0e706a;
@@ -175,44 +175,97 @@ html.light {
 /* Ivory: a bright porcelain canvas with airy accent washes and a soft top light. */
 html.light .chat-canvas-parth {
   background:
-    radial-gradient(1100px 520px at 88% -18%, rgba(236, 176, 92, 0.26), transparent 60%),
-    radial-gradient(760px 520px at -12% 112%, rgba(88, 184, 177, 0.14), transparent 62%),
-    radial-gradient(620px 420px at 50% 28%, rgba(255, 255, 255, 0.9), transparent 72%),
-    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f0f0ec 100%);
+    radial-gradient(1000px 480px at 90% -16%, rgba(236, 176, 92, 0.22), transparent 58%),
+    radial-gradient(720px 480px at -10% 112%, rgba(88, 184, 177, 0.12), transparent 60%),
+    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f1f1ed 100%);
 }
 
 html.light .chat-canvas-nala {
   background:
-    radial-gradient(1100px 520px at 88% -18%, rgba(88, 184, 177, 0.24), transparent 60%),
-    radial-gradient(760px 520px at -12% 112%, rgba(236, 176, 92, 0.14), transparent 62%),
-    radial-gradient(620px 420px at 50% 28%, rgba(255, 255, 255, 0.9), transparent 72%),
-    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f0f0ec 100%);
+    radial-gradient(1000px 480px at 90% -16%, rgba(88, 184, 177, 0.21), transparent 58%),
+    radial-gradient(720px 480px at -10% 112%, rgba(236, 176, 92, 0.12), transparent 60%),
+    linear-gradient(180deg, #fcfcfa 0%, #f6f6f3 55%, #f1f1ed 100%);
 }
 
-/* Agent-tinted glow blobs read as warm light in Ivory instead of brown smudges. */
-html.light .ambient-glow-gold {
-  background: #eab066;
+/* Agent card wash: static radial gradients avoid an extra blur compositing layer. */
+.agent-card-parth {
+  background:
+    radial-gradient(
+      150px 90px at 100% 0%,
+      color-mix(in srgb, var(--color-gold) 12%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--color-surface-2) 78%, var(--color-surface));
 }
 
-html.light .ambient-glow-teal {
-  background: #78c9c3;
+.agent-card-nala {
+  background:
+    radial-gradient(
+      150px 90px at 100% 0%,
+      color-mix(in srgb, var(--color-teal) 12%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--color-surface-2) 78%, var(--color-surface));
+}
+
+/* Lightweight halo for the empty-state tile (no blur filter). */
+.empty-halo-gold {
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--color-gold) 34%, transparent) 0%,
+    transparent 68%
+  );
+}
+
+.empty-halo-teal {
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--color-teal) 34%, transparent) 0%,
+    transparent 68%
+  );
+}
+
+html.light .empty-halo-gold {
+  background: radial-gradient(circle, rgba(234, 176, 102, 0.45) 0%, transparent 68%);
+}
+
+html.light .empty-halo-teal {
+  background: radial-gradient(circle, rgba(120, 201, 195, 0.45) 0%, transparent 68%);
 }
 
 .composer-shell {
-  border: 1px solid color-mix(in srgb, var(--color-line-strong) 88%, transparent);
-  background: color-mix(in srgb, var(--color-surface-2) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line-strong) 76%, transparent);
+  background: color-mix(in srgb, var(--color-surface-2) 94%, transparent);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.03) inset,
-    0 20px 44px -26px rgba(0, 0, 0, 0.95);
+    0 14px 34px -26px rgba(0, 0, 0, 0.85);
   transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease,
-    background-color 0.2s ease;
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
 }
 
+/* Opaque-ish topbar: avoids a full-width backdrop filter repainting on scroll. */
 .chat-topbar {
-  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
-  backdrop-filter: blur(16px) saturate(1.15);
+  position: relative;
+  background: color-mix(in srgb, var(--color-bg) 94%, transparent);
+  box-shadow: 0 8px 18px -18px rgba(0, 0, 0, 0.85);
+}
+
+.chat-topbar::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  z-index: 5;
+  height: 10px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-bg) 42%, transparent),
+    transparent
+  );
 }
 
 .user-bubble {
@@ -228,7 +281,12 @@ html.light .ambient-glow-teal {
 }
 
 html.light .chat-topbar {
-  background: color-mix(in srgb, #fafaf7 76%, transparent);
+  background: color-mix(in srgb, #fafaf7 95%, transparent);
+  box-shadow: 0 8px 18px -20px rgba(48, 42, 32, 0.28);
+}
+
+html.light .chat-topbar::after {
+  background: linear-gradient(to bottom, rgba(247, 247, 244, 0.42), transparent);
 }
 
 html.light .user-bubble {
@@ -240,48 +298,40 @@ html.light .user-bubble {
 }
 
 .composer-parth:focus-within {
-  border-color: color-mix(in srgb, var(--color-gold) 55%, var(--color-line-strong));
+  border-color: color-mix(in srgb, var(--color-gold) 38%, var(--color-line-strong));
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--color-gold) 10%, transparent),
-    0 18px 40px -24px rgba(0, 0, 0, 0.9);
+    0 0 0 2px color-mix(in srgb, var(--color-gold) 8%, transparent),
+    0 12px 30px -24px rgba(0, 0, 0, 0.85);
 }
 
 .composer-nala:focus-within {
-  border-color: color-mix(in srgb, var(--color-teal) 55%, var(--color-line-strong));
+  border-color: color-mix(in srgb, var(--color-teal) 38%, var(--color-line-strong));
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--color-teal) 10%, transparent),
-    0 18px 40px -24px rgba(0, 0, 0, 0.9);
+    0 0 0 2px color-mix(in srgb, var(--color-teal) 8%, transparent),
+    0 12px 30px -24px rgba(0, 0, 0, 0.85);
 }
 
 html.light .composer-shell {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: #dcd9d1;
+  background: rgba(255, 255, 255, 0.96);
+  border-color: #dedbd3;
   box-shadow:
-    0 18px 40px -28px rgba(48, 42, 32, 0.34),
-    0 2px 8px rgba(48, 42, 32, 0.05),
+    0 14px 34px -28px rgba(48, 42, 32, 0.28),
+    0 2px 6px rgba(48, 42, 32, 0.04),
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 html.light .composer-parth:focus-within {
-  border-color: color-mix(in srgb, var(--color-gold) 36%, var(--color-line-strong));
+  border-color: color-mix(in srgb, var(--color-gold) 28%, var(--color-line-strong));
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--color-gold) 8%, transparent),
-    0 16px 36px -28px rgba(48, 42, 32, 0.34);
+    0 0 0 2px color-mix(in srgb, var(--color-gold) 6%, transparent),
+    0 12px 28px -26px rgba(48, 42, 32, 0.28);
 }
 
 html.light .composer-nala:focus-within {
-  border-color: color-mix(in srgb, var(--color-teal) 36%, var(--color-line-strong));
+  border-color: color-mix(in srgb, var(--color-teal) 28%, var(--color-line-strong));
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--color-teal) 8%, transparent),
-    0 16px 36px -28px rgba(48, 42, 32, 0.34);
-}
-
-.ambient-glow-gold {
-  background: var(--color-gold);
-}
-
-.ambient-glow-teal {
-  background: var(--color-teal);
+    0 0 0 2px color-mix(in srgb, var(--color-teal) 6%, transparent),
+    0 12px 28px -26px rgba(48, 42, 32, 0.28);
 }
 
 /* ---------------------------------------------------------------------------
@@ -392,15 +442,19 @@ html.light .composer-nala:focus-within {
 
 .markdown-body blockquote {
   margin: 0.8rem 0;
-  padding: 0.55rem 0.9rem;
-  border-left: 2px solid color-mix(in srgb, var(--color-gold) 65%, transparent);
+  padding: 0.6rem 0.95rem;
+  border-left: 2px solid color-mix(in srgb, var(--color-gold) 60%, transparent);
   border-radius: 0 10px 10px 0;
-  background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  background: color-mix(in srgb, var(--color-surface-2) 58%, transparent);
   color: var(--color-ink-2);
 }
 
 .markdown-body blockquote p {
   margin: 0;
+}
+
+.markdown-body blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 .markdown-body hr {
@@ -420,35 +474,67 @@ html.light .composer-nala:focus-within {
   overflow-wrap: anywhere;
 }
 
+.markdown-table-wrap {
+  max-width: 100%;
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-surface-2) 28%, transparent);
+  overscroll-behavior-x: contain;
+}
+
 .markdown-body table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
   line-height: 1.55;
+  font-variant-numeric: tabular-nums;
 }
 
 .markdown-body th {
   text-align: left;
   font-weight: 600;
   color: var(--color-ink-2);
-  padding: 0.5rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--color-line-strong);
+  background: color-mix(in srgb, var(--color-surface-2) 72%, transparent);
   white-space: nowrap;
 }
 
 .markdown-body td {
-  padding: 0.5rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--color-line);
   vertical-align: top;
+}
+
+.markdown-body tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--color-surface-2) 28%, transparent);
 }
 
 .markdown-body tr:last-child td {
   border-bottom: 0;
 }
 
+html.light .markdown-body :not(pre) > code {
+  border-color: #e2dfd6;
+  background: #f7f5f0;
+}
+
+html.light .markdown-body th {
+  background: #f3f2ee;
+}
+
+html.light .markdown-body tr:nth-child(even) td {
+  background: rgba(243, 242, 238, 0.45);
+}
+
 .markdown-body img {
   max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--color-line) 88%, transparent);
   border-radius: 12px;
+  background: var(--color-surface-2);
+  vertical-align: middle;
 }
 
 .markdown-body .katex {

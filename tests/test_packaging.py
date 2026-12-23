@@ -53,16 +53,16 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     assert "console=True" in spec
     assert "upx=False" in spec
     # Optional core integrations are probed, never required at build time.
-    for name in ("ollama", "psutil", "ddgs"):
+    for name in ("ollama", "psutil", "ddgs", "pypdf", "PIL"):
         assert f'find_spec("{name}")' in spec
-    # Heavy voice/STT extras and unrelated server/image stacks stay out.
+    # Heavy voice/STT extras and unrelated server stacks stay out. Pillow is
+    # kept: pypdf needs it to extract scanned page images for OCR.
     for excluded in (
         "pyttsx3",
         "sherpa_onnx",
         "faster_whisper",
         "av",
         "numpy",
-        "PIL",
         "grpc",
         "fastapi",
         "uvicorn",

@@ -1134,7 +1134,7 @@ pub async fn runtime_study_action(
   on_blocking(move || {
     if !matches!(
       action.as_str(),
-      "start" | "open" | "next" | "review" | "checklist" | "grade" | "exam" | "off"
+      "add_subject" | "delete_subject" | "add_unit" | "delete_unit"
     ) {
       return Err(BridgeError::new("invalid_request", "Unknown study action."));
     }

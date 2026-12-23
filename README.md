@@ -118,7 +118,7 @@ knowledge management. Highlights:
   is tainted so commands/writes still require approval.
 - **Personality:** [`PARTH/persona.md`](PARTH/persona.md) and `/vibe`
   presets (`peer`, `warm`, `copilot`, `dry`, `mentor`).
-- **Terminal commands:** `/body`, `/persona`, `/vibe`, `/think`, `/model`,
+- **Terminal commands:** `/persona`, `/vibe`, `/think`, `/model`,
   `/ctx`, `/memory`, `/chats`, `/image`, `/screen`, `/study`, `/unload`.
 - **Voice:** optional local speech-to-text with faster-whisper and
   offline/OS text-to-speech through `PARTH/stt.py` and `PARTH/tts_speak.py`.

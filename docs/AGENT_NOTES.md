@@ -5,7 +5,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
 
 ## Repo layout (quick map)
 
-- `PARTH/PARTH.py` — conversational agent core, tools, vision/study/docs helpers.
+- `PARTH/PARTH.py` — conversational agent core, tools, vision/OCR/docs helpers.
 - Legacy browser UI (`PARTH/parth_ui.py` + `PARTH/chat.html`) was retired;
   PARTH turn tests drive the production runtime loop through
   `tests/parth_turn_harness.py` (`turn_harness` fixture).
@@ -28,13 +28,13 @@ when you learn something durable or finish a slice of work. Keep it concise.
   - `src/lib/markdownMath.ts` — pure `normalizeMathDelimiters` helper with no
     markdown/React imports (safe for startup and tests).
   - `src/lib/useStudy.ts`, `src/lib/useRuntimeSettings.ts` — lazy view-open
-    controllers for study and model/runtime settings.
+    controllers for study subjects/units and model/runtime settings.
   - `src-tauri/src/runtime_bridge.rs` — token-safe Rust bridge to sidecar HTTP/SSE.
   - `src-tauri/src/lib.rs` — Tauri command registration/permissions.
-  - `src/App.tsx` — app state, sections (`chat`, `settings`), send/stream wiring,
-    sidebar collapse, upload/delete/study/model hooks.
+  - `src/App.tsx` — app state, sections (`chat`, `study`, `settings`), send/stream
+    wiring, sidebar collapse, upload/delete/study/model hooks.
   - `src/components/` — `ChatView`, `Composer`, `MessageItem`, `SettingsView`,
-    `StudyPanel`, `ContextMeter`, `MarkdownRenderer`, `NavRail`,
+    `StudyView`, `ContextMeter`, `MarkdownRenderer`, `NavRail`,
     `ConversationSidebar`.
 - `shared/` — guard, reliability, turn/operation journals.
 - `docs/RUNTIME_PROTOCOL.md` — frozen v1 contract + additive routes.
@@ -90,16 +90,25 @@ when you learn something durable or finish a slice of work. Keep it concise.
   - `AgentsBackend` lazily prunes unreferenced uploads older than 30 days on
     startup and (throttled) before uploads; referenced message attachments stay.
   - `_configure_parth_dirs(P, data_root)` points `P.DATA_DIR`, `P.CHATS_DIR`,
-    `P.STUDY_DIR`, `P.UPLOADS_DIR`, memory/docs/log paths at
-    `data_root/parth/.jarvis/...`.
+    `P.UPLOADS_DIR`, memory/docs/log paths at `data_root/parth/.jarvis/...`
+    (no `P.STUDY_DIR`; old Study Mode is gone).
   - `AgentsBackend` persists prefs in `<data_dir>/desktop_settings.json`:
-    `{model, tools, think, think_ok, study}`. Model preference overrides env
-    defaults; `set_model` validates installed and resets `think_ok`;
+    `{model, tools, think, think_ok, cwd, confirm}`. Model preference overrides
+    env defaults; `set_model` validates installed and resets `think_ok`;
     `update_settings(think=True)` resets `think_ok`.
+  - `StudyStore` persists `<data_dir>/study_subjects.json` (subjects with
+    `{id, name, folder, created_at, updated_at, units}`, units with `{id, title,
+    file, conversation_id, created_at, updated_at}`). `study_action` manages
+    subjects/units and their PARTH unit conversations (additive `study` metadata).
+  - `ConversationStore` retains compact tool digests per conversation via
+    `append_tool_notes`/`tool_notes` (cap 8000 chars, 900/note; excluded from
+    export/import) so `_parth_loop` replays `[EARLIER TOOL RESULTS]` into later
+    turns.
   - `_run_parth` acquires `_SESSION_LOCK`, enters `P.reliability.turn_scope`,
-    applies prefs (`tools`, `think`, `model`, `study`) to `P.state`, syncs study
-    progress/`think_ok` back in `finally`, swaps `P.client` for a cancel-aware
-    wrapper, then `_parth_loop`.
+    applies prefs (`tools`, `think`, `model`, `cwd`) to `P.state`; study-unit
+    turns use the subject folder as cwd without overwriting the saved global
+    cwd, syncs `think_ok` back in `finally`, swaps `P.client` for a cancel-aware
+    wrapper, then `_parth_loop` with study context/prior tool notes.
   - `_parth_loop` honors `P.state["tools"]` (skips auto contexts/clear, appends
     legacy `[TOOLS OFF]` block, passes `tools=P.TOOLS if tools_on else None`).
     First image attachment sets `image`/`image_name` and `P.guard.mark` when
@@ -107,8 +116,8 @@ when you learn something durable or finish a slice of work. Keep it concise.
     Screen capture (`P.auto_image_for`) is intentionally not called.
   - `_run_nala` appends an honest `[IMAGE] ... cannot read images.` text note
     when attachments exist; never sends image bytes.
-  - Study actions lazily call PARTH helpers under `_SESSION_LOCK`, configure dirs,
-    set `P.state["cwd"] = _workspace_root()`.
+  - Study actions only read/write `StudyStore` and `ConversationStore`; they do
+    not call old PARTH Study Mode helpers.
 - `runtime/server.py`: `_route` dispatch; `_route_voice`, `_route_attachments`,
   `_route_study`, `_route_models`, `_route_settings`; `do_DELETE` + conversation
   route allows `GET, DELETE` (others `405` with `Allow: GET, DELETE`).
@@ -148,10 +157,10 @@ when you learn something durable or finish a slice of work. Keep it concise.
     name, requires valid image signature, writes timestamp+uuid prefix under
     `UPLOADS_DIR`; `image_bytes(name)` refuses traversal; `expand_images(messages)`
     uses `P.can_see_images()`; `MAX_IMAGE_BYTES` = 12 MiB.
-  - Study (~2820-3608): `STUDY_EXTS`, `STUDY_INTERVALS=[1,3,7,16,35,70]`;
-    `study_list/start/open/next/review/checklist/grade_current/set_study_exam/off`
-    via `P.STUDY_DIR/*.json`; active session dict `{slug, current, mode}`;
-    `study_prompt` is injected by `context_message` from `P.state["study"]`.
+  - Old Study Mode (~2820-3608) removed: no `STUDY_DIR`, `study_*` helpers,
+    `study_update` tool, `[STUDY MODE]` prompt or `/study` command remain.
+    `STUDY_EXTS`/`_extract_pages`/`_chunk_pages` are kept for docs/OCR only.
+    New Study workspace lives in runtime `StudyStore` + desktop `StudyView`.
   - Models/settings (~3679-3707, ~4563): `P.unload_model()`, `P.list_models()` ->
     `[{name,size,params,family}]`, `P.model_capabilities()`, `P.can_see_images()`;
     `context_message` (~4627) adds `[VISION]` when any message has `image`, and
@@ -161,7 +170,8 @@ when you learn something durable or finish a slice of work. Keep it concise.
 
 - `desktop/src/lib/backend.ts`:
   - Interfaces: `Attachment`, `AttachmentUploadResult`, `StudyState`,
-    `StudyActionResult`, `ModelsState`, `RuntimeSettings`, `ModelUnloadResult`,
+    `StudySubject`, `StudyUnit`, `StudyConversationLink`, `StudyActionResult`,
+    `ModelsState`, `RuntimeSettings`, `ModelUnloadResult`,
     `MessageUsage`, `Message`, `Conversation`, `SendMessageInput`,
     `BackendAdapter`, voice types.
   - Normalizers: `normalizeMessage`, `normalizeUsage`, `normalizeAttachment`,
@@ -180,10 +190,12 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - `desktop/src/App.tsx`: state for conversations/messages/sections; optimistic user
   message creation on send (with attachments, empty-text-with-image allowed);
   `backend.sendMessage`; stream events through `chatEvents.applyWireEvent`;
-  sections rendered `chat`/`settings`; `handleAttachFile`; conversation deletion
-  (close stream, clear cursors/turns, select next or new); sidebar collapse
-  persisted in `localStorage` key `yukteva.sidebar.collapsed` and `Ctrl+B`;
-  study and model/runtime controllers fetched lazily on panel/settings open.
+  sections rendered `chat`/`study`/`settings`; `handleAttachFile`; conversation
+  deletion (close stream, clear cursors/turns, select next or new); sidebar
+  collapse persisted in `localStorage` key `yukteva.sidebar.collapsed` and
+  `Ctrl+B`; study and model/runtime controllers fetched lazily on view/settings
+  open. Study conversations are hidden from the normal sidebar/auto-select and
+  send through PARTH using the selected unit subchat.
 - `Composer.tsx`: textarea, send/stop, voice mic + status, single-image attach
   button/file input, paste/drop handling with drag overlay, preview/remove/upload
   state and honest errors.
@@ -198,18 +210,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - `SettingsView.tsx`: theme, agent, connection, runtime sidecar, voice sections,
   plus model/runtime section via `modelSettings` controller prop (model select +
   Use model, tools/think switches, unload, error/message feedback).
-- `StudyPanel.tsx`: right-side drawer in `ChatView` (toggle button in top bar
-  with additive due-count badge `due_total`) with status, active actions
-  (next/review/checklist/grade/exam/off), subjects with Open and per-subject
-  `due` counts, and Start subject form; disabled/honest in mock. `useStudy.ts`
-  fetches study state once when the runtime becomes ready (no polling) and
-  refreshes after actions.
+- `StudyView.tsx`: separate Study section opened from `NavRail` (not the normal
+  chat view). Left pane has folder-linked subject headings, unit subchats
+  (optional linked file) and add/delete actions; right pane hosts the selected
+  unit's `ChatView`. Missing folders/files show honest warnings; browser mock
+  is labeled/disabled. `useStudy.ts` lazily refreshes `GET /v1/study` and runs
+  `POST /v1/study/{action}` without polling.
 - `ConversationSidebar.tsx`: conversation list with search filter, inline
   rename (save/cancel/Escape, empty-title guard, honest error banner),
   export/import buttons (`conversationTransfer.ts` validates import JSON and
   downloads exports via a revoked object URL), inline two-step delete
   confirmation, collapse/expand buttons, collapsed narrow strip with new-chat.
-- Tests: `desktop/src/**/*.test.ts(x)` (vitest; currently 11 files, 104 tests).
+- Tests: `desktop/src/**/*.test.ts(x)` (vitest; currently 11 files, 106 tests).
   Run `npm run check`, `npm test`, `npm run build` from `desktop/`.
 
 ## Conventions / gotchas
@@ -231,7 +243,8 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - Uploaded images live under `P.UPLOADS_DIR` (`data_dir/parth/.jarvis/uploads`) so
   `P.image_bytes(name)` / `expand_images` can read them. Stored filename must be
   passed as `image`; original display label as `image_name`.
-- Legacy study `active` is `{slug, current, mode}`; `P.study_status` expects that.
+- Old Study Mode (`/study`, SRS schedule, `study_update`) was removed; do not
+  reintroduce `P.STUDY_DIR`/`P.state["study"]`/`study_prompt`.
 - Only one image per turn matches PARTH's `expand_images` (single `image` key).
   Keep the composer single-image (replace existing) unless PARTH is extended.
 - Installed app rebuild after frontend/runtime changes:
@@ -265,9 +278,27 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - PARTH model reverted to `qwen3.5-9b-text` (`NUM_CTX = 32768`); `qwythos-9b-v2`
   was removed because it confabulated paths/file names in tool loops.
 - Tests updated: body-prompt removal, `/docs` desktop routing, search_docs snippet
-  char counts, needs_web cases; full suite 1111 passed / 2 skipped; Ruff clean.
-- Known remaining: streamed hallucinated narration can still reach the UI before a
-  native tool call is detected; desktop only routes `/docs`, not all slash commands.
+  char counts, needs_web cases.
+- PARTH reliability batch (model kept at `qwen3.5-9b-text`, 32K):
+  - Desktop `_parth_loop` buffers tool-enabled rounds; pre-tool narration is dropped
+    when a native or textual tool call is detected, plain chat emits the settled reply
+    once, and tools-off keeps streaming.
+  - `system_prompt()` grounding rules: never narrate before a tool has run; say you
+    are unsure instead of guessing when facts lack tool/document evidence.
+  - `PARTH/docs.py::search`: AND-first ranking with OR fallback, dedupe by
+    `(path, page, text)`, `docs_lookup` and `_retrieve_block` budgets 6000 chars.
+  - Desktop slash commands `/think`, `/ctx`, `/vibe`, `/memory`, `/cd`, `/confirm`,
+    `/speak` route through `PARTH.parth_command` without calling the model; `/docs`
+    keeps `docs_command`. `think`, `confirm` and `cwd` persist in
+    `desktop_settings.json` so they survive per-turn state seeding. `/speak` explains
+    the desktop voice controls instead of faking a toggle.
+  - Tests: `test_runtime_agents.py` (narration suppression, buffered chat, slash
+    routing + persisted confirm/cwd), `test_friday.py` (grounding prompt rules),
+    `test_docs.py` (AND-first/OR fallback/dedupe/budget), `test_friday_console.py`
+    (`parth_command` unit coverage). Full Python suite 1066 passed / 2 skipped;
+    Ruff clean; desktop `check`/`test` (104 tests)/`build` pass; app rebuilt,
+    reinstalled and relaunched.
+- Known remaining: optional sampling tuning (temperature/top_p/top_k) deferred.
 
 - Done and pushed (`605527b`, branch `feat/context-usage-and-legacy-parity`):
   context usage meter (backend usage -> wire `message.done.usage` -> persisted
@@ -387,6 +418,28 @@ when you learn something durable or finish a slice of work. Keep it concise.
     frontend 105 tests across 11 files; `npm run check`/`npm run build` clean.
     App rebuilt, reinstalled and relaunched.
 
+- Batch 7 done (scanned PDF OCR):
+  - `PARTH/PARTH.py` adds the `ocr_pdf` tool: `read_file` keeps pypdf text
+    extraction and now returns an explicit `no extractable text` hint pointing
+    at `ocr_pdf` when every PDF page is image-only; `_pdf_ocr_pages` extracts
+    embedded page images with pypdf (optional PyMuPDF render fallback),
+    `_vision_transcribe_page` sends each page image to the active
+    vision-capable model (with continuation when `done_reason=length`), and
+    `ocr_pdf` writes all pages to `output=<path>.txt` only if every page
+    succeeds (no partial overwrite). It uses only the active model: text-only
+    models such as `qwen3.5-9b-text` are refused honestly with a switch hint,
+    so two models are never loaded at once on a small laptop.
+  - Tool wiring: `TOOLS`/`DISPATCH`/`_REQUIRED`, `label_result`/`read_status`
+    evidence for `ocr_pdf`, taint/output approval handling in `call_tool`, and
+    `shared/guard.py` protects both input and output paths. System prompt and
+    tool description tell PARTH to OCR scanned PDFs instead of asking for page
+    screenshots.
+  - Packaging: `pypdf` + `Pillow` added to `requirements.txt`; Pillow removed
+    from PyInstaller excludes and probed in the spec so the frozen runtime can
+    extract scanned page images.
+  - Tests: `tests/test_parth_ocr_pdf.py` plus packaging updates. Verification:
+    `1083 passed, 2 skipped`; Ruff clean.
+
 ## Research backlog / ideas (validate before implementing)
 
 - Attachment pruning: prune unreferenced uploads older than N days (mirror legacy
@@ -403,3 +456,98 @@ when you learn something durable or finish a slice of work. Keep it concise.
   beyond current set, prompt cache hit indicators, model memory/VRAM status,
   better error recovery for Ollama offline, attachment drag-overlay (implemented),
   study due-count badges, streaming markdown performance profiling.
+
+## Study workspace + PARTH memory work log (Dec 2026)
+
+### Code map captured once (do not re-read whole files; update below when structure changes)
+- `PARTH/PARTH.py` old Study Mode:
+  - globals: `STUDY_DIR` (l.140), `state["study"]`/`state["study_subject"]` (l.163), `study_update` tool (l.1167/1185/1193), tool schema.
+  - helpers: `STUDY_EXTS` (l.2858, still used by docs/OCR), `_study_slug`, `_study_*`, `study_*` (l.3383-3911), `wants_explanation`/`study_yields` (l.3535/3624), `parse_exam_date` (l.3464).
+  - `context_message(messages=None, study=None, summary=None, ledger=None)` (l.4930) appends `study_prompt(study, query)` at l.4965.
+  - `system_prompt` (l.4974) has study bullet l.5003-5004; grounding bullets follow l.5005-5030.
+  - slash wiring: `_slash_study` l.5617, `_SLASH["/study"]` l.5704, `_DESKTOP_EXTRA_COMMANDS` l.5717, `desktop_slash_command` `/study` branch l.5764, `_DESKTOP_COMMANDS` l.5719, `parth_command` `/study` l.5764, console `state["study_subject"]` l.5887.
+  - `stream_reply` calls `context_message(messages, state.get("study"), state["summary"], ledger)` l.5247.
+- `runtime/agents_backend.py`:
+  - `_configure_parth_dirs` creates `jarvis/study` l.1446, sets `P.STUDY_DIR` l.1453.
+  - prefs `_DEFAULT_PREFS` l.1596 includes `study: None`; `_normalise_prefs` l.1607; `_sync_parth_prefs_after_turn` l.1721 saves study position.
+  - old `study_state` l.1881 / `study_action` l.1918 (start/open/next/review/checklist/grade/exam/off).
+  - `ConversationStore`: public conv view l.633 (`id,title,agent,created_at,updated_at,preview,message_count`); `create_conversation(agent,title)` l.669; export/import l.712-826; `agent_history` l.878 (only completed user/assistant text); `append_user_message` l.960; assistant/tool recorders l.1002-1119; `record_delta` etc.
+  - `ConversationStore` constructor uses `self.path` (`conversations.json`), `self._data["conversations"]`, `_save_locked` atomic.
+  - `start_turn` l.2196: reads history -> append user -> start assistant -> lock -> runner/_run_parth -> finish done/error/stopped.
+  - `_parth_desktop_command` l.2277 routes `_DESKTOP_EXTRA_COMMANDS`.
+  - `_run_parth` l.2305: sets cwd from prefs/workspace, confirm, tools, model, think, study state from prefs l.2367-2376; turn_scope; calls `_parth_loop`; finally `_sync_parth_prefs_after_turn`.
+  - `_parth_loop` l.2406: handles /docs and `_DESKTOP_COMMANDS`, `compact_with(list(history), "")`, appends user entry, tool wrappers `run_tool`/`call_tool`, `emit_tool_call/result`, TurnPolicy. Calls `P.context_message(cont/msgs, P.state.get("study"), summary, ledger)` l.2571/2619. Tool loop l.2614-2734; `note_tool_evidence(name,args,result,ledger)` l.2730; trace + `msgs.append(tool)` l.2734; final reply/usage l.2736-2772.
+- `runtime/server.py` `_route`: `/v1/study` at l.338 -> `_route_study` l.456 (GET state; POST actions `start,open,next,review,checklist,grade,exam,off`; also GET list).
+- `runtime/service.py` study_state/study_action l.312-316 delegate to backend.
+- `runtime/backend.py` base contract study_state/study_action l.162-165.
+- Desktop:
+  - `App.tsx`: `Section = 'chat' | 'settings'` l.33; `activeConversation` from `activeByAgent` l.163; `agentConversations` l.169; `useStudy(status ready && runtimeReady)` l.190; `loadConversations` auto-selects latest owned conversation l.338 (must exclude study); `handleSend` creates conversation if none, uses `activeByAgentRef`, agent closure l.779; `handleSelectAgent` sets section chat l.1016; render NavRail + chat/settings l.1191-1281.
+  - `NavRail.tsx`: props section `'chat'|'settings'`, agent buttons, theme, settings button.
+  - `ChatView.tsx`: already no study button? grep showed only l.181-206 and l.394 (`study` prop, StudyPanel) — check when editing; `StudyPanel` old overlay file to delete.
+  - `useStudy.ts`: old controller with `open/setOpen`; runs `backend.studyState()/studyAction()`; refresh on enabled.
+  - `backend.ts`: study types l.21-52; interface studyState/studyAction l.350-351; normalizers l.600-655; Tauri adapter l.1051-1062; mock adapter l.1639-1651 (rejects with mock_preview style).
+  - Rust `runtime_bridge.rs`: STUDY_TIMEOUT l.53; commands l.1116-1155; allowed action list inside `runtime_study_action`; registered in `lib.rs` l.69-70.
+- Tests referencing old study: `tests/test_friday_study.py`, `tests/test_friday_study_yield.py`, `tests/test_runtime_agents.py`, `desktop/src/components/ui.test.tsx`, `desktop/src/lib/backend.test.ts` (grep before editing; replace/remove old-mode cases, add new StudyStore/tool-notes tests).
+
+### Storage / API decisions (implement here, keep single source)
+- New `StudyStore` persisted at `<data_dir>/study_subjects.json`:
+  - subject `{id, name, folder, created_at, updated_at, units: [...]}`
+  - unit `{id, title, file, conversation_id, created_at, updated_at}`
+- Additive conversation field `study: {subject_id, unit_id}`; public conversation includes it only when present; export/import drop it.
+- `GET /v1/study` -> `{ok: true, subjects: [...]}` (subjects include `folder_exists`, units include `file_exists` when file set).
+- `POST /v1/study/{action}` actions: `add_subject(name, folder)`, `delete_subject(subject_id)`, `add_unit(subject_id, title, file?)`, `delete_unit(subject_id, unit_id)`; returns `{ok, message, state, conversation?, removed_conversation_ids?}`.
+- Study unit conversations are PARTH conversations whose turn cwd is the subject folder; study context injected per turn (subject, folder, unit, linked file, grounding + visuals guidance). Normal chat sidebar hides `conversation.study`.
+- Tool-result retention: `ConversationStore.append_tool_notes/tool_notes` (cap ~8k chars, newest kept); `_parth_loop` stores short digest per non-duplicate tool result and injects `[EARLIER TOOL RESULTS]` block into context each turn via `context_message(..., tool_notes=...)`.
+- Remove old study fields/prompt/tool/commands/functions from PARTH and runtime; keep `STUDY_EXTS` + `_extract_pages` for docs/OCR (rename not needed).
+
+### Completed (Study workspace replacement, Dec 2026)
+- Old Study Mode deleted end-to-end: PARTH helpers/tool/prompt/`/study`/`STUDY_DIR`/state,
+  NALA old study code, `shared/guard.py` `study_update`, conftest monkeypatches,
+  old `tests/test_study.py` + parity cases, old desktop `StudyPanel.tsx`.
+- New runtime: `StudyStore` at `<data_dir>/study_subjects.json`; additive
+  conversation `study` field; `GET /v1/study` + `POST /v1/study/{add_subject,
+  delete_subject,add_unit,delete_unit}`; `add_unit` creates the PARTH unit
+  subchat. Study turns use subject folder cwd (`P.state["cwd"]`) without
+  overwriting saved global cwd, inject `[STUDY WORKSPACE - folder sandbox]`
+  with folder/unit/linked file + grounding/visual guidance, and reuse
+  `[EARLIER TOOL RESULTS]` persisted via `ConversationStore.append_tool_notes`
+  (8000-char cap, 900/note; omitted from export/import).
+- New desktop: `StudyView.tsx` section reached from `NavRail` (not inside normal
+  chats), folder-linked subject headings, unit subchats with optional linked
+  file, add/delete actions, missing-folder/file warnings, mock preview honest and
+  disabled; normal sidebar/auto-select filters `.study` conversations; ChatView
+  reuses existing streaming/composer for the selected unit.
+- PARTH prompt: grounding rule for earlier tool results, no invented reads/facts,
+  and visual guidance (compact Markdown tables, numbered worked steps, LaTeX via
+  existing `MarkdownRenderer`/KaTeX; no fragile renderer changes).
+- MATHS UNIT 5 review: old chat `conv-78d94f57447744e5` had stale `[STUDY MODE]`
+  context overriding its topic, no retained tool results, and wrote a guide to
+  the wrong folder due cwd drift; all three are addressed above. Stale
+  `AppData/.../parth/.jarvis/study/maths.json` is no longer read.
+- Verification: Python `1053 passed, 2 skipped`; `ruff check .` clean;
+  desktop `tsc --noEmit` clean, `106 passed` (11 files), `vite build` clean.
+  `docs/RUNTIME_PROTOCOL.md` study section updated for the new workspace API.
+
+## Desktop UI polish + render-cost pass (Dec 2026)
+
+- Refined Obsidian/Ivory tokens, surfaces, hairlines and contrast; softened the
+  composer shell/focus ring and made secondary composer controls neutral until
+  hover/active. Removed the duplicated ready-state runtime footer/empty-state
+  note; mock-preview copy remains where it matters.
+- `NavRail` now groups agents / workspace / preferences with consistent active
+  indicators and hover states. `ConversationSidebar` is slightly denser, keeps
+  the conversation count next to its heading, and reveals row actions on
+  hover/focus (no permanent active-row icon clutter).
+- `StudyView` aligns with the 292px sidebar rhythm, improves subject/unit cards,
+  file/missing badges, add forms and empty states, and adds a lightweight
+  subject · unit · folder context bar above the selected unit chat.
+- Chat/markdown: compact banners, softer topbar fade, tighter message rhythm,
+  compact stopped/error states; table wrapper is keyboard-focusable/scrollable
+  with subtle striped rows and refined light-theme code/table styling.
+- Resource pass: removed backdrop filters and blur-only halo/blob layers in
+  favor of static color/radial gradients; shortened transition properties;
+  stabilized App callbacks (`onResolveApproval`, `onSpeak`, `onStop`, dismiss,
+  settings) so `MessageItem` memo skips unchanged rows during streaming.
+  No new dependencies, runtime/polling changes, or renderer rewrites.
+- Verification: desktop `tsc --noEmit` clean, `106 passed` (11 files),
+  `vite build` clean. Added Study context-bar assertions to `ui.test.tsx`.

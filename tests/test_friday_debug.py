@@ -114,8 +114,6 @@ def test_state_snapshot_exposes_counters_not_content(parth, monkeypatch):
     monkeypatch.setitem(P.state, "summary", "SECRET-SUMMARY")
     monkeypatch.setitem(P.state, "untrusted",
                         [{"source": "example.com", "text": "SECRET-WEB"}])
-    monkeypatch.setitem(P.state, "study",
-                        {"slug": "dsa", "chunks": [{"text": "SECRET-DOC"}]})
     monkeypatch.setitem(P.state, "model", "test-model")
     monkeypatch.setitem(P.state, "ctx", 4096)
 
@@ -123,7 +121,6 @@ def test_state_snapshot_exposes_counters_not_content(parth, monkeypatch):
 
     assert "SECRET" not in repr(snapshot)
     assert "messages" not in snapshot and "summary" not in snapshot
-    assert snapshot["study"] == "dsa"                 # the topic, not the lesson text
     assert snapshot["untrusted_sources"] == 1         # a count, not the sources
     assert snapshot["model"] == "test-model"
     assert snapshot["ctx"] == 4096

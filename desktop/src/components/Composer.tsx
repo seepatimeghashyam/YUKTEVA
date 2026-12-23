@@ -406,8 +406,8 @@ export function Composer({
 
   const sendButtonClasses = canSend
     ? isParth
-      ? 'bg-[#e2a355] text-[#17120a] shadow-[0_6px_18px_-6px_rgba(226,163,85,0.6)] hover:brightness-110 active:scale-95'
-      : 'bg-[#58b8b1] text-[#04201e] shadow-[0_6px_18px_-6px_rgba(88,184,177,0.55)] hover:brightness-110 active:scale-95'
+      ? 'bg-[#e2a355] text-[#17120a] shadow-[0_4px_14px_-7px_rgba(226,163,85,0.55)] hover:brightness-110 active:scale-95'
+      : 'bg-[#58b8b1] text-[#04201e] shadow-[0_4px_14px_-7px_rgba(88,184,177,0.5)] hover:brightness-110 active:scale-95'
     : 'bg-surface-3 text-ink-3/70';
 
   const stopButtonClasses = isParth
@@ -435,7 +435,7 @@ export function Composer({
           {dragActive && (
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[22px] border-2 border-dashed bg-bg/85 text-[12px] font-medium backdrop-blur-sm ${
+              className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[22px] border-2 border-dashed bg-bg/95 text-[12px] font-medium ${
                 isParth ? 'border-gold/60 text-gold' : 'border-teal/60 text-teal'
               }`}
             >
@@ -613,12 +613,10 @@ export function Composer({
                         ? 'Large images are downscaled to 2048px before upload. Click to keep originals.'
                         : 'Originals are uploaded unchanged. Click to downscale large images.'
                     }
-                    className={`inline-flex h-9 items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-medium transition-all duration-200 active:scale-95 ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-medium transition-colors duration-150 active:scale-95 ${
                       downscaleImages
-                        ? isParth
-                          ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15'
-                          : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15'
-                        : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2'
+                        ? 'border-line-strong/70 bg-surface-2 text-ink-2 hover:border-line-strong hover:bg-surface-3 hover:text-ink'
+                        : 'border-transparent text-ink-3 hover:bg-surface-2 hover:text-ink-2'
                     }`}
                   >
                     <ImageDown className="h-[15px] w-[15px]" />
@@ -634,12 +632,12 @@ export function Composer({
                         ? 'Image uploads need the desktop app and the local runtime'
                         : 'Attach an image (or paste / drop one)'
                     }
-                    className={`grid h-9 w-9 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`grid h-9 w-9 place-items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
                       attachment
                         ? isParth
                           ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15 active:scale-95'
                           : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15 active:scale-95'
-                        : 'border-line bg-surface-2 text-ink-3 hover:text-ink-2 active:scale-95'
+                        : 'border-transparent text-ink-3 hover:border-line hover:bg-surface-2 hover:text-ink active:scale-95'
                     }`}
                   >
                     {uploadingAttachment ? (
@@ -680,13 +678,7 @@ export function Composer({
                     disabled={transcribing}
                     aria-label={micTitle}
                     title={micTitle}
-                    className={`grid h-9 w-9 place-items-center rounded-full border transition-all duration-200 disabled:cursor-not-allowed ${
-                      voiceStatus?.stt.available
-                        ? isParth
-                          ? 'border-gold/30 bg-gold/[0.08] text-gold hover:bg-gold/15 active:scale-95'
-                          : 'border-teal/30 bg-teal/[0.08] text-teal hover:bg-teal/15 active:scale-95'
-                        : 'border-line bg-surface-2 text-ink-3/70 hover:text-ink-2 active:scale-95'
-                    }`}
+                    className="grid h-9 w-9 place-items-center rounded-full border border-transparent text-ink-3 transition-colors duration-150 hover:border-line hover:bg-surface-2 hover:text-ink active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {transcribing ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -726,11 +718,11 @@ export function Composer({
           </div>
         </div>
 
-        <p className="mt-2 text-center text-[10.5px] text-ink-3/75">
-          {isMock
-            ? 'Browser preview mock — replies are simulated and never leave your machine.'
-            : `Local runtime — ${meta.name} replies stream from this device. Voice stays on this device.`}
-        </p>
+        {isMock && (
+          <p className="mt-2 text-center text-[10.5px] text-ink-3/75">
+            Browser preview mock — replies are simulated and never leave your machine.
+          </p>
+        )}
       </div>
     </div>
   );

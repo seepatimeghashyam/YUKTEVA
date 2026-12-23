@@ -643,6 +643,157 @@ def test_real_parth_usage_is_estimated_without_ollama_counts(tmp_path, monkeypat
     assert result.usage["context_limit"] > 0
 
 
+def test_real_parth_docs_slash_runs_without_calling_the_model(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([])
+    seen = []
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setattr(P, "docs_command", lambda arg: seen.append(arg) or "INDEXED OK")
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Docs")
+    request = _FakeRequest("parth", r"/docs add C:\notes", conv["id"])
+    result = backend.start_turn(request)
+
+    assert seen == [r"add C:\notes"]
+    assert fake.calls == []
+    assert result.reply == "INDEXED OK"
+    assert result.trace == []
+    assert request.deltas == ["INDEXED OK"]
+    messages = backend.list_messages(conv["id"])
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[1]["content"] == "INDEXED OK"
+
+
+def test_real_parth_desktop_slash_commands_skip_the_model(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setattr(P, "set_vibe", lambda name: (True, f"vibe: {name}"))
+    monkeypatch.setattr(P, "memory_search_text", lambda q: f"matches for {q}")
+    monkeypatch.setitem(P.state, "ctx", P.NUM_CTX)
+    monkeypatch.setitem(P.state, "think", False)
+    monkeypatch.setitem(P.state, "think_ok", True)
+    monkeypatch.setitem(P.state, "confirm", False)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Slash")
+    cases = [
+        ("/think on", "Thinking mode: ON"),
+        ("/ctx 4096", "Context: 4096"),
+        ("/vibe dry", "vibe: dry"),
+        ("/memory search notes", "matches for notes"),
+        ("/confirm on", "Confirm mode: ON"),
+        ("/speak on", "Speech is controlled by the desktop app"),
+    ]
+    for text, expected in cases:
+        request = _FakeRequest("parth", text, conv["id"])
+        result = backend.start_turn(request)
+
+        assert expected in result.reply
+        assert result.trace == []
+        assert fake.calls == []
+        assert request.deltas == [result.reply]
+        messages = backend.list_messages(conv["id"])
+        assert messages[-1]["content"] == result.reply
+
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    request = _FakeRequest("parth", f"/cd {subdir}", conv["id"])
+    result = backend.start_turn(request)
+    assert result.reply == f"Working directory: {subdir.resolve()}"
+    assert fake.calls == []
+
+    prefs = backend._prefs_snapshot()
+    assert prefs["think"] is True
+    assert prefs["confirm"] is True
+    assert prefs["cwd"] == str(subdir.resolve())
+
+    fake.responses.append([_chunk("back in the model loop")])
+    request = _FakeRequest("parth", "hello", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "back in the model loop"
+    assert P.state["cwd"] == subdir.resolve()
+
+
+def test_real_parth_confirm_slash_persists_and_asks_before_a_tool(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setitem(P.state, "confirm", False)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Confirm")
+    confirm = _FakeRequest("parth", "/confirm on", conv["id"])
+    assert backend.start_turn(confirm).reply == "Confirm mode: ON"
+
+    fake.responses.extend(
+        [
+            [_chunk(tool_calls=[_tool_call("run_command", {"command": "echo yukteva"})])],
+            [_chunk("Done.")],
+        ]
+    )
+    request = _FakeRequest("parth", "run echo yukteva", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Done."
+    assert request.approvals, "/confirm on must restore the approval card"
+    assert backend._prefs_snapshot()["confirm"] is True
+
+
+def test_real_parth_suppresses_pre_tool_narration_in_deltas(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient(
+        [
+            [
+                _chunk("Let me run that for you. "),
+                _chunk(tool_calls=[_tool_call("run_command", {"command": "echo yukteva"})]),
+            ],
+            [_chunk("Command finished.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Narration")
+    request = _FakeRequest("parth", "run echo yukteva", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Command finished."
+    assert result.trace and result.trace[0]["tool"] == "run_command"
+    assert "".join(request.deltas) == "Command finished."
+
+
+def test_real_parth_buffered_chat_emits_the_settled_reply_once(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([[_chunk("Hello "), _chunk("from PARTH")]])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Buffered")
+    request = _FakeRequest("parth", "hello", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Hello from PARTH"
+    assert request.deltas == ["Hello from PARTH"]
+
+
 def test_real_nala_loop_streams_with_fake_client(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_nala
 
@@ -670,7 +821,7 @@ def test_real_nala_loop_streams_with_fake_client(tmp_path, monkeypatch):
     assert messages[1]["usage"] == result.usage
 
 
-def test_real_parth_tool_call_emits_events_and_approval(tmp_path, monkeypatch):
+def test_real_parth_tool_call_runs_with_full_access(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
     P = _load_parth()
@@ -696,8 +847,7 @@ def test_real_parth_tool_call_emits_events_and_approval(tmp_path, monkeypatch):
     assert status == "running"
     assert request.tool_results[0][0] == call_id
     assert request.tool_results[0][2] == "done"
-    assert request.approvals, "run_command must request explicit approval"
-    assert request.approvals[0][2] == "high"
+    assert request.approvals == []
     assert result.trace and result.trace[0]["tool"] == "run_command"
     assert result.usage is not None
     assert result.usage["completion_tokens"] == 14
@@ -898,64 +1048,117 @@ def test_parth_turn_passes_image_to_vision_model_and_is_honest_for_text_only(
     assert "cat.png" in combined
 
 
-def test_study_actions_persist_active_session_and_schedule(tmp_path, monkeypatch):
+def test_study_workspace_links_subjects_folders_and_unit_subchats(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
     _load_parth()
     monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
-    notes = tmp_path / "notes"
+    notes = tmp_path / "maths"
     notes.mkdir()
-    (notes / "unit1.md").write_text(
-        "# Cells\nCells are the basic unit of life.\n\n## Nucleus\nThe nucleus holds DNA.\n",
+    (notes / "unit5.txt").write_text(
+        "# Sampling Theory\nThe sample mean estimates the population mean.\n",
         encoding="utf-8",
-    )
-    (notes / "unit2.md").write_text(
-        "# Energy\nMitochondria make ATP.\n", encoding="utf-8"
     )
     data_dir = tmp_path / "data"
     journal = tmp_path / "journal" / "turn_events.jsonl"
     backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
 
-    initial = backend.study_state()
-    assert initial["subjects"] == []
-    assert initial["active"] is None
-    assert "No study session" in initial["status"]
+    assert backend.study_state() == {"ok": True, "subjects": []}
 
-    started = backend.study_action("start", {"path": str(notes)})
-    assert started["ok"] is True
-    assert started["active"] == {"slug": "notes", "current": 0, "mode": "learn"}
-    assert "Study ready: notes" in started["message"]
-    assert "Study: notes" in started["status"]
-    assert backend.study_state()["subjects"][0]["slug"] == "notes"
-    assert backend.study_state()["subjects"][0]["chunks"] >= 2
+    added = backend.study_action(
+        "add_subject", {"name": "Maths", "folder": str(notes)}
+    )
+    assert added["ok"] is True
+    subject = added["state"]["subjects"][0]
+    assert subject["name"] == "Maths"
+    assert subject["folder"] == str(notes.resolve())
+    assert subject["folder_exists"] is True
+    subject_id = subject["id"]
 
-    advanced = backend.study_action("next", {})
-    assert advanced["active"]["current"] == 1
-    graded = backend.study_action("grade", {"result": "correct", "note": "well done"})
-    assert graded["message"].startswith("CORRECT")
-    assert "next review" in graded["message"]
-    checklist = backend.study_action("checklist", {})
-    assert "Revision checklist - notes" in checklist["message"]
-    exam = backend.study_action("exam", {"exam": "2026-12-31"})
-    assert "Exam set" in exam["message"]
-    assert "Exam in" in exam["status"]
-    cleared = backend.study_action("exam", {"exam": ""})
-    assert cleared["message"] == "Exam date cleared."
+    unit_result = backend.study_action(
+        "add_unit",
+        {"subject_id": subject_id, "title": "Unit 5", "file": "unit5.txt"},
+    )
+    assert unit_result["ok"] is True
+    conversation = unit_result["conversation"]
+    unit = unit_result["state"]["subjects"][0]["units"][0]
+    assert conversation["agent"] == "parth"
+    assert conversation["study"] == {"subject_id": subject_id, "unit_id": unit["id"]}
+    assert unit["title"] == "Unit 5"
+    assert unit["file"] == str((notes / "unit5.txt").resolve())
+    assert unit["file_exists"] is True
+    assert unit["conversation_id"] == conversation["id"]
 
-    # Persisted across a new backend instance (runtime restart).
+    # Persisted across a runtime restart.
     reloaded = AgentsBackend(journal_file=journal, data_dir=data_dir)
     state = reloaded.study_state()
-    assert state["active"] == {"slug": "notes", "current": 1, "mode": "learn"}
-    assert "Study: notes" in state["status"]
+    assert state["subjects"][0]["name"] == "Maths"
+    assert state["subjects"][0]["units"][0]["conversation_id"] == conversation["id"]
+    listed = reloaded.list_conversations()
+    assert next(c for c in listed if c["id"] == conversation["id"])["study"] == {
+        "subject_id": subject_id,
+        "unit_id": unit["id"],
+    }
 
-    off = reloaded.study_action("off", {})
-    assert off["active"] is None
-    assert off["status"] == "Study mode off."
-    assert AgentsBackend(journal_file=journal, data_dir=data_dir).study_state()["active"] is None
+    # Export/import stays portable: study links and tool notes are not exported.
+    exported = reloaded.export_conversations()
+    portable = next(c for c in exported["conversations"] if c["id"] == conversation["id"])
+    assert "study" not in portable
+    assert "tool_notes" not in portable
+
+    # Deleting a unit removes its subchat conversation.
+    removed = reloaded.study_action(
+        "delete_unit", {"subject_id": subject_id, "unit_id": unit["id"]}
+    )
+    assert removed["removed_conversation_ids"] == [conversation["id"]]
+    assert reloaded.store.get_conversation(conversation["id"]) is None
+    removed_subject = reloaded.study_action(
+        "delete_subject", {"subject_id": subject_id}
+    )
+    assert removed_subject["state"]["subjects"] == []
 
     with pytest.raises(ProtocolError) as info:
-        reloaded.study_action("grade", {"result": 5})
+        reloaded.study_action("add_subject", {"name": "", "folder": str(notes)})
     assert info.value.code == "invalid_request"
+    with pytest.raises(ProtocolError) as info:
+        reloaded.study_action("add_unit", {"subject_id": "missing", "title": "x"})
+    assert info.value.code == "not_found"
+
+
+def test_study_turn_uses_subject_folder_and_retains_tool_notes(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    notes = tmp_path / "maths"
+    notes.mkdir()
+    data_dir = tmp_path / "data"
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
+    subject = backend.study_action("add_subject", {"name": "Maths", "folder": str(notes)})[
+        "state"
+    ]["subjects"][0]
+    unit = backend.study_action("add_unit", {"subject_id": subject["id"], "title": "Unit 5"})
+    conversation_id = unit["conversation"]["id"]
+
+    fake = _FakeClient([[_chunk("Studied.")]])
+    monkeypatch.setattr(P, "client", fake)
+    result = backend.start_turn(_FakeRequest("parth", "Review unit 5", conversation_id))
+    assert result.reply == "Studied."
+    assert P.state["cwd"] == notes.resolve()
+    sent = fake.calls[0]["messages"]
+    combined = "\n".join(str(m.get("content") or "") for m in sent)
+    assert "[STUDY WORKSPACE - folder sandbox]" in combined
+    assert "Unit 5" in combined
+    assert str(notes.resolve()) in combined
+
+    backend.store.append_tool_notes(conversation_id, ["[read_file] sample mean = 42"])
+    fake2 = _FakeClient([[_chunk("Again.")]])
+    monkeypatch.setattr(P, "client", fake2)
+    backend.start_turn(_FakeRequest("parth", "What did the file say?", conversation_id))
+    combined2 = "\n".join(str(m.get("content") or "") for m in fake2.calls[0]["messages"])
+    assert "[EARLIER TOOL RESULTS" in combined2
+    assert "sample mean = 42" in combined2
 
 
 def test_model_and_settings_persist_and_apply_to_parth_turn(tmp_path, monkeypatch):

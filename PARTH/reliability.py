@@ -70,7 +70,7 @@ READ_ONLY_TOOLS = frozenset({
 # Repeating these cannot make things worse: forgetting an id twice and saving
 # the same note twice are both harmless.
 IDEMPOTENT_TOOLS = frozenset({"save_memory", "memory_forget"})
-# Everything else - run_command, write_file and study_update - is treated as
+# Everything else - run_command, write_file and similar tools - is treated as
 # non-idempotent.  Conservative on purpose: replaying a side effect is worse
 # than asking the person to repeat a harmless one.
 

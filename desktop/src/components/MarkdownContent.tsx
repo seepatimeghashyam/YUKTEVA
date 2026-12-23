@@ -135,7 +135,7 @@ const components: Components = {
 
   table({ children }) {
     return (
-      <div className="my-3 overflow-x-auto rounded-xl border border-line">
+      <div className="markdown-table-wrap" role="region" aria-label="Scrollable table" tabIndex={0}>
         <table>{children}</table>
       </div>
     );

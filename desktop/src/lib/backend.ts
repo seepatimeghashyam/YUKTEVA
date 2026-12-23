@@ -18,36 +18,44 @@ export interface AttachmentUploadResult {
   url: string;
 }
 
-export interface StudySubject {
-  slug: string;
+export interface StudyUnit {
+  id: string;
   title: string;
-  chunks: number;
-  source: string;
-  /** Concepts whose review is due now (additive, computed by the runtime). */
-  due?: number;
+  file: string;
+  conversation_id: string;
+  created_at: number;
+  updated_at: number;
+  file_exists?: boolean;
 }
 
-export interface StudyActive {
-  slug: string;
-  current: number;
-  mode: string;
+export interface StudySubject {
+  id: string;
+  name: string;
+  folder: string;
+  folder_exists?: boolean;
+  created_at: number;
+  updated_at: number;
+  units: StudyUnit[];
 }
 
 export interface StudyState {
+  ok: boolean;
   subjects: StudySubject[];
-  active: StudyActive | null;
-  status: string;
-  /** Total concepts due across all subjects (additive). */
-  due_total?: number;
 }
 
-export type StudyAction = 'start' | 'open' | 'next' | 'review' | 'checklist' | 'grade' | 'exam' | 'off';
+export type StudyAction = 'add_subject' | 'delete_subject' | 'add_unit' | 'delete_unit';
+
+export interface StudyConversationLink {
+  subject_id: string;
+  unit_id: string;
+}
 
 export interface StudyActionResult {
   ok: boolean;
   message: string;
-  status: string;
-  active?: StudyActive | null;
+  state?: StudyState;
+  conversation?: Conversation;
+  removed_conversation_ids?: string[];
 }
 
 export interface ModelInfo {
@@ -148,6 +156,8 @@ export interface Conversation {
   /** Last-message preview supplied by the runtime metadata list. */
   preview?: string;
   message_count?: number;
+  /** Study workspace link (absent on normal chats). */
+  study?: StudyConversationLink;
 }
 
 /** Portable display-history bundle used by export/import (additive). */
@@ -581,6 +591,14 @@ function normalizeConversation(raw: unknown): Conversation {
   if (typeof record.message_count === 'number') {
     conversation.message_count = record.message_count;
   }
+  if (record.study && typeof record.study === 'object') {
+    const study = record.study as Record<string, unknown>;
+    const subjectId = typeof study.subject_id === 'string' ? study.subject_id.trim() : '';
+    const unitId = typeof study.unit_id === 'string' ? study.unit_id.trim() : '';
+    if (subjectId && unitId) {
+      conversation.study = { subject_id: subjectId, unit_id: unitId };
+    }
+  }
   return conversation;
 }
 
@@ -597,47 +615,62 @@ export function normalizeAttachmentUpload(raw: unknown): AttachmentUploadResult 
   return { ok: record.ok !== false, attachment, url };
 }
 
-function normalizeStudyActive(raw: unknown): StudyActive | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const record = raw as Record<string, unknown>;
-  const slug = typeof record.slug === 'string' ? record.slug.trim() : '';
-  if (!slug) return null;
-  return {
-    slug,
-    current:
-      typeof record.current === 'number' && Number.isFinite(record.current)
-        ? Math.max(0, Math.trunc(record.current))
-        : 0,
-    mode: typeof record.mode === 'string' && record.mode ? record.mode : 'learn',
-  };
-}
-
 export function normalizeStudyState(raw: unknown): StudyState {
   const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const subjects: StudySubject[] = [];
   for (const item of Array.isArray(record.subjects) ? record.subjects : []) {
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
-    const slug = typeof row.slug === 'string' ? row.slug.trim() : '';
-    if (!slug) continue;
-    subjects.push({
-      slug,
-      title: typeof row.title === 'string' && row.title ? row.title : slug,
-      chunks: typeof row.chunks === 'number' && Number.isFinite(row.chunks) ? row.chunks : 0,
-      source: typeof row.source === 'string' ? row.source : '',
-      ...(typeof row.due === 'number' && Number.isFinite(row.due)
-        ? { due: Math.max(0, Math.floor(row.due)) }
-        : {}),
-    });
+    const id = typeof row.id === 'string' ? row.id.trim() : '';
+    const name = typeof row.name === 'string' ? row.name.trim() : '';
+    const folder = typeof row.folder === 'string' ? row.folder : '';
+    if (!id || !name || !folder) continue;
+    const units: StudyUnit[] = [];
+    for (const rawUnit of Array.isArray(row.units) ? row.units : []) {
+      if (!rawUnit || typeof rawUnit !== 'object') continue;
+      const unitRow = rawUnit as Record<string, unknown>;
+      const unitId = typeof unitRow.id === 'string' ? unitRow.id.trim() : '';
+      const conversationId =
+        typeof unitRow.conversation_id === 'string' ? unitRow.conversation_id.trim() : '';
+      if (!unitId || !conversationId) continue;
+      const unit: StudyUnit = {
+        id: unitId,
+        title:
+          typeof unitRow.title === 'string' && unitRow.title.trim()
+            ? unitRow.title
+            : 'Unit',
+        file: typeof unitRow.file === 'string' ? unitRow.file : '',
+        conversation_id: conversationId,
+        created_at:
+          typeof unitRow.created_at === 'number' && Number.isFinite(unitRow.created_at)
+            ? unitRow.created_at
+            : 0,
+        updated_at:
+          typeof unitRow.updated_at === 'number' && Number.isFinite(unitRow.updated_at)
+            ? unitRow.updated_at
+            : 0,
+      };
+      if (typeof unitRow.file_exists === 'boolean') unit.file_exists = unitRow.file_exists;
+      units.push(unit);
+    }
+    const subject: StudySubject = {
+      id,
+      name,
+      folder,
+      created_at:
+        typeof row.created_at === 'number' && Number.isFinite(row.created_at)
+          ? row.created_at
+          : 0,
+      updated_at:
+        typeof row.updated_at === 'number' && Number.isFinite(row.updated_at)
+          ? row.updated_at
+          : 0,
+      units,
+    };
+    if (typeof row.folder_exists === 'boolean') subject.folder_exists = row.folder_exists;
+    subjects.push(subject);
   }
-  return {
-    subjects,
-    active: normalizeStudyActive(record.active),
-    status: typeof record.status === 'string' ? record.status : '',
-    ...(typeof record.due_total === 'number' && Number.isFinite(record.due_total)
-      ? { due_total: Math.max(0, Math.floor(record.due_total)) }
-      : {}),
-  };
+  return { ok: record.ok !== false, subjects };
 }
 
 export function normalizeStudyActionResult(raw: unknown): StudyActionResult {
@@ -645,9 +678,16 @@ export function normalizeStudyActionResult(raw: unknown): StudyActionResult {
   const result: StudyActionResult = {
     ok: record.ok !== false,
     message: typeof record.message === 'string' ? record.message : '',
-    status: typeof record.status === 'string' ? record.status : '',
   };
-  if ('active' in record) result.active = normalizeStudyActive(record.active);
+  if ('state' in record) result.state = normalizeStudyState(record.state);
+  if (record.conversation && typeof record.conversation === 'object') {
+    result.conversation = normalizeConversation(record.conversation);
+  }
+  if (Array.isArray(record.removed_conversation_ids)) {
+    result.removed_conversation_ids = record.removed_conversation_ids.filter(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    );
+  }
   return result;
 }
 
@@ -1637,16 +1677,12 @@ function createBrowserAdapter(): BackendAdapter {
     },
 
     async studyState() {
-      return {
-        subjects: [],
-        active: null,
-        status: 'Study mode is only available in the desktop app with the local runtime.',
-      };
+      return { ok: true, subjects: [] };
     },
 
     async studyAction() {
       throw new BackendError(
-        'Study mode is only available in the desktop app with the local runtime.',
+        'Study workspaces are only available in the desktop app with the local runtime.',
         'mock_preview',
       );
     },

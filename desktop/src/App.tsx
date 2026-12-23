@@ -29,8 +29,9 @@ import { ChatView } from './components/ChatView';
 import { ConversationSidebar } from './components/ConversationSidebar';
 import { NavRail } from './components/NavRail';
 import { SettingsView } from './components/SettingsView';
+import { StudyView } from './components/StudyView';
 
-type Section = 'chat' | 'settings';
+type Section = 'chat' | 'study' | 'settings';
 
 interface PendingDelta {
   conversationId: string;
@@ -124,6 +125,7 @@ export default function App() {
     parth: null,
     nala: null,
   });
+  const [activeStudyConversationId, setActiveStudyConversationId] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('loading');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -161,15 +163,15 @@ export default function App() {
   const reloadHistoryRef = useRef<(conversationId: string) => Promise<void>>(async () => {});
 
   const activeConversation = useMemo(() => {
-    const id = activeByAgent[activeAgent];
+    const id = section === 'study' ? activeStudyConversationId : activeByAgent[activeAgent];
     if (!id) return null;
     return conversations.find((conversation) => conversation.id === id) ?? null;
-  }, [activeByAgent, activeAgent, conversations]);
+  }, [section, activeStudyConversationId, activeByAgent, activeAgent, conversations]);
 
   const agentConversations = useMemo(
     () =>
       conversations
-        .filter((conversation) => conversation.agent === activeAgent)
+        .filter((conversation) => conversation.agent === activeAgent && !conversation.study)
         .sort((a, b) => b.updated_at - a.updated_at),
     [conversations, activeAgent],
   );
@@ -188,11 +190,26 @@ export default function App() {
     runtimeKey,
   );
   const study = useStudy(status === 'ready' && runtimeReady);
+  const studyUnits = useMemo(
+    () => (study.state?.subjects ?? []).flatMap((subject) => subject.units ?? []),
+    [study.state],
+  );
   const autoReadCandidateRef = useRef<{ conversationId: string; messageId: string } | null>(null);
 
   useEffect(() => {
     if (section === 'settings' && status === 'ready') void voice.refresh();
   }, [section, status, voice.refresh]);
+
+  useEffect(() => {
+    if (section !== 'study') return;
+    const ids = studyUnits
+      .map((unit) => unit.conversation_id)
+      .filter((conversationId): conversationId is string => Boolean(conversationId));
+    setActiveStudyConversationId((previous) => {
+      if (previous && ids.includes(previous)) return previous;
+      return ids[0] ?? null;
+    });
+  }, [section, studyUnits]);
 
   useEffect(() => {
     const candidate = autoReadCandidateRef.current;
@@ -342,7 +359,7 @@ export default function App() {
         };
         for (const agent of AGENT_ORDER) {
           const owned = list
-            .filter((conversation) => conversation.agent === agent)
+            .filter((conversation) => conversation.agent === agent && !conversation.study)
             .sort((a, b) => b.updated_at - a.updated_at);
           const current = next[agent];
           if (!current || !owned.some((conversation) => conversation.id === current)) {
@@ -783,8 +800,9 @@ export default function App() {
       if (!text && files.length === 0) return;
 
       const generation = runtimeGenerationRef.current;
-      const agent = activeAgent;
-      const activeId = activeByAgentRef.current[agent];
+      const inStudy = section === 'study';
+      const agent: AgentId = inStudy ? 'parth' : activeAgent;
+      const activeId = inStudy ? activeStudyConversationId : activeByAgentRef.current[agent];
       const live = conversationsRef.current;
       let conversation = activeId
         ? (live.find((item) => item.id === activeId) ?? null)
@@ -797,6 +815,10 @@ export default function App() {
       setSendError(null);
 
       if (!conversation) {
+        if (inStudy) {
+          setSendError('Select or add a study unit first.');
+          return;
+        }
         if (draftsPendingRef.current.has(agent)) return;
         draftsPendingRef.current.add(agent);
         try {
@@ -946,7 +968,7 @@ export default function App() {
         );
       }
     },
-    [activeAgent, hydratingIds, removeStopping],
+    [activeAgent, activeStudyConversationId, hydratingIds, removeStopping, section],
   );
 
   const handleStop = useCallback(async () => {
@@ -1010,6 +1032,26 @@ export default function App() {
       }
     },
     [setApprovalState],
+  );
+
+  /* ----- Stable view handlers (keep memoized message rows intact) -------- */
+  const handleDismissSendError = useCallback(() => setSendError(null), []);
+  const handleDismissNotice = useCallback(() => setNotice(null), []);
+  const handleOpenSettings = useCallback(() => setSection('settings'), []);
+  const handleStopAction = useCallback(() => {
+    void handleStop();
+  }, [handleStop]);
+  const handleResolveApprovalAction = useCallback(
+    (approvalId: string, decision: 'allow' | 'deny') => {
+      void handleResolveApproval(approvalId, decision);
+    },
+    [handleResolveApproval],
+  );
+  const handleSpeakMessage = useCallback(
+    (messageId: string, content: string) => {
+      void voice.speakMessage(messageId, content);
+    },
+    [voice.speakMessage],
   );
 
   /* ----- Navigation ----------------------------------------------------- */
@@ -1123,7 +1165,7 @@ export default function App() {
       }
       pendingCancelRef.current.delete(id);
       const remaining = conversationsRef.current
-        .filter((item) => item.id !== id && item.agent === target.agent)
+        .filter((item) => item.id !== id && item.agent === target.agent && !item.study)
         .sort((a, b) => b.updated_at - a.updated_at);
       setConversations((previous) => previous.filter((item) => item.id !== id));
       setActiveByAgent((previous) =>
@@ -1136,9 +1178,62 @@ export default function App() {
     [cancelReconnect],
   );
 
+  const toggleStudy = useCallback(() => {
+    setSection((previous) => (previous === 'study' ? 'chat' : 'study'));
+    setSendError(null);
+  }, []);
+
   const toggleSettings = useCallback(() => {
     setSection((previous) => (previous === 'settings' ? 'chat' : 'settings'));
   }, []);
+
+  const handleStudySelectUnit = useCallback((unit: { conversation_id: string }) => {
+    setActiveStudyConversationId(unit.conversation_id);
+    setSendError(null);
+  }, []);
+
+  const handleStudyConversationCreated = useCallback((conversation: Conversation) => {
+    const fresh: Conversation = { ...conversation, messages: conversation.messages ?? [] };
+    hydratedRef.current.add(fresh.id);
+    cursorsRef.current.set(fresh.id, null);
+    lastSeqRef.current.set(fresh.id, 0);
+    setConversations((previous) =>
+      previous.some((item) => item.id === fresh.id) ? previous : [fresh, ...previous],
+    );
+    setActiveStudyConversationId(fresh.id);
+    setSendError(null);
+  }, []);
+
+  const handleStudyConversationsRemoved = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const removed = new Set(ids);
+      for (const id of ids) {
+        cancelReconnect(id);
+        if (activeStreamRef.current === id) {
+          activeStreamRef.current = null;
+          void backend.closeStream(id);
+        }
+        hydratedRef.current.delete(id);
+        cursorsRef.current.delete(id);
+        lastSeqRef.current.delete(id);
+        reloadingRef.current.delete(id);
+        hydrationPromisesRef.current.delete(id);
+        for (const [turnId, turn] of activeTurnsRef.current) {
+          if (turn.conversationId === id) activeTurnsRef.current.delete(turnId);
+        }
+        if (turnByConversationRef.current.get(id)) {
+          turnByConversationRef.current.delete(id);
+        }
+        pendingCancelRef.current.delete(id);
+      }
+      setConversations((previous) => previous.filter((item) => !removed.has(item.id)));
+      setActiveStudyConversationId((previous) =>
+        previous && removed.has(previous) ? null : previous,
+      );
+    },
+    [cancelReconnect],
+  );
 
   const handleRetryConnection = useCallback(() => {
     if (runtime.supported && !runtimeReady) {
@@ -1174,7 +1269,7 @@ export default function App() {
         handleSelectAgent(event.key === '1' ? 'parth' : 'nala');
         return;
       }
-      if (event.key === 'Escape' && section === 'settings') {
+      if (event.key === 'Escape' && (section === 'settings' || section === 'study')) {
         setSection('chat');
       }
     };
@@ -1188,12 +1283,43 @@ export default function App() {
     activeConversation && hydratingIds.has(activeConversation.id),
   );
 
+  const chatView = (agent: AgentId) => (
+    <ChatView
+      agent={agent}
+      conversation={activeConversation}
+      status={status}
+      connectionError={connectionError}
+      sendError={sendError}
+      notice={notice}
+      hydrating={hydratingActive}
+      isMock={isMock}
+      health={runtimeHealth.health}
+      stoppingMessageIds={stoppingIds}
+      onDismissSendError={handleDismissSendError}
+      onDismissNotice={handleDismissNotice}
+      onSend={handleSend}
+      onAttachFile={handleAttachFile}
+      onStop={handleStopAction}
+      onResolveApproval={handleResolveApprovalAction}
+      onRetryConnection={handleRetryConnection}
+      onOpenSettings={handleOpenSettings}
+      voiceStatus={voice.status}
+      voiceSpeech={voice.speech}
+      speechError={voice.speechError}
+      onTranscribe={voice.transcribe}
+      onSpeak={handleSpeakMessage}
+      onStopSpeaking={voice.stopSpeaking}
+      onDismissSpeechError={voice.clearSpeechError}
+    />
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg font-sans text-ink antialiased">
       <NavRail
         activeAgent={activeAgent}
         onSelectAgent={handleSelectAgent}
         section={section}
+        onToggleStudy={toggleStudy}
         onToggleSettings={toggleSettings}
         theme={theme}
         onToggleTheme={() => setTheme((previous) => (previous === 'dark' ? 'light' : 'dark'))}
@@ -1216,39 +1342,21 @@ export default function App() {
             onRename={handleRenameConversation}
             onExport={handleExportConversations}
             onImport={handleImportConversations}
-            onOpenSettings={() => setSection('settings')}
+            onOpenSettings={handleOpenSettings}
           />
-          <ChatView
-            agent={activeAgent}
-            conversation={activeConversation}
-            status={status}
-            connectionError={connectionError}
-            sendError={sendError}
-            notice={notice}
-            hydrating={hydratingActive}
-            isMock={isMock}
-            health={runtimeHealth.health}
-            stoppingMessageIds={stoppingIds}
-            onDismissSendError={() => setSendError(null)}
-            onDismissNotice={() => setNotice(null)}
-            onSend={handleSend}
-            onAttachFile={handleAttachFile}
-            onStop={() => void handleStop()}
-            onResolveApproval={(approvalId, decision) =>
-              void handleResolveApproval(approvalId, decision)
-            }
-            onRetryConnection={handleRetryConnection}
-            onOpenSettings={() => setSection('settings')}
-            study={study}
-            voiceStatus={voice.status}
-            voiceSpeech={voice.speech}
-            speechError={voice.speechError}
-            onTranscribe={voice.transcribe}
-            onSpeak={(messageId, content) => void voice.speakMessage(messageId, content)}
-            onStopSpeaking={voice.stopSpeaking}
-            onDismissSpeechError={voice.clearSpeechError}
-          />
+          {chatView(activeAgent)}
         </>
+      ) : section === 'study' ? (
+        <StudyView
+          study={study}
+          isMock={isMock}
+          selectedConversationId={activeStudyConversationId}
+          onSelectUnit={handleStudySelectUnit}
+          onConversationCreated={handleStudyConversationCreated}
+          onConversationsRemoved={handleStudyConversationsRemoved}
+        >
+          {activeConversation ? chatView('parth') : null}
+        </StudyView>
       ) : (
         <SettingsView
           theme={theme}

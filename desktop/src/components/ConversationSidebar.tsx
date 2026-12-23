@@ -86,7 +86,7 @@ export function ConversationSidebar({
 
   const isParth = agent === 'parth';
   const accentBg = isParth ? 'bg-gold' : 'bg-teal';
-  const accentGlow = isParth ? 'ambient-glow-gold' : 'ambient-glow-teal';
+  const agentCard = isParth ? 'agent-card-parth' : 'agent-card-nala';
   const roleChip = isParth
     ? 'border-gold/25 bg-gold/10 text-gold'
     : 'border-teal/25 bg-teal/10 text-teal';
@@ -232,9 +232,9 @@ export function ConversationSidebar({
       className="flex w-[292px] shrink-0 flex-col border-r border-line bg-surface"
     >
       {/* Agent identity */}
-      <div className="px-3.5 pb-1 pt-3.5">
+      <div className="px-3.5 pb-0.5 pt-3">
         {onToggleCollapse && (
-          <div className="mb-2 flex items-center justify-between px-0.5">
+          <div className="mb-1.5 flex items-center justify-between px-0.5">
             <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-3">
               Workspace
             </span>
@@ -249,12 +249,8 @@ export function ConversationSidebar({
             </button>
           </div>
         )}
-        <div className="relative overflow-hidden rounded-2xl border border-line bg-surface-2/65 p-3">
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute -right-8 -top-12 h-28 w-28 rounded-full opacity-25 blur-2xl ${accentGlow}`}
-          />
-          <div className="relative flex items-center gap-3">
+        <div className={`overflow-hidden rounded-2xl border border-line p-2.5 ${agentCard}`}>
+          <div className="flex items-center gap-3">
             <AgentAvatar agent={agent} size="lg" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -275,7 +271,7 @@ export function ConversationSidebar({
         <button
           type="button"
           onClick={onNew}
-          className="mt-3 flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-line-strong/70 bg-surface-2 px-3 text-[13px] font-medium text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] transition-all duration-200 hover:border-line-strong hover:bg-surface-3 active:scale-[0.99]"
+          className="mt-2.5 flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-line-strong/70 bg-surface-2 px-3 text-[12.5px] font-medium text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] transition-colors duration-150 hover:border-line-strong hover:bg-surface-3 active:scale-[0.99]"
         >
           <span className="flex items-center gap-2">
             <Plus className="h-4 w-4" />
@@ -284,7 +280,7 @@ export function ConversationSidebar({
           <span className="kbd border-line bg-surface/60 text-[9.5px] text-ink-3">Ctrl N</span>
         </button>
 
-        <div className="relative mt-3">
+        <div className="relative mt-2.5">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
           <input
             type="text"
@@ -308,12 +304,17 @@ export function ConversationSidebar({
       </div>
 
       {/* History */}
-      <div className="flex min-h-0 flex-1 flex-col pt-4">
-        <div className="flex items-center justify-between gap-2 px-4 pb-2">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-3">
+      <div className="flex min-h-0 flex-1 flex-col pt-3">
+        <div className="flex items-center justify-between gap-2 px-4 pb-1.5">
+          <span className="flex items-baseline gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-3">
             Conversations
+            {status === 'ready' && (
+              <span className="text-[10px] font-medium tabular-nums tracking-normal text-ink-3/80">
+                {filtered.length}
+              </span>
+            )}
           </span>
-          <span className="flex items-center gap-1">
+          <span className="flex items-center gap-0.5">
             {onExport && (
               <button
                 type="button"
@@ -345,11 +346,6 @@ export function ConversationSidebar({
                   <Upload className="h-3.5 w-3.5" />
                 )}
               </button>
-            )}
-            {status === 'ready' && (
-              <span className="pl-0.5 text-[10.5px] tabular-nums text-ink-3">
-                {filtered.length}
-              </span>
             )}
           </span>
           {onImport && (
@@ -406,7 +402,7 @@ export function ConversationSidebar({
               </div>
             )
           ) : (
-            <div className="space-y-0.5">
+            <div className="space-y-px">
               {filtered.map((conversation) => {
                 const active = conversation.id === activeId;
                 const confirming = confirmingId === conversation.id;
@@ -463,16 +459,16 @@ export function ConversationSidebar({
                       </form>
                     ) : (
                     <div
-                      className={`group relative flex items-stretch rounded-xl border transition-all duration-200 ${
+                      className={`group relative flex items-stretch rounded-xl border transition-colors duration-150 ${
                         active
-                          ? 'border-line-strong bg-surface-3/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]'
+                          ? 'border-line-strong/85 bg-surface-3/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]'
                           : 'border-transparent hover:border-line hover:bg-surface-2/70'
                       }`}
                     >
                       {active && (
                         <span
                           aria-hidden="true"
-                          className={`absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full ${accentBg}`}
+                          className={`absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full ${accentBg}`}
                         />
                       )}
                       <button
@@ -482,20 +478,20 @@ export function ConversationSidebar({
                           onSelect(conversation.id);
                         }}
                         aria-current={active ? 'true' : undefined}
-                        className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-left"
+                        className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left"
                       >
                         <div className="flex items-baseline justify-between gap-2">
                           <span
-                            className="truncate text-[13px] font-medium text-ink"
+                            className="truncate text-[12.5px] font-medium text-ink"
                             title={conversation.title}
                           >
                             {conversation.title}
                           </span>
-                          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">
+                          <span className="shrink-0 text-[10px] tabular-nums text-ink-3">
                             {relativeTime(conversation.updated_at)}
                           </span>
                         </div>
-                        <p className="mt-1 truncate text-[11.5px] leading-relaxed text-ink-3">
+                        <p className="mt-0.5 truncate text-[11px] leading-relaxed text-ink-3">
                           {conversationPreview(conversation)}
                         </p>
                       </button>
@@ -508,9 +504,9 @@ export function ConversationSidebar({
                           }}
                           aria-label={`Rename conversation: ${conversation.title}`}
                           title="Rename conversation"
-                          className={`my-auto grid h-7 w-6 shrink-0 place-items-center rounded-lg text-ink-3 transition-all duration-200 hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 ${
-                            active || confirming
-                              ? 'opacity-70'
+                          className={`my-auto grid h-7 w-6 shrink-0 place-items-center rounded-lg text-ink-3 transition-all duration-150 hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 ${
+                            confirming
+                              ? 'opacity-80'
                               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                           }`}
                         >
@@ -529,9 +525,9 @@ export function ConversationSidebar({
                           disabled={deleting}
                           aria-label={`Delete conversation: ${conversation.title}`}
                           title="Delete conversation"
-                          className={`my-auto mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-all duration-200 hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-50 ${
-                            active || confirming
-                              ? 'opacity-70'
+                          className={`my-auto mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-all duration-150 hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            confirming
+                              ? 'opacity-80'
                               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                           }`}
                         >
@@ -587,12 +583,12 @@ export function ConversationSidebar({
       </div>
 
       {/* Runtime status */}
-      <div className="border-t border-line p-3">
+      <div className="border-t border-line p-2.5">
         <button
           type="button"
           onClick={onOpenSettings}
           title="Open runtime settings"
-          className="group flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors duration-200 hover:bg-surface-2"
+          className="group flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 hover:bg-surface-2"
         >
           <span
             className={`h-2 w-2 shrink-0 rounded-full ring-4 ring-current/10 ${statusMeta.dot}`}
@@ -603,7 +599,7 @@ export function ConversationSidebar({
             </span>
             <span className="block truncate text-[10.5px] text-ink-3">{statusMeta.sub}</span>
           </span>
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition-all duration-200 group-hover:translate-x-0.5 group-hover:opacity-100" />
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition-all duration-150 group-hover:translate-x-0.5 group-hover:opacity-100" />
         </button>
       </div>
     </aside>

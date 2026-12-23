@@ -404,16 +404,19 @@ v1 routes. The Rust bridge wraps each one with token-safe commands.
   {"id", "kind": "image", "name"}, "url": "/v1/attachments/<id>"}`.
 - `GET /v1/attachments/{id}` — returns the image bytes with its MIME type, or
   `404`. Only bare stored image filenames are accepted (no traversal).
-- `GET /v1/study` (alias `/v1/study/list`) — `200 {"subjects": [{slug, title,
-  chunks, source, due}], "active": {slug, current, mode} | null, "status": "...",
-  "due_total": N}`. `due` is the count of concepts in that subject whose
-  schedule is due now, and `due_total` is the sum across subjects (both additive;
-  computed lazily from stored study subjects on each request without polling).
-- `POST /v1/study/{action}` with action `start|open|next|review|checklist|grade|
-  exam|off` and JSON payload (`start`: `{path, exam?}`; `open`: `{slug}`;
-  `grade`: `{result: "correct"|"partial"|"missed", note?}`; `exam`: `{exam}`;
-  others empty) → `200 {"ok", "message", "status", "active"}`. Study state is
-  persisted in `<data_dir>/desktop_settings.json` and applied to PARTH turns.
+- `GET /v1/study` (alias `/v1/study/list`) — `200 {"ok": true, "subjects":
+  [{id, name, folder, folder_exists, created_at, updated_at, units: [{id,
+  title, file, file_exists?, conversation_id, created_at, updated_at}]}]}`.
+  Subjects link a heading to a folder on disk; each unit is a PARTH subchat.
+  Persisted in `<data_dir>/study_subjects.json`.
+- `POST /v1/study/{action}` with action `add_subject|delete_subject|add_unit|
+  delete_unit` and JSON payload (`add_subject`: `{name, folder}`;
+  `delete_subject`: `{subject_id}`; `add_unit`: `{subject_id, title, file?}`;
+  `delete_unit`: `{subject_id, unit_id}`) → `200 {"ok", "message", "state",
+  "conversation"?, "removed_conversation_ids"?}`. `add_unit` creates a PARTH
+  conversation carrying additive `study: {subject_id, unit_id}` metadata;
+  study turns run with cwd = subject folder and inject a `[STUDY WORKSPACE]`
+  context block. Deleting a subject/unit removes its unit conversation(s).
 - `GET /v1/models` — `200 {"ok": true, "models": [{name, size, params, family}],
   "current": "<model>"}` from installed Ollama models.
 - `POST /v1/models/current` — body `{"model": "<installed name>"}`; validates
@@ -427,7 +430,7 @@ v1 routes. The Rust bridge wraps each one with token-safe commands.
   `{"ok": true, "tools": bool, "think": bool, "model": "<model>"}`.
 
 The browser preview keeps these honest: uploads/attachments/study actions/model
-switching reject with `mock_preview`; study state reports desktop-only; model
+switching reject with `mock_preview`; study state returns an empty list; model
 list is empty with a simulated current model; settings toggles stay in-page and
 unload reports nothing to unload. Conversation rename, export and import are
 supported locally in the browser preview mock and labeled as mock data (exports

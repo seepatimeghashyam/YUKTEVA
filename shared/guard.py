@@ -34,10 +34,10 @@ Decision = namedtuple("Decision", "allow ask deny reason risk")
 
 _RISK = {
     # PARTH
-    "list_files": READ, "read_file": READ, "search_docs": READ,
+    "list_files": READ, "read_file": READ, "ocr_pdf": READ, "search_docs": READ,
     "memory_search": READ, "search_chats": READ, "system_info": READ,
     "web_search": READ, "read_webpage": READ,
-    "save_memory": LOW, "memory_forget": LOW, "study_update": LOW,
+    "save_memory": LOW, "memory_forget": LOW,
     "write_file": MODIFY, "run_command": HIGH,
     # JARVIS
     "ask_file": READ, "find_files": READ, "outline": READ, "symbol": READ,
@@ -51,7 +51,7 @@ _RISK = {
 
 # Only these tools name a path; `target` is a memory id, not a file.
 _PATH_TOOLS = {
-    "list_files", "read_file", "write_file", "ask_file", "find_files",
+    "list_files", "read_file", "ocr_pdf", "write_file", "ask_file", "find_files",
     "outline", "read_symbol", "search_code", "project_map", "typecheck",
     "edit_file", "edit_symbol", "insert_after", "replace_all",
     "replace_lines", "replace_symbol",
@@ -223,6 +223,10 @@ def _paths(tool, args):
     if tool in _PATH_TOOLS and isinstance(args.get("path"), str):
         raw = args["path"].strip()
         # A glob is a pattern, not a place to write; it cannot escape by itself.
+        if raw and not any(c in raw for c in "*?["):
+            out.append(raw)
+    if tool == "ocr_pdf" and isinstance(args.get("output"), str):
+        raw = args["output"].strip()
         if raw and not any(c in raw for c in "*?["):
             out.append(raw)
     if tool == "edit_many":

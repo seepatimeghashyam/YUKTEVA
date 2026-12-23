@@ -6,7 +6,7 @@ import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { ConversationSidebar } from './ConversationSidebar';
 import { MessageItem } from './MessageItem';
 import { SettingsView } from './SettingsView';
-import { StudyPanel } from './StudyPanel';
+import { StudyView } from './StudyView';
 import {
   backend,
   type Message,
@@ -29,6 +29,7 @@ afterEach(() => {
 describe('NavRail', () => {
   it('reflects the active agent and emits navigation intents', () => {
     const onSelectAgent = vi.fn();
+    const onToggleStudy = vi.fn();
     const onToggleSettings = vi.fn();
     const onToggleTheme = vi.fn();
 
@@ -37,6 +38,7 @@ describe('NavRail', () => {
         activeAgent="parth"
         onSelectAgent={onSelectAgent}
         section="chat"
+        onToggleStudy={onToggleStudy}
         onToggleSettings={onToggleSettings}
         theme="dark"
         onToggleTheme={onToggleTheme}
@@ -53,6 +55,9 @@ describe('NavRail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Ivory light theme/i }));
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open study/i }));
+    expect(onToggleStudy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Open settings/i }));
     expect(onToggleSettings).toHaveBeenCalledTimes(1);
@@ -683,12 +688,29 @@ describe('MessageItem attachments', () => {
 
 function makeStudyController(overrides: Partial<StudyController> = {}): StudyController {
   return {
-    open: true,
-    setOpen: vi.fn(),
     state: {
-      subjects: [{ slug: 'bio', title: 'Biology', chunks: 4, source: 'notes/bio.md' }],
-      active: { slug: 'bio', current: 1, mode: 'learn' },
-      status: 'Study: Biology - 4 concepts\nConcept 2 of 4',
+      ok: true,
+      subjects: [
+        {
+          id: 'study-bio',
+          name: 'Biology',
+          folder: 'C:/Biology',
+          folder_exists: true,
+          created_at: 1,
+          updated_at: 2,
+          units: [
+            {
+              id: 'unit-cells',
+              title: 'Cells',
+              file: 'C:/Biology/cells.md',
+              file_exists: true,
+              conversation_id: 'conv-cells',
+              created_at: 1,
+              updated_at: 2,
+            },
+          ],
+        },
+      ],
     },
     loading: false,
     busy: false,
@@ -701,76 +723,139 @@ function makeStudyController(overrides: Partial<StudyController> = {}): StudyCon
   };
 }
 
-describe('StudyPanel', () => {
-  it('shows subjects and active state, and forwards study actions', () => {
+describe('StudyView', () => {
+  it('shows folder-linked subjects and units, and forwards actions', async () => {
+    const onSelectUnit = vi.fn();
+    const onConversationCreated = vi.fn();
+    const onConversationsRemoved = vi.fn();
     const study = makeStudyController();
-    render(<StudyPanel study={study} agent="parth" />);
-
-    expect(screen.getByText(/Study: Biology - 4 concepts/)).toBeTruthy();
-    expect(screen.getByText(/concept 2/)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open Biology' }));
-    expect(study.run).toHaveBeenCalledWith('open', { slug: 'bio' });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Next concept' }));
-    expect(study.run).toHaveBeenCalledWith('next', undefined);
-    fireEvent.click(screen.getByRole('button', { name: 'Review due' }));
-    expect(study.run).toHaveBeenCalledWith('review', undefined);
-    fireEvent.click(screen.getByRole('button', { name: 'Checklist' }));
-    expect(study.run).toHaveBeenCalledWith('checklist', undefined);
-
-    fireEvent.change(screen.getByLabelText('Grade note'), { target: { value: 'half right' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Partial' }));
-    expect(study.run).toHaveBeenCalledWith('grade', { result: 'partial', note: 'half right' });
-
-    fireEvent.click(screen.getByRole('button', { name: 'End study' }));
-    expect(study.run).toHaveBeenCalledWith('off', undefined);
-
-    const start = screen.getByRole('button', { name: 'Start subject' }) as HTMLButtonElement;
-    expect(start.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Study subject path'), {
-      target: { value: 'notes/bio.md' },
+    study.run = vi.fn().mockImplementation(async (action: string) => {
+      if (action === 'add_unit') {
+        return {
+          ok: true,
+          message: 'Unit added.',
+          conversation: {
+            id: 'conv-new',
+            title: 'Biology - Unit 2',
+            agent: 'parth',
+            messages: [],
+            created_at: 3,
+            updated_at: 3,
+            study: { subject_id: 'study-bio', unit_id: 'unit-new' },
+          },
+        };
+      }
+      if (action === 'delete_unit') {
+        return { ok: true, message: 'Unit deleted.', removed_conversation_ids: ['conv-cells'] };
+      }
+      if (action === 'add_subject') return { ok: true, message: 'Subject added.' };
+      if (action === 'delete_subject') {
+        return { ok: true, message: 'Subject deleted.', removed_conversation_ids: ['conv-cells'] };
+      }
+      return { ok: true, message: 'Done.' };
     });
-    expect(start.disabled).toBe(false);
-    fireEvent.click(start);
-    expect(study.run).toHaveBeenCalledWith('start', { path: 'notes/bio.md', exam: '' });
+    render(
+      <StudyView
+        study={study}
+        selectedConversationId="conv-cells"
+        onSelectUnit={onSelectUnit}
+        onConversationCreated={onConversationCreated}
+        onConversationsRemoved={onConversationsRemoved}
+      >
+        <div>unit chat slot</div>
+      </StudyView>,
+    );
+
+    expect(screen.getByText('Biology')).toBeTruthy();
+    expect(screen.getByText('C:/Biology')).toBeTruthy();
+    expect(screen.getByText('Cells')).toBeTruthy();
+    expect(screen.getByText('unit chat slot')).toBeTruthy();
+    expect(screen.getByText('Biology · Cells')).toBeTruthy();
+    expect(screen.getByText('Folder C:/Biology')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Cells/ }));
+    expect(onSelectUnit).toHaveBeenCalledWith(expect.objectContaining({ id: 'unit-cells' }));
+
+    fireEvent.change(screen.getByLabelText('Unit title for Biology'), {
+      target: { value: 'Unit 2' },
+    });
+    fireEvent.change(screen.getByLabelText('Unit file for Biology'), {
+      target: { value: 'unit2.md' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add unit' }));
+    await waitFor(() =>
+      expect(study.run).toHaveBeenCalledWith('add_unit', {
+        subject_id: 'study-bio',
+        title: 'Unit 2',
+        file: 'unit2.md',
+      }),
+    );
+    await waitFor(() => expect(onConversationCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'conv-new' })));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete unit Cells' }));
+    await waitFor(() => expect(onConversationsRemoved).toHaveBeenCalledWith(['conv-cells']));
+
+    fireEvent.change(screen.getByLabelText('Subject name'), { target: { value: 'Maths' } });
+    fireEvent.change(screen.getByLabelText('Subject folder'), { target: { value: 'C:/Maths' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add subject' }));
+    await waitFor(() =>
+      expect(study.run).toHaveBeenCalledWith('add_subject', {
+        name: 'Maths',
+        folder: 'C:/Maths',
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete subject Biology' }));
+    await waitFor(() => expect(onConversationsRemoved).toHaveBeenCalledWith(['conv-cells']));
   });
 
-  it('shows due review counts per subject when the runtime reports them', () => {
+  it('shows an empty state without a selected unit and missing-folder warnings', () => {
     const study = makeStudyController({
       state: {
+        ok: true,
         subjects: [
           {
-            slug: 'bio',
-            title: 'Biology',
-            chunks: 4,
-            source: 'notes/bio.md',
-            due: 2,
+            id: 'study-missing',
+            name: 'Missing',
+            folder: 'C:/Gone',
+            folder_exists: false,
+            created_at: 1,
+            updated_at: 2,
+            units: [],
           },
         ],
-        active: null,
-        status: 'Study: Biology - 4 concepts',
-        due_total: 2,
       },
     });
-    render(<StudyPanel study={study} agent="parth" />);
-    expect(screen.getByText(/4 concepts · 2 due · notes\/bio\.md/)).toBeTruthy();
+    render(
+      <StudyView
+        study={study}
+        selectedConversationId={null}
+        onSelectUnit={() => {}}
+        onConversationCreated={() => {}}
+        onConversationsRemoved={() => {}}
+      />,
+    );
+    expect(screen.getByText('Linked folder is missing on disk.')).toBeTruthy();
+    expect(screen.getByText('No unit subchats yet.')).toBeTruthy();
+    expect(screen.getByText('Choose a unit subchat')).toBeTruthy();
   });
 
   it('is honest and disabled in the browser preview', () => {
-    const study = makeStudyController({
-      state: {
-        subjects: [],
-        active: null,
-        status: 'Study mode is only available in the desktop app with the local runtime.',
-      },
-    });
-    render(<StudyPanel study={study} agent="parth" isMock />);
+    const study = makeStudyController({ state: { ok: true, subjects: [] } });
+    render(
+      <StudyView
+        study={study}
+        isMock
+        selectedConversationId={null}
+        onSelectUnit={() => {}}
+        onConversationCreated={() => {}}
+        onConversationsRemoved={() => {}}
+      />,
+    );
     expect(screen.getByText(/Browser preview mock/)).toBeTruthy();
-    expect(
-      screen.getByText(/Study mode is only available in the desktop app/),
-    ).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Start subject' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Subject name'), { target: { value: 'Maths' } });
+    fireEvent.change(screen.getByLabelText('Subject folder'), { target: { value: 'C:/Maths' } });
+    expect((screen.getByRole('button', { name: 'Add subject' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

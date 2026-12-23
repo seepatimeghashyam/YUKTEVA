@@ -57,7 +57,6 @@ def parth(tmp_path, monkeypatch):
     monkeypatch.setattr(P, "MEMORY_FILE", tmp_path / "memory.md")
     monkeypatch.setattr(P, "DOCS_DB", data / "docs.db")
     monkeypatch.setattr(P, "CHATS_DIR", data / "chats")
-    monkeypatch.setattr(P, "STUDY_DIR", data / "study")
     monkeypatch.setattr(P, "UPLOADS_DIR", data / "uploads")
     monkeypatch.setattr(P, "BACKUP_DIR", tmp_path / ".parth_backups")
     monkeypatch.setattr(P, "LOG_FILE", tmp_path / "parth_log.txt")
@@ -84,8 +83,6 @@ def parth(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "_ACTIVE_OPERATIONS", set())
     monkeypatch.setattr(R, "_UNCERTAIN_KEYS", {})
 
-    monkeypatch.setitem(P.state, "study", None)
-    monkeypatch.setitem(P.state, "study_subject", None)
     monkeypatch.setitem(P.state, "summary", "")
     monkeypatch.setitem(P.state, "prompt_tokens", 0)
     monkeypatch.setitem(P.state, "eval_tokens", 0)

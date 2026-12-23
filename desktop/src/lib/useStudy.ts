@@ -13,8 +13,6 @@ export interface StudyNotice {
 }
 
 export interface StudyController {
-  open: boolean;
-  setOpen: (open: boolean) => void;
   state: StudyState | null;
   loading: boolean;
   busy: boolean;
@@ -26,7 +24,6 @@ export interface StudyController {
 }
 
 export function useStudy(enabled: boolean): StudyController {
-  const [open, setOpen] = useState(false);
   const [state, setState] = useState<StudyState | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -61,17 +58,6 @@ export function useStudy(enabled: boolean): StudyController {
   }, [enabled]);
 
   useEffect(() => {
-    if (!open) return;
-    if (!enabled) {
-      setError('The local runtime is not connected.');
-      return;
-    }
-    void refresh();
-  }, [open, enabled, refresh]);
-
-  // Keep the due-count badge honest without polling: one lightweight fetch
-  // when the runtime becomes ready, then refresh after each study action.
-  useEffect(() => {
     if (!enabled) return;
     void refresh();
   }, [enabled, refresh]);
@@ -85,18 +71,8 @@ export function useStudy(enabled: boolean): StudyController {
       try {
         const result = await backend.studyAction(action, payload ?? {});
         if (!mountedRef.current) return result;
-        if (result.message || result.status) {
-          setNotice({ ok: result.ok, text: result.message || result.status });
-        }
-        if (action === 'off') {
-          setState((previous) =>
-            previous
-              ? { ...previous, active: null, status: result.status || previous.status }
-              : previous,
-          );
-        } else {
-          await refresh();
-        }
+        if (result.state) setState(result.state);
+        if (result.message) setNotice({ ok: result.ok, text: result.message });
         return result;
       } catch (cause) {
         if (mountedRef.current) setError(toErrorMessage(cause));
@@ -105,14 +81,12 @@ export function useStudy(enabled: boolean): StudyController {
         if (mountedRef.current) setBusy(false);
       }
     },
-    [busy, refresh],
+    [busy],
   );
 
   const clearNotice = useCallback(() => setNotice(null), []);
 
   return {
-    open,
-    setOpen,
     state,
     loading,
     busy,

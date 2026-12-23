@@ -639,7 +639,7 @@ class ConversationStore:
             if text:
                 preview = " ".join(text.split())[:160]
                 break
-        return {
+        public = {
             "id": conv.get("id"),
             "title": conv.get("title") or "New conversation",
             "agent": conv.get("agent"),
@@ -648,6 +648,17 @@ class ConversationStore:
             "preview": preview,
             "message_count": len(messages),
         }
+        study = conv.get("study")
+        if (
+            isinstance(study, dict)
+            and isinstance(study.get("subject_id"), str)
+            and isinstance(study.get("unit_id"), str)
+        ):
+            public["study"] = {
+                "subject_id": study["subject_id"],
+                "unit_id": study["unit_id"],
+            }
+        return public
 
     def list_conversations(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -666,12 +677,17 @@ class ConversationStore:
                 return None
             return self._public_conversation_locked(conv)
 
-    def create_conversation(self, agent: str, title: str) -> dict[str, Any]:
+    def create_conversation(
+        self,
+        agent: str,
+        title: str,
+        study: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         clean_title = (title or "New conversation").strip() or "New conversation"
         if len(clean_title) > MAX_TITLE_CHARS:
             clean_title = clean_title[:MAX_TITLE_CHARS].rstrip()
         now = _now_secs()
-        conv = {
+        conv: dict[str, Any] = {
             "id": f"conv-{uuid.uuid4().hex[:16]}",
             "title": clean_title,
             "agent": agent,
@@ -679,10 +695,36 @@ class ConversationStore:
             "created_at": now,
             "updated_at": now,
         }
+        if (
+            isinstance(study, dict)
+            and isinstance(study.get("subject_id"), str)
+            and isinstance(study.get("unit_id"), str)
+        ):
+            conv["study"] = {
+                "subject_id": study["subject_id"],
+                "unit_id": study["unit_id"],
+            }
         with self._lock:
             self._data["conversations"][conv["id"]] = conv
             self._save_locked()
             return self._public_conversation_locked(conv)
+
+    def get_conversation_study(self, conversation_id: str) -> Optional[dict[str, str]]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return None
+            study = conv.get("study")
+            if (
+                isinstance(study, dict)
+                and isinstance(study.get("subject_id"), str)
+                and isinstance(study.get("unit_id"), str)
+            ):
+                return {
+                    "subject_id": study["subject_id"],
+                    "unit_id": study["unit_id"],
+                }
+            return None
 
     def list_messages(self, conversation_id: str) -> Optional[list[dict[str, Any]]]:
         with self._lock:
@@ -909,6 +951,45 @@ class ConversationStore:
                                 break
                 history.append(entry)
             return history
+
+    MAX_TOOL_NOTES_CHARS = 8000
+    MAX_TOOL_NOTE_CHARS = 900
+
+    def append_tool_notes(self, conversation_id: str, notes: list[str]) -> None:
+        """Keep compact tool-result digests so later turns can reuse evidence."""
+        cleaned = []
+        for note in notes or []:
+            text = str(note or "").strip()
+            if not text:
+                continue
+            if len(text) > self.MAX_TOOL_NOTE_CHARS:
+                text = text[: self.MAX_TOOL_NOTE_CHARS] + "...[trimmed]"
+            cleaned.append(text)
+        if not cleaned:
+            return
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return
+            stored = conv.get("tool_notes")
+            if not isinstance(stored, list):
+                stored = []
+            stored.extend(cleaned)
+            total = sum(len(str(item)) + 1 for item in stored)
+            while total > self.MAX_TOOL_NOTES_CHARS and len(stored) > 1:
+                total -= len(str(stored.pop(0))) + 1
+            conv["tool_notes"] = stored
+            self._save_locked()
+
+    def tool_notes(self, conversation_id: str) -> list[str]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return []
+            notes = conv.get("tool_notes")
+            if not isinstance(notes, list):
+                return []
+            return [str(item) for item in notes if isinstance(item, str) and item.strip()]
 
     def _find_conversation_locked(self, conversation_id: str) -> dict[str, Any]:
         conv = self._data["conversations"].get(conversation_id)
@@ -1443,14 +1524,13 @@ def _seed_file(target: Path, source: Path) -> None:
 def _configure_parth_dirs(P: Any, data_root: Path) -> None:
     base = data_root / "parth"
     jarvis = base / ".jarvis"
-    for path in (base, jarvis, jarvis / "chats", jarvis / "study", jarvis / "uploads"):
+    for path in (base, jarvis, jarvis / "chats", jarvis / "uploads"):
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
     P.DATA_DIR = jarvis
     P.CHATS_DIR = jarvis / "chats"
-    P.STUDY_DIR = jarvis / "study"
     P.UPLOADS_DIR = jarvis / "uploads"
     P.BACKUP_DIR = base / ".jarvis_backups"
     P.MEMORY_JSON = jarvis / "memory.json"
@@ -1590,6 +1670,311 @@ def _build_usage(
 
 
 # --------------------------------------------------------------------------- #
+# Study workspace store (subjects linked to folders, units as subchats)
+# --------------------------------------------------------------------------- #
+
+
+STUDY_UNIT_ID_PREFIX = "unit-"
+STUDY_SUBJECT_ID_PREFIX = "study-"
+
+
+class StudyStore:
+    """Atomic JSON store for study subjects and their unit subchats.
+
+    A subject is a name linked to a real folder; the folder is the read/write
+    sandbox for every unit conversation under it. A unit is a subchat with an
+    optional linked file and its own PARTH conversation id.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self._data: dict[str, Any] = {"version": 1, "subjects": []}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if not self.path.is_file():
+                return
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            subjects = raw.get("subjects") if isinstance(raw, dict) else None
+            if not isinstance(subjects, list):
+                return
+            clean = []
+            for row in subjects:
+                if not isinstance(row, dict):
+                    continue
+                sid = row.get("id")
+                name = row.get("name")
+                folder = row.get("folder")
+                if not (isinstance(sid, str) and sid.strip()):
+                    continue
+                if not (isinstance(name, str) and name.strip()):
+                    continue
+                if not (isinstance(folder, str) and folder.strip()):
+                    continue
+                units = []
+                for unit in row.get("units") or []:
+                    if not isinstance(unit, dict):
+                        continue
+                    uid = unit.get("id")
+                    if not (isinstance(uid, str) and uid.strip()):
+                        continue
+                    units.append({
+                        "id": uid,
+                        "title": str(unit.get("title") or "Unit"),
+                        "file": str(unit.get("file") or ""),
+                        "conversation_id": str(unit.get("conversation_id") or ""),
+                        "created_at": unit.get("created_at") or 0,
+                        "updated_at": unit.get("updated_at") or 0,
+                    })
+                clean.append({
+                    "id": sid,
+                    "name": name.strip(),
+                    "folder": folder,
+                    "created_at": row.get("created_at") or 0,
+                    "updated_at": row.get("updated_at") or 0,
+                    "units": units,
+                })
+            self._data = {"version": 1, "subjects": clean}
+        except Exception:
+            self._data = {"version": 1, "subjects": []}
+
+    def _save_locked(self) -> None:
+        temp: Optional[Path] = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_name(
+                f"{self.path.name}.tmp-{uuid.uuid4().hex[:10]}"
+            )
+            payload = json.dumps(self._data, ensure_ascii=False, separators=(",", ":"))
+            with temp.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp, self.path)
+        except OSError as exc:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise BackendUnavailable(
+                f"Could not persist study subjects: {exc}", "store_error"
+            ) from exc
+
+    def _public_subject_locked(self, subject: dict[str, Any]) -> dict[str, Any]:
+        folder = str(subject.get("folder") or "")
+        folder_path = Path(folder) if folder else None
+        public = {
+            "id": subject["id"],
+            "name": subject["name"],
+            "folder": folder,
+            "folder_exists": bool(folder_path and folder_path.is_dir()),
+            "created_at": subject.get("created_at") or 0,
+            "updated_at": subject.get("updated_at") or 0,
+            "units": [],
+        }
+        for unit in subject.get("units") or []:
+            item = copy.deepcopy(unit)
+            raw_file = str(item.get("file") or "")
+            if raw_file:
+                try:
+                    item["file_exists"] = Path(raw_file).is_file()
+                except OSError:
+                    item["file_exists"] = False
+            public["units"].append(item)
+        return public
+
+    def list_subjects(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._public_subject_locked(s) for s in self._data["subjects"]]
+
+    def get_subject(self, subject_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            subject = next(
+                (s for s in self._data["subjects"] if s.get("id") == subject_id),
+                None,
+            )
+            return copy.deepcopy(subject) if subject is not None else None
+
+    def add_subject(self, name: str, folder: str) -> dict[str, Any]:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ProtocolError(
+                400, "invalid_request", "Subject name is required", {"field": "name"}
+            )
+        if len(clean_name) > MAX_TITLE_CHARS:
+            clean_name = clean_name[:MAX_TITLE_CHARS].rstrip()
+        raw_folder = str(folder or "").strip()
+        if not raw_folder:
+            raise ProtocolError(
+                400, "invalid_request", "Folder path is required", {"field": "folder"}
+            )
+        try:
+            resolved = Path(raw_folder).expanduser().resolve()
+        except OSError as exc:
+            raise ProtocolError(
+                400, "invalid_request", f"Invalid folder path: {exc}", {"field": "folder"}
+            ) from exc
+        if not resolved.is_dir():
+            raise ProtocolError(
+                400, "invalid_request", f"Folder not found: {resolved}", {"field": "folder"}
+            )
+        now = _now_secs()
+        subject = {
+            "id": f"{STUDY_SUBJECT_ID_PREFIX}{uuid.uuid4().hex[:12]}",
+            "name": clean_name,
+            "folder": str(resolved),
+            "created_at": now,
+            "updated_at": now,
+            "units": [],
+        }
+        with self._lock:
+            self._data["subjects"].append(subject)
+            self._save_locked()
+            return self._public_subject_locked(subject)
+
+    def delete_subject(self, subject_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            index = next(
+                (i for i, s in enumerate(self._data["subjects"]) if s.get("id") == subject_id),
+                None,
+            )
+            if index is None:
+                return None
+            removed = self._data["subjects"].pop(index)
+            self._save_locked()
+            return copy.deepcopy(removed)
+
+    def add_unit(
+        self,
+        subject_id: str,
+        title: str,
+        file: str,
+        conversation_id: str,
+        unit_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean_title = str(title or "").strip()
+        raw_file = str(file or "").strip()
+        if not clean_title:
+            clean_title = Path(raw_file).stem if raw_file else "Unit"
+        if len(clean_title) > MAX_TITLE_CHARS:
+            clean_title = clean_title[:MAX_TITLE_CHARS].rstrip()
+        with self._lock:
+            subject = next(
+                (s for s in self._data["subjects"] if s.get("id") == subject_id),
+                None,
+            )
+            if subject is None:
+                raise ProtocolError(
+                    404, "not_found", f"Study subject {subject_id!r} was not found"
+                )
+            folder = str(subject.get("folder") or "")
+            resolved_file = ""
+            if raw_file:
+                try:
+                    candidate = Path(raw_file).expanduser()
+                    if not candidate.is_absolute() and folder:
+                        candidate = Path(folder) / candidate
+                    resolved_file = str(candidate.resolve())
+                except OSError:
+                    resolved_file = raw_file
+            now = _now_secs()
+            uid = unit_id or f"{STUDY_UNIT_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+            unit = {
+                "id": uid,
+                "title": clean_title,
+                "file": resolved_file,
+                "conversation_id": conversation_id,
+                "created_at": now,
+                "updated_at": now,
+            }
+            subject.setdefault("units", []).append(unit)
+            subject["updated_at"] = now
+            self._save_locked()
+            public = self._public_subject_locked(subject)
+            return next((u for u in public["units"] if u["id"] == uid), unit)
+
+    def delete_unit(self, subject_id: str, unit_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            subject = next(
+                (s for s in self._data["subjects"] if s.get("id") == subject_id),
+                None,
+            )
+            if subject is None:
+                return None
+            units = subject.get("units") or []
+            index = next(
+                (i for i, u in enumerate(units) if u.get("id") == unit_id),
+                None,
+            )
+            if index is None:
+                return None
+            removed = units.pop(index)
+            subject["updated_at"] = _now_secs()
+            self._save_locked()
+            return copy.deepcopy(removed)
+
+    def context_for(
+        self, subject_id: str, unit_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            subject = next(
+                (s for s in self._data["subjects"] if s.get("id") == subject_id),
+                None,
+            )
+            if subject is None:
+                return None
+            unit = next(
+                (u for u in subject.get("units") or [] if u.get("id") == unit_id),
+                None,
+            )
+            if unit is None:
+                return None
+            folder = str(subject.get("folder") or "")
+            file_path = str(unit.get("file") or "")
+            return {
+                "subject_id": subject_id,
+                "subject_name": subject.get("name") or "",
+                "folder": folder,
+                "folder_exists": bool(folder and Path(folder).is_dir()),
+                "unit_id": unit_id,
+                "unit_title": unit.get("title") or "Unit",
+                "file": file_path,
+                "file_exists": bool(file_path and Path(file_path).is_file()),
+            }
+
+
+def _study_context_text(context: dict[str, Any]) -> str:
+    lines = [
+        "[STUDY WORKSPACE - folder sandbox]",
+        f"Subject: {context.get('subject_name') or 'Study'}",
+        f"Folder (read/write): {context.get('folder') or '(missing)'}",
+        f"Unit: {context.get('unit_title') or 'Unit'}",
+    ]
+    folder = str(context.get("folder") or "")
+    if folder and not context.get("folder_exists"):
+        lines.append(
+            "This linked folder is missing on disk. Say so plainly instead of "
+            "writing files somewhere else."
+        )
+    file_path = str(context.get("file") or "")
+    if file_path:
+        state_note = "exists" if context.get("file_exists") else "missing"
+        lines.append(f"Linked file: {file_path} ({state_note})")
+    lines.append(
+        "Work inside this folder: read materials with your tools and write any notes, "
+        "guides or files there. Ground every fact in tool output you actually have "
+        "(including [EARLIER TOOL RESULTS]); never claim to have read a file that is not "
+        "in that output, and never invent numbers or quotes. Explain clearly, using compact "
+        "Markdown tables, numbered worked steps and LaTeX formulas when they make the "
+        "explanation easier to follow."
+    )
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
 # AgentsBackend
 # --------------------------------------------------------------------------- #
 
@@ -1598,7 +1983,8 @@ _DEFAULT_PREFS: dict[str, Any] = {
     "tools": True,
     "think": False,
     "think_ok": True,
-    "study": None,
+    "confirm": False,
+    "cwd": None,
 }
 
 
@@ -1615,17 +2001,11 @@ def _normalise_prefs(raw: Any) -> dict[str, Any]:
         prefs["think"] = raw["think"]
     if isinstance(raw.get("think_ok"), bool):
         prefs["think_ok"] = raw["think_ok"]
-    study = raw.get("study")
-    if isinstance(study, dict) and isinstance(study.get("slug"), str) and study["slug"].strip():
-        try:
-            current = max(0, int(study.get("current", 0) or 0))
-        except (TypeError, ValueError):
-            current = 0
-        prefs["study"] = {
-            "slug": study["slug"].strip(),
-            "current": current,
-            "mode": str(study.get("mode") or "learn"),
-        }
+    if isinstance(raw.get("confirm"), bool):
+        prefs["confirm"] = raw["confirm"]
+    cwd = raw.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        prefs["cwd"] = cwd.strip()
     return prefs
 
 
@@ -1647,6 +2027,7 @@ class AgentsBackend(RuntimeBackend):
         self._data_dir = (
             Path(data_dir) if data_dir is not None else resolved_store.parent / "agents"
         )
+        self.study_store = StudyStore(self._data_dir / "study_subjects.json")
         self._runners = {k.lower(): v for k, v in (runners or {}).items()}
         self._configured = {"PARTH": False, "NALA": False}
         self._prefs_lock = threading.RLock()
@@ -1655,7 +2036,7 @@ class AgentsBackend(RuntimeBackend):
         self._last_upload_prune = 0.0
         self._prune_uploads_lazy(force=True)
 
-    # -- persisted desktop preferences (model, tools/think, active study) -- #
+    # -- persisted desktop preferences (model, tools/think, cwd) -- #
 
     def _load_prefs(self) -> dict[str, Any]:
         try:
@@ -1711,29 +2092,25 @@ class AgentsBackend(RuntimeBackend):
             return configured.strip()
         return _parth_model(P)
 
-    def _sync_parth_prefs_after_turn(self, P: Any) -> None:
-        """Persist PARTH mutations (think probe result, study position) after a turn."""
+    def _sync_parth_prefs_after_turn(self, P: Any, *, save_cwd: bool = True) -> None:
+        """Persist PARTH mutations (slash settings, think probe, cwd) after a turn."""
         try:
             with self._prefs_lock:
                 changes: dict[str, Any] = {}
-                think_ok = bool(P.state.get("think_ok", True))
-                if think_ok != bool(self._prefs.get("think_ok", True)):
-                    changes["think_ok"] = think_ok
-                study = P.state.get("study")
-                if isinstance(study, dict) and study.get("slug"):
+                for key in ("think", "think_ok", "confirm"):
+                    value = bool(P.state.get(key, self._prefs.get(key)))
+                    if value != bool(self._prefs.get(key)):
+                        changes[key] = value
+                if save_cwd:
+                    cwd = P.state.get("cwd")
                     try:
-                        current = max(0, int(study.get("current", 0) or 0))
-                    except (TypeError, ValueError):
-                        current = 0
-                    normalised = {
-                        "slug": str(study["slug"]),
-                        "current": current,
-                        "mode": str(study.get("mode") or "learn"),
-                    }
-                    if normalised != self._prefs.get("study"):
-                        changes["study"] = normalised
-                elif study is None and self._prefs.get("study") is not None:
-                    changes["study"] = None
+                        resolved = str(Path(cwd).expanduser().resolve()) if cwd else None
+                    except (OSError, TypeError, ValueError):
+                        resolved = None
+                    if resolved:
+                        saved_cwd = None if Path(resolved) == _workspace_root() else resolved
+                        if saved_cwd != self._prefs.get("cwd"):
+                            changes["cwd"] = saved_cwd
                 if changes:
                     self._update_prefs_locked(**changes)
         except Exception:
@@ -1862,188 +2239,135 @@ class AgentsBackend(RuntimeBackend):
             return False
 
     def study_state(self) -> dict[str, Any]:
-        with _SESSION_LOCK:
-            P = _load_parth()
-            self._configure_parth_locked(P)
-            P.state["cwd"] = _workspace_root()
-            active = self._prefs_snapshot().get("study")
-            study = copy.deepcopy(active)
-            subjects = P.study_list()
-            if isinstance(subjects, list):
-                now = time.time()
-                due_total = 0
-                for row in subjects:
-                    if not isinstance(row, dict):
-                        continue
-                    due = 0
-                    try:
-                        subject = P.study_load(row.get("slug"))
-                        if subject:
-                            due = len(P._study_due(subject, now))
-                    except Exception:
-                        due = 0
-                    row["due"] = due
-                    due_total += due
-            else:
-                due_total = 0
-            status = P.study_status(study)
-            if active and study and study.get("current") != active.get("current"):
-                with self._prefs_lock:
-                    self._update_prefs_locked(study=study)
-                active = study
-            return {
-                "subjects": subjects if isinstance(subjects, list) else [],
-                "active": active,
-                "status": status,
-                "due_total": due_total,
-            }
+        return {"ok": True, "subjects": self.study_store.list_subjects()}
 
     def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ProtocolError(400, "invalid_json", "Request body must be a JSON object")
-        with _SESSION_LOCK:
-            P = _load_parth()
-            self._configure_parth_locked(P)
-            P.state["cwd"] = _workspace_root()
-            active = copy.deepcopy(self._prefs_snapshot().get("study"))
-
-            def status_for(study: Any) -> str:
-                return str(P.study_status(copy.deepcopy(study)))
-
-            if action == "start":
-                path = payload.get("path") or ""
-                exam = payload.get("exam")
-                if not isinstance(path, str) or (exam is not None and not isinstance(exam, str)):
-                    raise ProtocolError(
-                        400, "invalid_request", "path and exam must be strings", {"field": "path"}
-                    )
-                subject, msg = P.study_start(path.strip(), (exam or "").strip() or None)
-                if subject:
-                    active = {"slug": subject["slug"], "current": 0, "mode": "learn"}
-                    with self._prefs_lock:
-                        self._update_prefs_locked(study=active)
-                return {
-                    "ok": bool(subject),
-                    "message": msg,
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "exam":
-                exam = payload.get("exam") or ""
-                if not isinstance(exam, str):
-                    raise ProtocolError(
-                        400, "invalid_request", "exam must be a string", {"field": "exam"}
-                    )
-                msg = P.set_study_exam((active or {}).get("slug"), exam)
-                return {
-                    "ok": True,
-                    "message": msg,
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "open":
-                slug = payload.get("slug") or ""
-                if not isinstance(slug, str):
-                    raise ProtocolError(
-                        400, "invalid_request", "slug must be a string", {"field": "slug"}
-                    )
-                slug = slug.strip()
-                subject = P.study_load(slug) if slug else None
-                if not subject and slug:
-                    matches = [
-                        row
-                        for row in P.study_list()
-                        if row["slug"].startswith(slug) or slug.lower() in row["title"].lower()
-                    ]
-                    subject = P.study_load(matches[0]["slug"]) if matches else None
-                if subject:
-                    active = {"slug": subject["slug"], "current": 0, "mode": "learn"}
-                    with self._prefs_lock:
-                        self._update_prefs_locked(study=active)
-                return {
-                    "ok": bool(subject),
-                    "message": f"Opened {subject['title']}" if subject else f"No subject '{slug}'.",
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "next":
-                study = copy.deepcopy(active)
-                msg = P.study_next(study)
-                if active is not None:
-                    active = study
-                    with self._prefs_lock:
-                        self._update_prefs_locked(study=active)
-                return {
-                    "ok": True,
-                    "message": msg,
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "review":
-                study = copy.deepcopy(active)
-                msg = P.study_review(study)
-                if active is not None:
-                    active = study
-                    with self._prefs_lock:
-                        self._update_prefs_locked(study=active)
-                return {
-                    "ok": True,
-                    "message": msg,
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "checklist":
-                subject = (
-                    P.study_load(active.get("slug"))
-                    if isinstance(active, dict) and active.get("slug")
-                    else None
+        if action == "add_subject":
+            name = payload.get("name")
+            folder = payload.get("folder")
+            if not isinstance(name, str) or not isinstance(folder, str):
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "name and folder must be strings",
+                    {"field": "name"},
                 )
-                return {
-                    "ok": True,
-                    "message": P.study_checklist(subject) if subject else "No active subject.",
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "grade":
-                result = payload.get("result") or "partial"
-                note = payload.get("note") or ""
-                if not isinstance(result, str) or not isinstance(note, str):
-                    raise ProtocolError(
-                        400,
-                        "invalid_request",
-                        "result and note must be strings",
-                        {"field": "result"},
-                    )
-                study = copy.deepcopy(active)
-                msg = P.study_grade_current(study, result, note)
-                if active is not None:
-                    active = study
-                    with self._prefs_lock:
-                        self._update_prefs_locked(study=active)
-                return {
-                    "ok": True,
-                    "message": msg,
-                    "status": status_for(active),
-                    "active": active,
-                }
-
-            if action == "off":
-                with self._prefs_lock:
-                    self._update_prefs_locked(study=None)
-                return {
-                    "ok": True,
-                    "message": "Study mode off.",
-                    "status": "Study mode off.",
-                    "active": None,
-                }
-
-            raise ProtocolError(404, "not_found", "Unknown study action")
+            subject = self.study_store.add_subject(name, folder)
+            return {
+                "ok": True,
+                "message": f"Subject '{subject['name']}' linked to {subject['folder']}.",
+                "state": self.study_state(),
+            }
+        if action == "delete_subject":
+            subject_id = payload.get("subject_id")
+            if not isinstance(subject_id, str) or not subject_id.strip():
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "subject_id is required",
+                    {"field": "subject_id"},
+                )
+            removed = self.study_store.delete_subject(subject_id.strip())
+            if removed is None:
+                raise ProtocolError(
+                    404, "not_found", f"Study subject {subject_id!r} was not found"
+                )
+            removed_ids: list[str] = []
+            for unit in removed.get("units") or []:
+                conversation_id = str(unit.get("conversation_id") or "")
+                if conversation_id and self.store.delete_conversation(conversation_id):
+                    removed_ids.append(conversation_id)
+            return {
+                "ok": True,
+                "message": f"Subject '{removed.get('name', '')}' deleted.",
+                "state": self.study_state(),
+                "removed_conversation_ids": removed_ids,
+            }
+        if action == "add_unit":
+            subject_id = payload.get("subject_id")
+            title = payload.get("title")
+            file = payload.get("file", "")
+            if title is None:
+                title = ""
+            if not isinstance(subject_id, str) or not subject_id.strip():
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "subject_id is required",
+                    {"field": "subject_id"},
+                )
+            if not isinstance(title, str) or not isinstance(file, str):
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "title and file must be strings",
+                    {"field": "title"},
+                )
+            subject_id = subject_id.strip()
+            subject = self.study_store.get_subject(subject_id)
+            if subject is None:
+                raise ProtocolError(
+                    404, "not_found", f"Study subject {subject_id!r} was not found"
+                )
+            clean_title = title.strip() or (
+                Path(file.strip()).stem if file.strip() else "Unit"
+            )
+            clean_title = clean_title[:MAX_TITLE_CHARS].rstrip()
+            unit_id = f"{STUDY_UNIT_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+            conversation_title = (
+                f"{subject.get('name') or 'Study'} - {clean_title}"[:MAX_TITLE_CHARS]
+            )
+            conversation = self.store.create_conversation(
+                "parth",
+                conversation_title,
+                study={"subject_id": subject_id, "unit_id": unit_id},
+            )
+            try:
+                unit = self.study_store.add_unit(
+                    subject_id,
+                    clean_title,
+                    file,
+                    conversation["id"],
+                    unit_id=unit_id,
+                )
+            except Exception:
+                try:
+                    self.store.delete_conversation(conversation["id"])
+                except Exception:
+                    pass
+                raise
+            return {
+                "ok": True,
+                "message": f"Unit '{unit['title']}' added.",
+                "state": self.study_state(),
+                "conversation": conversation,
+            }
+        if action == "delete_unit":
+            subject_id = payload.get("subject_id")
+            unit_id = payload.get("unit_id")
+            if not isinstance(subject_id, str) or not isinstance(unit_id, str):
+                raise ProtocolError(
+                    400,
+                    "invalid_request",
+                    "subject_id and unit_id must be strings",
+                    {"field": "unit_id"},
+                )
+            removed = self.study_store.delete_unit(subject_id.strip(), unit_id.strip())
+            if removed is None:
+                raise ProtocolError(404, "not_found", "Study unit was not found")
+            conversation_id = str(removed.get("conversation_id") or "")
+            removed_ids = []
+            if conversation_id and self.store.delete_conversation(conversation_id):
+                removed_ids.append(conversation_id)
+            return {
+                "ok": True,
+                "message": f"Unit '{removed.get('title', '')}' deleted.",
+                "state": self.study_state(),
+                "removed_conversation_ids": removed_ids,
+            }
+        raise ProtocolError(404, "not_found", "Unknown study action")
 
     def list_models(self) -> dict[str, Any]:
         P = _load_parth()
@@ -2296,7 +2620,15 @@ class AgentsBackend(RuntimeBackend):
             workspace = _workspace_root()
             prefs = self._prefs_snapshot()
             model = self._effective_parth_model(P)
-            active_study = prefs.get("study")
+            study_meta = self.store.get_conversation_study(request.conversation_id)
+            study_ctx = (
+                self.study_store.context_for(
+                    study_meta["subject_id"], study_meta["unit_id"]
+                )
+                if study_meta
+                else None
+            )
+            prior_notes = self.store.tool_notes(request.conversation_id)
             tool_ctx: dict[str, Any] = {
                 "call_id": None,
                 "name": None,
@@ -2325,8 +2657,26 @@ class AgentsBackend(RuntimeBackend):
                     ) as ctx:
                         P.state["conversation_id"] = ctx.conversation_id
                         P.state["turn_id"] = ctx.turn_id or request.turn_id
-                        P.state["cwd"] = workspace
-                        P.state["confirm"] = True
+                        saved_cwd = prefs.get("cwd")
+                        cwd = workspace
+                        if study_ctx and study_ctx.get("folder_exists"):
+                            try:
+                                cwd = Path(study_ctx["folder"])
+                            except (OSError, TypeError, ValueError):
+                                cwd = workspace
+                        elif isinstance(saved_cwd, str) and saved_cwd.strip():
+                            try:
+                                candidate = Path(saved_cwd).expanduser().resolve()
+                                if candidate.is_dir():
+                                    cwd = candidate
+                            except OSError:
+                                pass
+                        P.state["cwd"] = cwd
+                        # Full access, auto mode by default: normal file writes
+                        # and commands run without an approval card; /confirm on
+                        # opts into approval cards, and protected paths or
+                        # untrusted-content safety checks can still ask.
+                        P.state["confirm"] = bool(prefs.get("confirm", False))
                         P.state["confirm_ui"] = approve
                         P.state["speak"] = False
                         P.state["ui"] = False
@@ -2334,16 +2684,6 @@ class AgentsBackend(RuntimeBackend):
                         P.state["model"] = model
                         P.state["think"] = bool(prefs.get("think", False))
                         P.state["think_ok"] = bool(prefs.get("think_ok", True))
-                        P.state["study"] = (
-                            copy.deepcopy(active_study)
-                            if isinstance(active_study, dict)
-                            else None
-                        )
-                        P.state["study_subject"] = (
-                            active_study.get("slug")
-                            if isinstance(active_study, dict)
-                            else None
-                        )
                         P.state["tainted"] = False
                         P.state["untrusted"] = []
                         P.state["summary"] = ""
@@ -2362,9 +2702,18 @@ class AgentsBackend(RuntimeBackend):
                         orig_client = P.client
                         P.client = _CancelAwareClient(orig_client, request.cancel_event)
                         try:
-                            return self._parth_loop(P, request, history, tool_ctx)
+                            return self._parth_loop(
+                                P,
+                                request,
+                                history,
+                                tool_ctx,
+                                study_context=study_ctx,
+                                prior_notes=prior_notes,
+                            )
                         finally:
-                            self._sync_parth_prefs_after_turn(P)
+                            self._sync_parth_prefs_after_turn(
+                                P, save_cwd=not bool(study_ctx)
+                            )
                             P.client = orig_client
                 except TurnCancelled:
                     raise
@@ -2379,11 +2728,37 @@ class AgentsBackend(RuntimeBackend):
         request: TurnRequest,
         history: list[dict[str, str]],
         tool_ctx: dict[str, Any],
+        *,
+        study_context: Optional[dict[str, Any]] = None,
+        prior_notes: Optional[list[str]] = None,
     ) -> TurnResult:
         P.new_turn()
+        study_text = _study_context_text(study_context) if study_context else ""
         extra_command = self._parth_desktop_command(P, request)
         if extra_command is not None:
             return extra_command
+        # The desktop sends typed /commands as ordinary turn text; handle /docs
+        # here instead of letting the model guess what "/docs add <path>" means.
+        stripped = str(request.text or "").strip()
+        parts = stripped.split(maxsplit=1)
+        if parts and parts[0].lower() == "/docs":
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            try:
+                cmd_reply = str(P.docs_command(arg))
+            except Exception as exc:
+                cmd_reply = f"Document command failed: {exc}"
+            if cmd_reply and callable(getattr(request, "emit_delta", None)):
+                request.emit_delta(cmd_reply)
+            return TurnResult(reply=cmd_reply, trace=[])
+        if parts and parts[0].lower() in getattr(P, "_DESKTOP_COMMANDS", ()):
+            try:
+                cmd_reply = P.parth_command(stripped)
+            except Exception as exc:
+                cmd_reply = f"Command failed: {exc}"
+            if cmd_reply is not None:
+                if cmd_reply and callable(getattr(request, "emit_delta", None)):
+                    request.emit_delta(cmd_reply)
+                return TurnResult(reply=cmd_reply, trace=[])
         ledger = P.EvidenceLedger()
         tools_on = bool(P.state.get("tools", True))
         image = ""
@@ -2469,6 +2844,7 @@ class AgentsBackend(RuntimeBackend):
         check_cancel()
 
         trace: list[dict[str, Any]] = []
+        turn_notes: list[str] = []
         final_text, seen = "", {}
         final_truncated = False
         settled: list[str] = []
@@ -2516,7 +2892,9 @@ class AgentsBackend(RuntimeBackend):
                     }
                 ]
                 sys_text = P.system_prompt()
-                ctx = P.context_message(cont, P.state.get("study"), summary, ledger)
+                ctx = P.context_message(cont, summary, ledger, tool_notes=prior_notes)
+                if study_text:
+                    ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
                 call = P.fit_for_call(cont, sys_text, ctx["content"])
                 push("\n\n")
                 piece: list[str] = []
@@ -2564,7 +2942,9 @@ class AgentsBackend(RuntimeBackend):
             if round_no and streamed[0]:
                 on_delta("\n\n")
             sys_text = P.system_prompt()
-            ctx = P.context_message(msgs, P.state.get("study"), summary, ledger)
+            ctx = P.context_message(msgs, summary, ledger, tool_notes=prior_notes)
+            if study_text:
+                ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
             if not tools_on:
                 ctx = {
                     "role": "system",
@@ -2608,7 +2988,8 @@ class AgentsBackend(RuntimeBackend):
                     m = chunk.message
                     if m.content:
                         parts.append(m.content)
-                        printer.feed(m.content)
+                        if not tools_on:
+                            printer.feed(m.content)
                     native.extend(m.tool_calls or [])
                     if getattr(chunk, "prompt_eval_count", None):
                         P.state["prompt_tokens"] = chunk.prompt_eval_count
@@ -2646,6 +3027,13 @@ class AgentsBackend(RuntimeBackend):
                 if "repeat_stop" in settled:
                     on_status("stopped a repeated answer")
                 answered = True
+                if tools_on and text:
+                    # Tools were enabled for this call, so the round's content
+                    # was buffered instead of streamed: emit the settled reply
+                    # now (one delta). Any pre-tool narration from a round that
+                    # produced tool calls is dropped, so only tool cards/results
+                    # and the final answer reach the UI.
+                    push(text)
             entry: dict[str, Any] = {
                 "role": "assistant",
                 "content": "" if calls else text,
@@ -2669,10 +3057,20 @@ class AgentsBackend(RuntimeBackend):
                     result, turn_chars = P.trim_tool_output(result, turn_chars)
                     P.note_tool_evidence(name, args, result, ledger)
                     policy.tool_ran(name, args)
+                    note_text = str(result).strip()
+                    if note_text:
+                        if len(note_text) > 700:
+                            note_text = note_text[:700] + "...[trimmed]"
+                        turn_notes.append(f"[{name}] {note_text}")
                 first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
                 trace.append({"tool": name, "result": _trace_line(first)})
                 msgs.append({"role": "tool", "tool_name": name, "content": str(result)})
 
+        if turn_notes:
+            try:
+                self.store.append_tool_notes(request.conversation_id, turn_notes)
+            except Exception:
+                pass
         check_cancel()
         if not answered:
             final_text, settled = policy.settle(final_text)

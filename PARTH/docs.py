@@ -266,22 +266,45 @@ def reindex(conn, target, extractor, exts, force=False):
             "errors": errors, "scanned": True}
 
 
-def _fts_query(query):
-    """Quote each meaningful word and OR them so punctuation cannot break FTS5."""
-    words = [w for w in re.findall(r"[A-Za-z0-9_]+", query or "") if len(w) > 1]
+def _fts_words(query):
+    """The meaningful words in a query: alphanumeric tokens longer than one char."""
+    return [w for w in re.findall(r"[A-Za-z0-9_]+", query or "") if len(w) > 1]
+
+
+def _fts_query(query, mode="OR"):
+    """Quote each meaningful word and join with mode ('AND' or 'OR') so punctuation cannot break FTS5."""
+    words = _fts_words(query)
     if not words:
         return ""
-    return " OR ".join(f'"{w}"' for w in words)
+    joiner = " AND " if mode == "AND" else " OR "
+    return joiner.join(f'"{w}"' for w in words)
 
 
-def search(conn, query, k=6):
-    match = _fts_query(query)
-    if not match:
-        return []
-    rows = conn.execute(
+def _match_rows(conn, match, k):
+    return conn.execute(
         "SELECT path, page, text, bm25(chunks) AS score "
         "FROM chunks WHERE chunks MATCH ? ORDER BY score LIMIT ?",
         (match, int(k))).fetchall()
+
+
+def search(conn, query, k=6):
+    words = _fts_words(query)
+    if not words:
+        return []
+    k = int(k)
+    and_rows = _match_rows(conn, _fts_query(query, "AND"), k)
+    or_rows = []
+    if len(and_rows) < k:
+        or_rows = _match_rows(conn, _fts_query(query), k)
+    rows, seen = [], set()
+    for row in list(and_rows) + list(or_rows):
+        key = (row["path"], row["page"], row["text"])
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(row)
+        if len(rows) >= k:
+            break
     return [{"path": r["path"], "page": r["page"], "text": r["text"],
              "score": r["score"]} for r in rows]
 

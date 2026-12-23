@@ -38,6 +38,14 @@ try:
         # would drag in FastAPI/Uvicorn and unrelated server extras.
         hiddenimports += ["ddgs", "ddgs.ddgs"]
         hiddenimports += collect_submodules("ddgs.engines")
+    if find_spec("pypdf") is not None:
+        hiddenimports += ["pypdf"]
+    if find_spec("PyPDF2") is not None:
+        hiddenimports += ["PyPDF2"]
+    if find_spec("PIL") is not None:
+        # pypdf's page.images needs Pillow to extract scanned page images for
+        # PARTH's ocr_pdf tool. Pillow's PyInstaller hook collects its plugins.
+        hiddenimports += ["PIL", "PIL.Image"]
 except Exception:  # pragma: no cover - optional package probing
     pass
 
@@ -65,7 +73,6 @@ excludes = [
     "ddgs.api_server",
     "ddgs.cli",
     "numpy",
-    "PIL",
     "grpc",
     "google",
     "opentelemetry",

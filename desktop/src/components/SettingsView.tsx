@@ -147,23 +147,23 @@ export function SettingsView({
 
   return (
     <main className="chat-canvas-parth flex h-full min-w-0 flex-1 flex-col">
-      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-line bg-bg px-6">
+      <header className="flex h-[56px] shrink-0 items-center gap-3 border-b border-line bg-bg px-5">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back to chats"
-          className="grid h-8 w-8 place-items-center rounded-lg text-ink-2 transition-colors duration-200 hover:bg-surface-2 hover:text-ink active:scale-95"
+          className="grid h-8 w-8 place-items-center rounded-lg text-ink-2 transition-colors duration-150 hover:bg-surface-2 hover:text-ink active:scale-95"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <h1 className="font-display text-[14.5px] font-medium tracking-[-0.01em] text-ink">
+        <h1 className="font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">
           Settings
         </h1>
         <span className="ml-auto text-[11px] text-ink-3">Changes apply immediately</span>
       </header>
 
       <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
-        <div className="view-enter mx-auto w-full max-w-[720px] space-y-9 px-6 py-8">
+        <div className="view-enter mx-auto w-full max-w-[720px] space-y-8 px-6 py-7">
           {/* Appearance */}
           <section aria-labelledby="settings-appearance">
             <div className="mb-3 flex items-start gap-2.5">

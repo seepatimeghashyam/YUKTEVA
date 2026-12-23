@@ -311,7 +311,6 @@ def test_no_document_access_adds_no_evidence_line(parth, monkeypatch):
     monkeypatch.setattr(parth, "auto_file_context",
                         lambda q, on_status=None, ledger=None: "")
     monkeypatch.setattr(parth, "auto_chat_context", lambda q="": "")
-    monkeypatch.setattr(parth, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(parth, "_ram_warning", lambda: "")
 
     text = parth.context_message([{"role": "user", "content": "hi"}])["content"]
@@ -332,7 +331,6 @@ def test_context_message_carries_the_evidence_line(parth, tmp_path, monkeypatch)
     monkeypatch.setattr(parth, "auto_file_context",
                         lambda q, on_status=None, ledger=None: "")
     monkeypatch.setattr(parth, "auto_chat_context", lambda q="": "")
-    monkeypatch.setattr(parth, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(parth, "_ram_warning", lambda: "")
 
     text = parth.context_message(
@@ -639,6 +637,21 @@ def test_a_search_docs_hit_is_not_a_requirement(parth):
     assert replaced == ["partial"]
     assert parth.PARTIAL_NOTE in text
     assert "Not fully read" not in text
+
+
+def test_search_docs_snippets_record_their_read_char_counts(parth, tmp_path):
+    one, two = tmp_path / "one.txt", tmp_path / "two.txt"
+    ledger = parth.EvidenceLedger()
+    result = (
+        f"[source: {one} p1]\nhello world\n\n"
+        f"[source: {two} p2]\nabc"
+    )
+    parth.note_tool_evidence("search_docs", {"query": "hello"}, result, ledger)
+
+    snapshot = ledger.snapshot()
+    chars = {item["path"]: item["chars"] for item in snapshot["partial"]}
+    assert chars == {str(one.resolve()): 11, str(two.resolve()): 3}
+    assert "(0 chars)" not in ledger.line()
 
 
 def test_a_snippet_ledger_keeps_the_answer_but_names_what_is_missing(parth):

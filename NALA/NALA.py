@@ -137,7 +137,7 @@ state = reliability.install_state({
     "last_user": "", "last_urls": [], "best_of_n": BEST_OF_N,
     "auto_commit": AUTO_COMMIT, "dirty_before": set(), "tainted": False, "test_on": True,
     "debug": False, "prompt_tokens": 0, "eval_tokens": 0,
-    "prompt_eval_duration": 0, "eval_duration": 0, "study": None,
+    "prompt_eval_duration": 0, "eval_duration": 0,
     "num_gpu": NUM_GPU, "gpu_checked": None, "headless": False, "read_only": False,
     "auto_approve": False, "calls": 0, "last_error": None, "turn_seconds": 0.0,
     "turn": 0, "untrusted": [], "_operations": {},
@@ -3759,9 +3759,6 @@ def volatile_state(force=False):
     mem = read_memory()
     if mem:
         parts.append(f"[ABOUT USER]\n{mem}")
-    study = study_prompt()
-    if study:
-        parts.append(study)
     gs = git_state()
     if gs:
         parts.append("[GIT]\n" + gs)
@@ -4298,143 +4295,6 @@ def bench():
 
 
 # ---------------------------------------------------------------- slash commands + main loop
-STUDY_EXTS = {".pdf", ".docx", ".pptx", ".txt", ".md", ".py", ".csv", ".json", ".html"}
-
-
-def _extract_study_pages(p):
-    """Return (pages, error). pages = [(page_number, text)]."""
-    ext = p.suffix.lower()
-    if ext == ".pdf":
-        try:
-            from pypdf import PdfReader
-        except ImportError:
-            try:
-                from PyPDF2 import PdfReader
-            except ImportError:
-                return None, "PDF support needs pypdf: pip install pypdf"
-        reader = PdfReader(str(p))
-        return [(i + 1, page.extract_text() or "") for i, page in enumerate(reader.pages)], ""
-    if ext == ".docx":
-        try:
-            import docx
-        except ImportError:
-            return None, "DOCX support needs python-docx: pip install python-docx"
-        doc = docx.Document(str(p))
-        return [(1, "\n".join(par.text for par in doc.paragraphs))], ""
-    if ext == ".pptx":
-        try:
-            from pptx import Presentation
-        except ImportError:
-            return None, "PPTX support needs python-pptx: pip install python-pptx"
-        prs = Presentation(str(p))
-        pages = []
-        for i, slide in enumerate(prs.slides):
-            texts = [sh.text for sh in slide.shapes if hasattr(sh, "text")]
-            pages.append((i + 1, "\n".join(texts)))
-        return pages, ""
-    if ext in STUDY_EXTS:
-        return [(1, read_text(p))], ""
-    return None, f"Unsupported study file: {ext}"
-
-
-def _study_chunks(title, pages):
-    chunks = []
-    for page, text in pages:
-        text = re.sub(r"\n{3,}", "\n\n", text or "").strip()
-        if not text:
-            continue
-        # Split on headings first (one concept per section), then pack long
-        # sections by paragraph into ~3000-character pieces.
-        for section in re.split(r"(?m)^(?=#{1,3}\s)", text):
-            section = section.strip()
-            if not section:
-                continue
-            if len(section) <= 3000:
-                chunks.append({"title": title, "page": page, "text": section})
-                continue
-            buf = ""
-            for para in re.split(r"\n\s*\n", section):
-                if len(buf) + len(para) > 3000 and buf.strip():
-                    chunks.append({"title": title, "page": page, "text": buf.strip()})
-                    buf = ""
-                buf += para + "\n\n"
-            if buf.strip():
-                chunks.append({"title": title, "page": page, "text": buf.strip()})
-    return chunks
-
-
-def _save_study():
-    s = state.get("study")
-    if not s:
-        return
-    jdir()
-    jpath("study.json").write_text(json.dumps(s, indent=1), encoding="utf-8")
-    lines = [f"# Study: {s['title']}", f"Progress: {s['i'] + 1}/{len(s['chunks'])}", ""]
-    for idx, ch in enumerate(s["chunks"]):
-        mark = "x" if idx < s["i"] else " "
-        lines.append(f"- [{mark}] {ch['title']} p{ch['page']}")
-    jpath("study.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _VOLATILE_CACHE["t"] = 0.0
-
-
-def study_prompt():
-    s = state.get("study")
-    if not s or not s.get("chunks"):
-        return ""
-    i = min(s["i"], len(s["chunks"]) - 1)
-    ch = s["chunks"][i]
-    return (f"[STUDY MODE] Material: {s['title']} (chunk {i + 1}/{len(s['chunks'])}, page {ch['page']}).\n"
-            "Teach ONE concept from this chunk: formal definition, intuition, a worked example, "
-            "trap points, then three short check questions. Stop and wait for the student's answer. "
-            "Do not dump the whole chunk. Use plain Unicode maths.\n---\n" + ch["text"][:2500])
-
-
-def study_command(arg):
-    arg = (arg or "").strip()
-    if arg.lower() in ("off", "end", "stop"):
-        state["study"] = None
-        _VOLATILE_CACHE["t"] = 0.0
-        print("Study mode off.")
-        return
-    if arg.lower() in ("next", "n"):
-        s = state.get("study")
-        if not s:
-            print("No study session. Use /study <folder or file>.")
-            return
-        s["i"] = min(s["i"] + 1, len(s["chunks"]) - 1)
-        _save_study()
-        print(f"Advanced to chunk {s['i'] + 1}/{len(s['chunks'])} (page {s['chunks'][s['i']]['page']}).")
-        return
-    if not arg:
-        s = state.get("study")
-        if not s:
-            print("No study session. Use /study <folder or file>.")
-        else:
-            print(f"Study: {s['title']} - chunk {s['i'] + 1}/{len(s['chunks'])}")
-        return
-    base = resolve(arg)
-    if not base.exists():
-        print(f"Not found: {base}")
-        return
-    files = [base] if base.is_file() else [p for p in iter_files(base, code_only=False)
-                                           if p.suffix.lower() in STUDY_EXTS]
-    if not files:
-        print(f"No study files ({', '.join(sorted(STUDY_EXTS))}) under {base}.")
-        return
-    all_chunks = []
-    for p in files:
-        pages, err = _extract_study_pages(p)
-        if err:
-            print(f"  skip {rel(p)}: {err}")
-            continue
-        all_chunks.extend(_study_chunks(rel(p), pages))
-    if not all_chunks:
-        print("Could not extract text. For scanned PDFs, render pages to images and use a vision model.")
-        return
-    state["study"] = {"title": base.name, "i": 0, "chunks": all_chunks}
-    _save_study()
-    print(f"Study ready: {base.name} - {len(all_chunks)} chunks from {len(files)} file(s).")
-    print("Say what you want to learn, or /study next to advance. /study off to stop.")
 
 
 def recovery_info():
@@ -4608,8 +4468,6 @@ def handle_slash(cmd):
         print(f"Speech: {'ON' if state['speak'] else 'OFF'}")
     elif c == "/memory":
         print(read_memory())
-    elif c == "/study":
-        study_command(arg)
     elif c == "/bench":
         bench()
     else:

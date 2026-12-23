@@ -1,4 +1,4 @@
-"""Batch 5 tests: conversation rename/export/import and study due counts."""
+"""Batch 5 tests: conversation rename/export/import."""
 
 from __future__ import annotations
 
@@ -117,46 +117,3 @@ def test_conversation_rename_export_and_import_round_trip(tmp_path, monkeypatch)
     with pytest.raises(BackendUnavailable):
         backend.import_conversations(validated[:1])
     assert len(backend.list_conversations()) == count_before
-
-
-def test_study_state_reports_due_counts(tmp_path, monkeypatch):
-    from runtime.agents_backend import _load_parth
-
-    _load_parth()
-    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
-    notes = tmp_path / "notes"
-    notes.mkdir()
-    # One file keeps concept ids unique (legacy chunking restarts ids per file).
-    (notes / "unit1.md").write_text(
-        "# Cells\nCells are the basic unit of life.\n\n## Nucleus\nThe nucleus holds DNA.\n",
-        encoding="utf-8",
-    )
-    backend = AgentsBackend(
-        journal_file=tmp_path / "journal" / "turn_events.jsonl",
-        data_dir=tmp_path / "data",
-    )
-
-    empty = backend.study_state()
-    assert empty["due_total"] == 0
-    assert empty["subjects"] == []
-
-    started = backend.study_action("start", {"path": str(notes)})
-    assert started["ok"] is True
-    state = backend.study_state()
-    assert len(state["subjects"]) == 1
-    row = state["subjects"][0]
-    assert row["slug"] == "notes"
-    assert row["chunks"] >= 2
-    assert row["due"] == row["chunks"]
-    assert state["due_total"] == row["due"]
-    assert state["due_total"] == sum(subject["due"] for subject in state["subjects"])
-
-    # Grading one concept schedules its next review in the future, so the
-    # due count drops by exactly one.
-    graded = backend.study_action("grade", {"result": "correct"})
-    assert graded["ok"] is True
-    after = backend.study_state()
-    after_row = after["subjects"][0]
-    assert after_row["due"] == row["due"] - 1
-    assert after["due_total"] == after_row["due"]
-    assert after["due_total"] == sum(subject["due"] for subject in after["subjects"])

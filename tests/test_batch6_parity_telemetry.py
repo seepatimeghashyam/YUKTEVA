@@ -24,7 +24,6 @@ from runtime.protocol import _import_usage  # noqa: E402
 _PARTH_ATTRS = (
     "DATA_DIR",
     "CHATS_DIR",
-    "STUDY_DIR",
     "UPLOADS_DIR",
     "BACKUP_DIR",
     "MEMORY_JSON",
@@ -146,7 +145,6 @@ def test_extra_desktop_slash_commands_skip_the_model(tmp_path, monkeypatch):
     monkeypatch.setattr(P, "read_persona", lambda: "PERSONA TEXT")
     monkeypatch.setattr(P, "recovery_info", lambda: "RECOVERY OK")
     monkeypatch.setattr(P, "unload_model", lambda: "UNLOADED OK")
-    monkeypatch.setattr(P, "study_command", lambda arg: print(f"study {arg}"))
     monkeypatch.setitem(P.state, "ctx", 4096)
     monkeypatch.setitem(P.state, "prompt_tokens", 123)
     monkeypatch.setitem(P.state, "eval_tokens", 45)
@@ -164,7 +162,6 @@ def test_extra_desktop_slash_commands_skip_the_model(tmp_path, monkeypatch):
         ("/recovery", "RECOVERY OK"),
         ("/unload", "UNLOADED OK"),
         ("/bench", "not run in the desktop app"),
-        ("/study next", "study next"),
     ]
     for text, expected in cases:
         request = _FakeRequest("parth", text, conv["id"])
@@ -227,7 +224,7 @@ def test_desktop_slash_command_helper_returns_none_for_unknown():
     assert P.desktop_slash_command("/not-a-command") is None
     assert P.desktop_slash_command("") is None
     assert "/model" in P._DESKTOP_EXTRA_COMMANDS
-    assert "/study" in P._DESKTOP_EXTRA_COMMANDS
+    assert "/study" not in P._DESKTOP_EXTRA_COMMANDS
 
 
 # --------------------------------------------------------------------------- #

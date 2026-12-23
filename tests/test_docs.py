@@ -325,3 +325,52 @@ def test_search_docs_tool_wraps_untrusted_and_taints(parth, tmp_path):
     assert out.rstrip().endswith(parth._UNTRUSTED_DOC_CLOSE)
     assert parth.state["tainted"] is True
     assert "bluebird" in out
+
+
+def test_search_prefers_chunks_matching_every_word(tmp_path):
+    _write(tmp_path, "both.txt",
+           "photosynthesis converts light into sugar")
+    _write(tmp_path, "partial.txt", "photosynthesis " * 30)
+    conn = docs.connect(tmp_path / "docs.db")
+    docs.reindex(conn, tmp_path, _extractor, exts={".txt"})
+
+    hits = docs.search(conn, "photosynthesis sugar")
+
+    assert hits and hits[0]["path"].endswith("both.txt")
+    paths = [h["path"] for h in hits]
+    assert any(p.endswith("partial.txt") for p in paths)
+    keys = [(h["path"], h["page"], h["text"]) for h in hits]
+    assert len(keys) == len(set(keys))
+
+
+def test_search_falls_back_to_any_word_when_no_chunk_has_all(tmp_path):
+    _write(tmp_path, "algebra.txt", "algebra notes")
+    _write(tmp_path, "geometry.txt", "geometry notes")
+    conn = docs.connect(tmp_path / "docs.db")
+    docs.reindex(conn, tmp_path, _extractor, exts={".txt"})
+
+    hits = docs.search(conn, "algebra geometry", k=6)
+
+    paths = {h["path"] for h in hits}
+    assert any(p.endswith("algebra.txt") for p in paths)
+    assert any(p.endswith("geometry.txt") for p in paths)
+    keys = [(h["path"], h["page"], h["text"]) for h in hits]
+    assert len(keys) == len(set(keys))
+
+
+def test_parth_docs_lookup_uses_6000_char_budget(parth, tmp_path, monkeypatch):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("the bluebird secret", encoding="utf-8")
+    parth.docs_indexing(str(notes))
+    seen = []
+    real_format = parth.docs.format_context
+
+    def spy(rows, budget=3000):
+        seen.append(budget)
+        return real_format(rows, budget=budget)
+
+    monkeypatch.setattr(parth.docs, "format_context", spy)
+    out = parth.docs_lookup("bluebird")
+
+    assert "bluebird" in out
+    assert seen == [6000]

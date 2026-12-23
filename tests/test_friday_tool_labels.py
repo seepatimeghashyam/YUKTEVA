@@ -28,7 +28,7 @@ class TestLabelResult:
         assert "dir" in out
 
     def test_an_argless_tool_still_gets_a_header(self, parth):
-        out = parth.label_result("body_status", {}, "battery 80%")
+        out = parth.label_result("system_info", {}, "battery 80%")
 
         assert out.startswith("[")
         assert "battery 80%" in out

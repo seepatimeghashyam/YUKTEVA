@@ -53,7 +53,6 @@ def _neutral(monkeypatch, tmp_path):
     monkeypatch.setattr(P, "needs_web", lambda text: False)
     # Sensor reads and the host warning are real I/O and change every second;
     # they belong to the prompt tests, not to the console's control flow.
-    monkeypatch.setattr(P, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(P, "_ram_warning", lambda: "")
 
 
@@ -597,22 +596,22 @@ def test_slash_chats_lists_recent_conversations(parth, monkeypatch, capsys):
     assert "?" in out          # an unknown timestamp is shown, not guessed
 
 
-def test_slash_persona_body_and_unload_show_live_values(parth, monkeypatch, tmp_path, capsys):
+def test_slash_persona_and_unload_show_live_values(parth, monkeypatch, tmp_path, capsys):
     persona = tmp_path / "persona.md"
     monkeypatch.setattr(P, "PERSONA_FILE", persona)
     monkeypatch.setattr(P, "read_persona", lambda: "PERSONA")
-    monkeypatch.setattr(P, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(P, "unload_model", lambda: "UNLOADED")
 
     P.handle_slash("/persona")
-    P.handle_slash("/body")
     P.handle_slash("/unload")
 
     out = capsys.readouterr().out
     assert f"persona file: {persona}" in out
     assert "PERSONA" in out
-    assert "BODY: CPU 1%" in out
     assert "UNLOADED" in out
+
+    P.handle_slash("/body")
+    assert "Unknown command." in capsys.readouterr().out
 
     monkeypatch.setattr(P, "read_persona", lambda: "")
     P.handle_slash("/persona")
@@ -644,19 +643,101 @@ def test_slash_vibe_lists_the_current_one_and_sets_a_new_one(parth, monkeypatch,
     assert "ERROR: no such vibe" in capsys.readouterr().out
 
 
-def test_slash_study_delegates_to_study_command(parth, monkeypatch):
-    seen = []
-    monkeypatch.setattr(P, "study_command", lambda arg: seen.append(arg))
-
-    P.handle_slash("/study next")
-
-    assert seen == ["next"]
-
-
 def test_slash_unknown_command_is_reported(parth, capsys):
     P.handle_slash("/nonsense")
 
     assert "Unknown command." in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- parth_command
+
+
+def test_parth_command_settings_apply_state_and_return_text(parth, monkeypatch,
+                                                            tmp_path, capsys):
+    monkeypatch.setitem(P.state, "think", False)
+    monkeypatch.setitem(P.state, "think_ok", False)
+    assert P.parth_command("/think on") == "Thinking mode: ON (smarter, slower)"
+    assert (P.state["think"], P.state["think_ok"]) == (True, True)
+    assert P.parth_command("/think off") == "Thinking mode: OFF (fast)"
+    assert P.state["think"] is False
+
+    monkeypatch.setitem(P.state, "ctx", 20480)
+    assert P.parth_command("/ctx 4096") == "Context: 4096"
+    assert P.state["ctx"] == 4096
+    assert P.parth_command("/ctx 100") == (
+        "Context must be a number >= 512.\nContext: 4096")
+    assert P.parth_command("/ctx abc") == (
+        "Context must be a number >= 512.\nContext: 4096")
+    assert P.state["ctx"] == 4096
+
+    monkeypatch.setitem(P.state, "confirm", False)
+    assert P.parth_command("/confirm on") == "Confirm mode: ON"
+    assert P.state["confirm"] is True
+    assert P.parth_command("/confirm off") == "Confirm mode: OFF (full auto)"
+    assert P.state["confirm"] is False
+
+    monkeypatch.setitem(P.state, "cwd", tmp_path)
+    target = tmp_path / "sub"
+    target.mkdir()
+    assert P.parth_command(f"/cd {target}") == (
+        f"Working directory: {target.resolve()}")
+    assert P.state["cwd"] == target.resolve()
+    assert P.parth_command(f"/cd {tmp_path / 'missing'}") == "Not a directory."
+    assert P.state["cwd"] == target.resolve()
+
+    # /speak is owned by the desktop app; the command must not fake a toggle.
+    monkeypatch.setitem(P.state, "speak", True)
+    reply = P.parth_command("/speak on")
+    assert "Speech is controlled by the desktop app" in reply
+    assert P.state["speak"] is True
+
+    assert capsys.readouterr().out == ""
+
+
+def test_parth_command_vibe_lists_and_sets(parth, monkeypatch, tmp_path, capsys):
+    personas = tmp_path / "personas"
+    personas.mkdir()
+    (personas / "warm.md").write_text("warm text", encoding="utf-8")
+    persona = tmp_path / "persona.md"
+    persona.write_text("warm text", encoding="utf-8")
+    monkeypatch.setattr(P, "PERSONA_DIR", personas)
+    monkeypatch.setattr(P, "PERSONA_FILE", persona)
+    monkeypatch.setattr(P, "list_vibes", lambda: ["warm", "dry"])
+
+    reply = P.parth_command("/vibe")
+    assert "vibes: warm, dry" in reply
+    assert "(current: warm)" in reply
+    assert "use: /vibe warm|dry" in reply
+
+    seen = []
+    monkeypatch.setattr(P, "set_vibe",
+                        lambda name: seen.append(name) or (True, f"vibe: {name}"))
+    assert P.parth_command("/vibe dry") == "vibe: dry"
+    assert seen == ["dry"]
+
+    monkeypatch.setattr(P, "set_vibe", lambda name: (False, "no such vibe"))
+    assert P.parth_command("/vibe nope") == "ERROR: no such vibe"
+    assert capsys.readouterr().out == ""
+
+
+def test_parth_command_memory_and_unknown(parth, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(P, "memory_search_text",
+                        lambda q: calls.append(("search", q)) or "S")
+    monkeypatch.setattr(P, "memory_add",
+                        lambda text: calls.append(("add", text)) or "A")
+    monkeypatch.setattr(P, "read_memory", lambda: "MEM")
+    monkeypatch.setattr(P, "memory_stats", lambda: "STATS")
+
+    assert P.parth_command("/memory search foo") == "S"
+    assert P.parth_command("/memory add note") == "A"
+    assert P.parth_command("/memory") == "MEM\nSTATS"
+    assert calls == [("search", "foo"), ("add", "note")]
+
+    assert P.parth_command("/nonsense") is None
+    assert P.parth_command("") is None
+    assert P.parth_command("   ") is None
+    assert capsys.readouterr().out == ""
 
 
 # ---------------------------------------------------------------- extracted units
@@ -667,8 +748,8 @@ def test_slash_table_keeps_every_console_command():
     # would silently become "Unknown command.".
     assert list(P._SLASH) == [
         "/confirm", "/speak", "/cd", "/model", "/ctx", "/think", "/bench",
-        "/memory", "/study", "/docs", "/tokens", "/chats", "/persona",
-        "/body", "/vibe", "/unload", "/recovery"]
+        "/memory", "/docs", "/tokens", "/chats", "/persona",
+        "/vibe", "/unload", "/recovery"]
     assert all(callable(handler) for handler in P._SLASH.values())
 
 

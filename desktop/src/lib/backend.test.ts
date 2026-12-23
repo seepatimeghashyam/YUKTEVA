@@ -153,9 +153,7 @@ describe('browser development adapter', () => {
     });
     const study = await backend.studyState();
     expect(study.subjects).toEqual([]);
-    expect(study.active).toBeNull();
-    expect(study.status).toMatch(/desktop app/i);
-    await expect(backend.studyAction('start', { path: 'notes' })).rejects.toMatchObject({
+    await expect(backend.studyAction('add_subject', { name: 'Maths', folder: 'notes' })).rejects.toMatchObject({
       code: 'mock_preview',
     });
 
@@ -491,25 +489,59 @@ describe('conversation rename/export/import (browser mock)', () => {
   });
 });
 
-describe('normalizeStudyState due counts', () => {
-  it('keeps additive due counts when present and omits invalid values', () => {
+describe('normalizeStudyState workspaces', () => {
+  it('keeps folder-linked subjects and unit subchats, dropping invalid rows', () => {
     const state = normalizeStudyState({
+      ok: true,
       subjects: [
-        { slug: 'bio', title: 'Biology', chunks: 4, source: 'bio.md', due: 2 },
-        { slug: 'chem', title: 'Chemistry', chunks: 3, source: 'chem.md', due: -1 },
-        { slug: 'math', title: 'Math', chunks: 5, source: 'math.md', due: 'three' },
+        {
+          id: 'study-1',
+          name: 'Maths',
+          folder: 'C:/Maths',
+          folder_exists: true,
+          created_at: 10,
+          updated_at: 20,
+          units: [
+            {
+              id: 'unit-1',
+              title: 'Unit 5',
+              file: 'C:/Maths/unit5.txt',
+              file_exists: true,
+              conversation_id: 'conv-1',
+              created_at: 11,
+              updated_at: 12,
+            },
+            { id: 'unit-bad', title: 'No conversation', conversation_id: '' },
+          ],
+        },
+        { id: '', name: 'Broken', folder: 'C:/x' },
+        { id: 'study-2', name: 'Missing folder', folder: '' },
       ],
-      active: null,
-      status: 'idle',
-      due_total: 2,
     });
-    expect(state.subjects[0].due).toBe(2);
-    expect(state.subjects[1].due).toBe(0);
-    expect(state.subjects[2].due).toBeUndefined();
-    expect(state.due_total).toBe(2);
+    expect(state.ok).toBe(true);
+    expect(state.subjects).toHaveLength(1);
+    expect(state.subjects[0]).toMatchObject({
+      id: 'study-1',
+      name: 'Maths',
+      folder: 'C:/Maths',
+      folder_exists: true,
+    });
+    expect(state.subjects[0].units).toEqual([
+      {
+        id: 'unit-1',
+        title: 'Unit 5',
+        file: 'C:/Maths/unit5.txt',
+        file_exists: true,
+        conversation_id: 'conv-1',
+        created_at: 11,
+        updated_at: 12,
+      },
+    ]);
+  });
 
+  it('returns an empty list for legacy or malformed responses', () => {
     const legacy = normalizeStudyState({ subjects: [], status: 'idle' });
-    expect(legacy.due_total).toBeUndefined();
     expect(legacy.subjects).toEqual([]);
+    expect(normalizeStudyState(null).subjects).toEqual([]);
   });
 });

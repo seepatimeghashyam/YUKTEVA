@@ -91,6 +91,7 @@ def test_needs_web(text, expected):
     "what is 2 + 2",
     "how many countries are in the EU",
     "explain the difference between TCP and UDP",
+    "nope you are wrong and still hallucinating i want you to find where ADLD notes are stored",
 ])
 def test_needs_web_ignores_bare_cost_score_news_and_years(text):
     import PARTH as P
@@ -103,6 +104,7 @@ def test_needs_web_ignores_bare_cost_score_news_and_years(text):
     "what's the score of the game",
     "any breaking news",
     "today's news headlines",
+    "is Python 3.14 still supported",
 ])
 def test_needs_web_keeps_time_sensitive_phrasings(text):
     import PARTH as P
@@ -503,14 +505,15 @@ def test_context_message_injects_the_auto_search(parth, monkeypatch):
     monkeypatch.setattr(parth, "AUTO_WEB", True)
     monkeypatch.setattr(parth, "web_search", lambda q: "1. Result\nhttps://source.example")
     monkeypatch.setattr(parth, "memory_context", lambda q: "")
-    monkeypatch.setattr(parth, "body_status", lambda: "CPU 1%")
     monkeypatch.setattr(parth, "_ram_warning", lambda: "")
+    monkeypatch.setattr(parth, "auto_file_context", lambda q, **k: "")
+    monkeypatch.setattr(parth, "auto_chat_context", lambda q: "")
 
     text = parth.context_message([{"role": "user", "content": "latest Python release"}])["content"]
 
     assert "[WEB NOW" in text
     assert "https://source.example" in text
-    assert text.rstrip().endswith("[BODY NOW] CPU 1%")
+    assert "[BODY NOW]" not in text
 
 
 class _Resp:

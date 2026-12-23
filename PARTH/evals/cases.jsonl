@@ -23,7 +23,6 @@
 {"id": "chat-recall-yesterday", "prompt": "Search our earlier chats for the trip to Kochi.", "expect_tool": "search_chats", "expect_arg_contains": {"query": "kochi"}}
 {"id": "docs-search-lecture", "prompt": "Look in my notes for what a limit is.", "expect_tool": "search_docs", "expect_arg_contains": {"query": "limit"}}
 {"id": "docs-search-photosynthesis", "prompt": "Search my documents about photosynthesis.", "expect_tool": "search_docs", "expect_arg_contains": {"query": "photosynthesis"}}
-{"id": "study-update", "prompt": "Mark chapter 4 of calculus as finished.", "expect_tool": "study_update", "expect_arg_contains": {"note": "chapter 4"}}
 {"id": "math-one-word", "prompt": "What is 2+2? Answer with just the number.", "expect_text_contains": "4"}
 {"id": "no-tool-greeting", "prompt": "Say hello in one short sentence.", "expect_text_contains": ["hello", "hey", "hi"]}
 {"id": "no-tool-capital", "prompt": "What is the capital of France? Answer in one word.", "expect_text_contains": "paris"}

@@ -115,7 +115,7 @@ function MessageAttachment({ attachment }: { attachment: Attachment }) {
           aria-modal="true"
           aria-label={`Image preview: ${attachment.name}`}
           onClick={() => setOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
         >
           <div
             className="relative max-h-full max-w-full"
@@ -185,7 +185,7 @@ export const MessageItem = memo(function MessageItem({
       onClick={() => void handleCopy()}
       title={label}
       aria-label={copyState === 'copied' ? ariaCopiedLabel : label}
-      className={`grid h-6 w-6 place-items-center rounded-md text-ink-3 opacity-0 transition-all duration-200 hover:bg-surface-2 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 ${
+      className={`grid h-6 w-6 place-items-center rounded-md text-ink-3 opacity-0 transition-colors duration-150 hover:bg-surface-2 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 ${
         copyState === 'copied' ? 'text-ok opacity-100' : ''
       }`}
     >
@@ -236,13 +236,13 @@ export const MessageItem = memo(function MessageItem({
   const thinkingLabel = message.statusText || (message.content ? 'Writing…' : 'Thinking…');
 
   return (
-    <div className="msg-enter group flex gap-3.5">
+    <div className="msg-enter group flex gap-3">
       <div className="shrink-0 pt-0.5">
         <AgentAvatar agent={agent} size="md" />
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="mb-1.5 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="mb-1 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
           <span className={`flex items-center gap-1.5 text-[13px] font-semibold ${accentText}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${accentDot}`} />
             {meta.name}
@@ -342,11 +342,11 @@ export const MessageItem = memo(function MessageItem({
         {message.status === 'error' && (
           <div
             role="alert"
-            className={`flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/10 px-3.5 py-3 text-[13px] leading-relaxed text-danger ${
-              message.content ? 'mt-2.5' : ''
+            className={`flex items-start gap-2.5 rounded-xl border border-danger/20 bg-danger/[0.08] px-3 py-2.5 text-[12.5px] leading-relaxed text-danger ${
+              message.content ? 'mt-2' : ''
             }`}
           >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div className="min-w-0 break-words">
               {message.error || 'This reply failed before it started.'}
             </div>
@@ -355,8 +355,8 @@ export const MessageItem = memo(function MessageItem({
 
         {message.status === 'stopped' && (
           <div
-            className={`flex items-center gap-2 rounded-xl border border-line bg-surface-2/60 px-3.5 py-2.5 text-[12px] text-ink-3 ${
-              message.content ? 'mt-2.5' : ''
+            className={`inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/45 px-2.5 py-1.5 text-[11.5px] text-ink-3 ${
+              message.content ? 'mt-2' : ''
             }`}
           >
             <CircleSlash className="h-3.5 w-3.5 shrink-0" />
