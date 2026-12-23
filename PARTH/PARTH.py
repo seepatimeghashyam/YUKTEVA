@@ -136,6 +136,7 @@ LOG_FILE = BASE_DIR / "jarvis_log.txt"
 BACKUP_DIR = BASE_DIR / ".jarvis_backups"
 DATA_DIR = BASE_DIR / ".jarvis"
 CHATS_DIR = DATA_DIR / "chats"
+RUNTIME_CHATS_FILE = None      # set by the desktop runtime to its conversations.json
 UPLOADS_DIR = DATA_DIR / "uploads"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
@@ -2564,42 +2565,172 @@ def read_memory():
         return ""
 
 
+_CHAT_INDEX_LOCK = threading.RLock()
+_CHAT_INDEX = {"signature": None, "files": {}, "entries": []}
+
+
+def _invalidate_chat_index():
+    with _CHAT_INDEX_LOCK:
+        _CHAT_INDEX.update(signature=None, files={}, entries=[])
+
+
+def _chat_when_label(when):
+    try:
+        stamp = float(when or 0)
+    except (TypeError, ValueError):
+        return ""
+    if stamp <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _chat_entry(title, title_tokens, role, text, when):
+    try:
+        stamp = float(when) if isinstance(when, (int, float)) and not isinstance(when, bool) else 0.0
+    except (TypeError, ValueError):
+        stamp = 0.0
+    return {"title": title, "title_tokens": title_tokens, "role": role,
+            "text": text, "tokens": frozenset(_mem_tokens(text)), "when": stamp}
+
+
+def _entries_from_chat_data(data, fallback_title):
+    """Index both legacy single-chat JSON and runtime conversations.json."""
+    if not isinstance(data, dict):
+        return []
+    entries = []
+    if isinstance(data.get("conversations"), (dict, list)):
+        convs = data["conversations"]
+        values = convs.values() if isinstance(convs, dict) else convs
+        for conv in values:
+            if not isinstance(conv, dict):
+                continue
+            title = str(conv.get("title") or "Untitled").strip() or "Untitled"
+            title_tokens = frozenset(_mem_tokens(title))
+            updated = (conv.get("updated_at") or conv.get("updated")
+                       or conv.get("created_at") or conv.get("created") or 0)
+            for msg in conv.get("messages") or []:
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                if role not in ("user", "assistant"):
+                    continue
+                if msg.get("status") not in (None, "done"):
+                    continue
+                text = str(msg.get("content") or "").strip()
+                if not text:
+                    continue
+                when = (msg.get("created_at") or msg.get("created")
+                        or msg.get("updated_at") or msg.get("updated") or updated)
+                entries.append(_chat_entry(title, title_tokens, role, text, when))
+        return entries
+    title = str(data.get("title") or fallback_title).strip() or fallback_title
+    title_tokens = frozenset(_mem_tokens(title))
+    updated = data.get("updated") or data.get("created") or 0
+    for msg in data.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        text = str(msg.get("content") or "").strip()
+        if not text:
+            continue
+        when = (msg.get("created") or msg.get("updated")
+                or msg.get("timestamp") or updated)
+        entries.append(_chat_entry(title, title_tokens, role, text, when))
+    return entries
+
+
+def _chat_index():
+    """Mtime-aware index of saved chats, rebuilt only when files change."""
+    paths = []
+    try:
+        if CHATS_DIR.is_dir():
+            paths.extend(sorted(CHATS_DIR.glob("*.json")))
+    except OSError:
+        pass
+    runtime_file = RUNTIME_CHATS_FILE
+    if runtime_file:
+        try:
+            runtime_path = Path(runtime_file)
+            if runtime_path.is_file() and all(str(p) != str(runtime_path) for p in paths):
+                paths.append(runtime_path)
+        except (TypeError, ValueError, OSError):
+            pass
+    signature = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature.append((str(path), stat.st_size, stat.st_mtime_ns))
+    signature = tuple(signature)
+    with _CHAT_INDEX_LOCK:
+        if _CHAT_INDEX["signature"] == signature:
+            return list(_CHAT_INDEX["entries"])
+        previous = _CHAT_INDEX["files"]
+        files, entries = {}, []
+        for key, size, mtime in signature:
+            cached = previous.get(key)
+            if cached and cached[0] == (size, mtime):
+                file_entries = cached[1]
+            else:
+                try:
+                    data = json.loads(Path(key).read_text(encoding="utf-8"))
+                except Exception:
+                    data = None
+                file_entries = (_entries_from_chat_data(data, Path(key).stem)
+                                if data is not None else [])
+            files[key] = ((size, mtime), file_entries)
+            entries.extend(file_entries)
+        _CHAT_INDEX.update(signature=signature, files=files, entries=entries)
+        return list(entries)
+
+
 def search_chats(query, k=5):
     """Search saved conversations so PARTH can recall other chats."""
-    if not CHATS_DIR.exists():
-        return "No saved conversations yet."
     qt = set(_mem_tokens(query))
     if not qt:
         return "Give me a word or phrase to search for."
-    hits = []
-    for path in CHATS_DIR.glob("*.json"):
+    legacy_exists = False
+    try:
+        legacy_exists = CHATS_DIR.exists()
+    except OSError:
+        pass
+    runtime_exists = False
+    if RUNTIME_CHATS_FILE:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        title = data.get("title") or path.stem
-        for msg in data.get("messages", []):
-            if msg.get("role") not in ("user", "assistant"):
-                continue
-            text = (msg.get("content") or "").strip()
-            if not text:
-                continue
-            toks = set(_mem_tokens(text))
-            score = len(qt & toks)
-            if score and query.lower() in text.lower():
-                score += 5
-            if score:
-                hits.append((score, title, msg.get("role"), text))
+            runtime_exists = Path(RUNTIME_CHATS_FILE).is_file()
+        except (TypeError, ValueError, OSError):
+            pass
+    if not legacy_exists and not runtime_exists:
+        return "No saved conversations yet."
+    entries = _chat_index()
+    qlow = str(query or "").strip().lower()
+    hits = []
+    for entry in entries:
+        score = len(qt & entry["tokens"])
+        if entry.get("title_tokens"):
+            score += min(2, len(qt & entry["title_tokens"]))
+        if score and qlow and qlow in entry["text"].lower():
+            score += 5
+        if score:
+            hits.append((score, float(entry.get("when") or 0), entry))
     if not hits:
         return f"No past conversation matched '{query}'."
-    hits.sort(key=lambda x: x[0], reverse=True)
+    hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
     seen, out = set(), []
-    for _, title, role, text in hits:
-        key = (title, text[:90])
+    for _, _, entry in hits:
+        key = (entry["title"], entry["text"][:90])
         if key in seen:
             continue
         seen.add(key)
-        out.append(f"[{title}] {role}: {text[:400]}")
+        when = _chat_when_label(entry.get("when"))
+        label = f"{entry['title']} | {when}" if when else entry["title"]
+        out.append(f"[{label}] {entry['role']}: {entry['text'][:400]}")
         if len(out) >= k:
             break
     return "\n\n".join(out)
@@ -2641,6 +2772,7 @@ def save_chat(chat):
     chat["updated"] = time.time()
     _atomic_write(_chat_path(chat["id"]), json.dumps(chat, indent=1))
     forget_chat_topic()
+    _invalidate_chat_index()
     return chat
 
 
@@ -2665,6 +2797,7 @@ def delete_chat(cid):
             shutil.copy2(path, keep / f"{stamp}-{cid}.json")
         path.unlink()
         forget_chat_topic()
+        _invalidate_chat_index()
         return True
     except Exception:
         return False
@@ -3371,6 +3504,21 @@ def _docs_refresh(conn):
     return errors
 
 
+def _docs_char_budget(default=6000):
+    """Characters of document context that still fit the measured window."""
+    try:
+        ctx = int(effective_ctx() or 0)
+        used = int(state.get("prompt_tokens") or 0)
+        if ctx <= 0 or used <= 0:
+            return default
+        remaining = ctx - used - int(OUT_RESERVE)
+        if remaining <= 0:
+            return 2000
+        return max(2000, min(12000, remaining * 3))
+    except Exception:
+        return default
+
+
 def docs_lookup(query, k=6):
     """Search the indexed documents. Returns citable text or a clear no-answer."""
     if docs is None:
@@ -3389,7 +3537,7 @@ def docs_lookup(query, k=6):
         if not total:
             return "No documents are indexed yet. Run /docs add <path> to index a file or folder."
         return f"No relevant passages found in the indexed documents for: {query}"
-    return docs.format_context(rows, budget=6000)
+    return docs.format_context(rows, budget=_docs_char_budget())
 
 
 def docs_indexing(target, force=False):
@@ -4225,7 +4373,7 @@ def _retrieve_block(folder, text, on_status=None, ledger=None):
         rows = [r for r in rows if str(r["path"]).lower().startswith(prefix)]
     if not rows:
         return ""
-    body = docs.format_context(rows, budget=6000)
+    body = docs.format_context(rows, budget=_docs_char_budget())
     if not body:
         return ""
     head = ("[FILES NOW - passages retrieved from the document index for this question. "
@@ -4332,13 +4480,19 @@ def auto_file_context(query, on_status=None, ledger=None):
 _HISTORY_RX = re.compile(
     r"\b(?:do you (?:remember|recall) (?:when|that time|the time)|"
     r"remember (?:when|that time|the time)|"
-    r"what did (?:we|you and i) (?:talk|discuss|say|do)|"
-    r"what were we (?:talking|discussing|doing) about|"
-    r"our (?:last|previous) (?:chat|conversation|talk)|"
-    r"previous (?:chat|conversation)|"
-    r"(?:yesterday|last night|the other day)\s+(?:we|i|you))\b", re.I)
+    r"(?:what|which) did (?:we|you and i|i|you) (?:talk|discuss|say|do|tell|mention|cover)|"
+    r"what (?:was|were) (?:we|you and i) (?:talking|discussing|doing|saying) about|"
+    r"what (?:was|were) our (?:last|previous|earlier) (?:chat|conversation|talk|discussion)|"
+    r"(?:did|have) (?:we|you and i) (?:ever )?(?:talk(?:ed)?|discuss(?:ed)?|mention(?:ed)?|cover(?:ed)?|say|said)(?: about)?|"
+    r"when did we (?:talk(?:ed)?|discuss(?:ed)?|mention(?:ed)?|cover(?:ed)?)(?: about)?|"
+    r"(?:remind me|tell me) what (?:we|i) (?:said|talked about|discussed|mentioned)|"
+    r"what did i (?:tell|ask) you|"
+    r"our (?:last|previous|earlier) (?:chat|conversation|talk|discussion)|"
+    r"(?:the )?(?:previous|past|earlier|old) (?:chat|conversation|chats|conversations)|"
+    r"in (?:our|the) (?:last|previous|earlier) (?:chat|conversation|talk|discussion)|"
+    r"(?:yesterday|last night|the other day|earlier today|last time)\s+(?:we|i|you))\b", re.I)
 _HISTORY_TIME_RX = re.compile(
-    r"\b(?:yesterday|last night|the other day|last time|"
+    r"\b(?:yesterday|last night|the other day|earlier today|last time|last (?:week|month)|"
     r"previous (?:chat|conversation)|our last (?:chat|conversation))\b", re.I)
 _HISTORY_STOP = (_RETRIEVE_STOP - {
     "notes", "note", "documents", "document", "docs", "doc", "files", "file", "pdf",
@@ -4362,7 +4516,7 @@ NO_HISTORY_NOTE = (
 def _history_query(text):
     words = [w for w in re.findall(r"[A-Za-z0-9]{3,}", str(text or "").lower())
              if w not in _HISTORY_STOP]
-    return " ".join(words[:12])
+    return " ".join(words)
 
 
 def forget_chat_topic():
@@ -4377,8 +4531,13 @@ def _chat_dir_stamp():
         for path in CHATS_DIR.glob("*.json"):
             stat = path.stat()
             rows.append((path.name, stat.st_size, stat.st_mtime_ns))
+        if RUNTIME_CHATS_FILE:
+            runtime_path = Path(RUNTIME_CHATS_FILE)
+            if runtime_path.is_file():
+                stat = runtime_path.stat()
+                rows.append((f"runtime:{runtime_path}", stat.st_size, stat.st_mtime_ns))
         return tuple(sorted(rows))
-    except OSError:
+    except (OSError, TypeError, ValueError):
         return None
 
 

@@ -403,3 +403,93 @@ def test_parth_docs_indexing_reports_image_only_pdf(parth, tmp_path, monkeypatch
     assert "Indexed 0 file(s)" in out
     assert "no extractable text" in out
     assert "ocr_pdf" in out
+
+
+def test_search_matches_word_forms_with_stemming(tmp_path):
+    _write(tmp_path, "stack.txt",
+           "A stack frame holds the return address and local variables.")
+    conn = docs.connect(tmp_path / "docs.db")
+    docs.reindex(conn, tmp_path, _extractor, exts={".txt"})
+
+    hits = docs.search(conn, "frames")
+
+    assert hits and hits[0]["path"].endswith("stack.txt")
+
+
+def test_search_spreads_hits_across_files(tmp_path):
+    _write(tmp_path, "big.txt", "eigenvalue " * 1500)
+    _write(tmp_path, "other.txt", "an eigenvalue scales its eigenvector")
+    conn = docs.connect(tmp_path / "docs.db")
+    docs.reindex(conn, tmp_path, _extractor, exts={".txt"})
+
+    hits = docs.search(conn, "eigenvalue", k=4)
+
+    paths = [h["path"] for h in hits]
+    assert any(path.endswith("other.txt") for path in paths)
+
+
+def test_format_context_skips_an_oversized_block_for_a_smaller_hit():
+    rows = [
+        {"path": "big.txt", "page": 1, "text": "x" * 2000, "score": 1.0},
+        {"path": "small.txt", "page": 2, "text": "useful", "score": 2.0},
+    ]
+
+    out = docs.format_context(rows, budget=140)
+
+    assert len(out) <= 140
+    assert "small.txt" in out
+    assert "useful" in out
+
+
+def test_format_context_trims_the_top_hit_when_nothing_fits_whole():
+    rows = [{"path": "big.txt", "page": 1, "text": "x" * 2000, "score": 1.0}]
+
+    out = docs.format_context(rows, budget=140)
+
+    assert "[source: big.txt p1]" in out
+    assert len(out) <= 140
+    assert out.endswith("...")
+
+
+def test_parth_docs_lookup_budget_shrinks_when_context_is_full(parth, tmp_path,
+                                                              monkeypatch):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("the bluebird secret", encoding="utf-8")
+    parth.docs_indexing(str(notes))
+    seen = []
+    real_format = parth.docs.format_context
+
+    def spy(rows, budget=3000):
+        seen.append(budget)
+        return real_format(rows, budget=budget)
+
+    monkeypatch.setattr(parth.docs, "format_context", spy)
+    monkeypatch.setitem(parth.state, "ctx", 8192)
+    monkeypatch.setitem(parth.state, "prompt_tokens", 7600)
+    parth.docs_lookup("bluebird")
+    monkeypatch.setitem(parth.state, "prompt_tokens", 1000)
+    parth.docs_lookup("bluebird")
+
+    assert seen == [2000, 12000]
+
+
+def test_parth_retrieval_budget_grows_when_context_has_room(parth, tmp_path,
+                                                            monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir(parents=True)
+    _write(notes, "unit4.txt",
+           "A stack frame holds the return address and local variables.")
+    parth.remember_dir(notes)
+    seen = []
+    real_format = parth.docs.format_context
+
+    def spy(rows, budget=3000):
+        seen.append(budget)
+        return real_format(rows, budget=budget)
+
+    monkeypatch.setattr(parth.docs, "format_context", spy)
+    monkeypatch.setitem(parth.state, "prompt_tokens", 1000)
+    out = parth.auto_file_context("what do my notes say about stack frames")
+
+    assert "stack frame" in out.lower()
+    assert seen == [12000]

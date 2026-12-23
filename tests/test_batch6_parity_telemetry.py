@@ -24,6 +24,7 @@ from runtime.protocol import _import_usage  # noqa: E402
 _PARTH_ATTRS = (
     "DATA_DIR",
     "CHATS_DIR",
+    "RUNTIME_CHATS_FILE",
     "UPLOADS_DIR",
     "BACKUP_DIR",
     "MEMORY_JSON",

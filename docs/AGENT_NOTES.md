@@ -574,3 +574,34 @@ when you learn something durable or finish a slice of work. Keep it concise.
   chat-cache invalidation/external edits, docs freshness/scanned-PDF reporting,
   and keep-alive parity. Verification: `1063 passed, 2 skipped`; `ruff check .`
   clean.
+
+## PARTH P2 retrieval quality (Dec 2026)
+
+- Docs ranking: `PARTH/docs.py::search` ranks phrase -> all-words (`AND`) ->
+  any-word (`OR`) tiers over the existing `porter unicode61` FTS5 schema (word
+  forms/stemming now covered by tests), and `_diverse_rows` caps chunks per file
+  (`max_per_file=2`, overflow only when fewer distinct files fill `k`). Large
+  PDFs can no longer occupy every slot.
+- Docs context: `format_context` now skips a block that will not fit and keeps
+  scanning smaller lower-ranked hits; only when no whole block fits does it trim
+  the top hit to the budget. `docs_lookup` and `_retrieve_block` use
+  `_docs_char_budget()`: 6000 chars when no token usage is measured, scaling
+  with `effective_ctx() - state["prompt_tokens"] - OUT_RESERVE` (clamped
+  2000-12000 chars).
+- Chat recall index: `search_chats` uses `_chat_index()` keyed on `(path, size,
+  mtime_ns)` for both legacy `CHATS_DIR/*.json` and the desktop runtime's
+  `RUNTIME_CHATS_FILE` (`conversations.json`, wired by `_configure_parth_dirs`),
+  so unchanged files are parsed once and edits/additions/deletions are picked up
+  on the next query; `save_chat`/`delete_chat`/`forget_chat_topic` invalidate it.
+  Results include title tokens and a `[Title | YYYY-MM-DD] role: text` label
+  (older/newer entries sort by score then timestamp).
+- Recall detection: `_HISTORY_RX` covers wider phrasings (`did we ever
+  discuss`, `have we talked about`, `when did we cover`, `remind me what we
+  said`, `in our last chat`, `earlier today we ...`, etc.), and `_history_query`
+  no longer truncates to the first 12 words so a topic later in a long question
+  still matches.
+- Tests added in `tests/test_docs.py`, `tests/test_friday_chats.py`,
+  `tests/test_friday_history.py`, and `tests/test_runtime_agents.py` for
+  stemming, per-file diversity, context skipping/trimming, adaptive budgets,
+  chat-index reuse/refresh, desktop conversation recall, wider history phrasing,
+  and late-topic history queries.

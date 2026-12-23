@@ -1521,7 +1521,9 @@ def _seed_file(target: Path, source: Path) -> None:
         pass
 
 
-def _configure_parth_dirs(P: Any, data_root: Path) -> None:
+def _configure_parth_dirs(
+    P: Any, data_root: Path, conversations_path: Optional[Path] = None
+) -> None:
     base = data_root / "parth"
     jarvis = base / ".jarvis"
     for path in (base, jarvis, jarvis / "chats", jarvis / "uploads"):
@@ -1531,12 +1533,16 @@ def _configure_parth_dirs(P: Any, data_root: Path) -> None:
             pass
     P.DATA_DIR = jarvis
     P.CHATS_DIR = jarvis / "chats"
+    P.RUNTIME_CHATS_FILE = Path(conversations_path) if conversations_path else None
     P.UPLOADS_DIR = jarvis / "uploads"
     P.BACKUP_DIR = base / ".jarvis_backups"
     P.MEMORY_JSON = jarvis / "memory.json"
     P.DOCS_DB = jarvis / "docs.db"
     P.MEMORY_FILE = base / "memory.md"
     P.LOG_FILE = base / "jarvis_log.txt"
+    invalidate = getattr(P, "_invalidate_chat_index", None)
+    if callable(invalidate):
+        invalidate()
     try:
         _seed_file(P.MEMORY_FILE, Path(P.BASE_DIR) / "memory.md")
     except Exception:
@@ -2089,7 +2095,7 @@ class AgentsBackend(RuntimeBackend):
 
     def _configure_parth_locked(self, P: Any) -> None:
         if not self._configured["PARTH"]:
-            _configure_parth_dirs(P, self._data_dir)
+            _configure_parth_dirs(P, self._data_dir, self.store.path)
             self._configured["PARTH"] = True
 
     def _effective_parth_model(self, P: Any) -> str:
@@ -2621,7 +2627,7 @@ class AgentsBackend(RuntimeBackend):
         P = _load_parth()
         with _SESSION_LOCK:
             if not self._configured["PARTH"]:
-                _configure_parth_dirs(P, self._data_dir)
+                _configure_parth_dirs(P, self._data_dir, self.store.path)
                 self._configured["PARTH"] = True
             workspace = _workspace_root()
             prefs = self._prefs_snapshot()

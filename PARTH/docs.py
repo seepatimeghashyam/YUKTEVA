@@ -287,39 +287,106 @@ def _match_rows(conn, match, k):
         (match, int(k))).fetchall()
 
 
-def search(conn, query, k=6):
-    words = _fts_words(query)
-    if not words:
-        return []
-    k = int(k)
-    and_rows = _match_rows(conn, _fts_query(query, "AND"), k)
-    or_rows = []
-    if len(and_rows) < k:
-        or_rows = _match_rows(conn, _fts_query(query), k)
-    rows, seen = [], set()
-    for row in list(and_rows) + list(or_rows):
+def _diverse_rows(rows, k, max_per_file=2):
+    """Keep the best rows, but prefer different files over one huge document.
+
+    A single long PDF can otherwise fill every slot. Rows past the per-file
+    cap are only used when there are not enough distinct files to fill k.
+    """
+    picked, overflow, seen, counts = [], [], set(), {}
+    cap = max(1, int(max_per_file or 1))
+    for row in rows:
         key = (row["path"], row["page"], row["text"])
         if key in seen:
             continue
         seen.add(key)
-        rows.append(row)
-        if len(rows) >= k:
-            break
+        path = row["path"]
+        if counts.get(path, 0) < cap:
+            picked.append(row)
+            counts[path] = counts.get(path, 0) + 1
+            if len(picked) >= k:
+                return picked
+        else:
+            overflow.append(row)
+    if len(picked) < k:
+        keys = {(r["path"], r["page"], r["text"]) for r in picked}
+        for row in overflow:
+            key = (row["path"], row["page"], row["text"])
+            if key in keys:
+                continue
+            keys.add(key)
+            picked.append(row)
+            if len(picked) >= k:
+                break
+    return picked
+
+
+def search(conn, query, k=6, max_per_file=2):
+    words = _fts_words(query)
+    if not words:
+        return []
+    k = int(k)
+    if k <= 0:
+        return []
+    limit = max(k * 12, 48)
+    tiers = []
+    if len(words) >= 2:
+        # An exact phrase match is the strongest signal; stemming is handled
+        # by the FTS5 porter tokenizer for both indexed text and the query.
+        tiers.append('"' + " ".join(words) + '"')
+    tiers.append(_fts_query(query, "AND"))
+    candidates, seen = [], set()
+
+    def add(rows):
+        for row in rows:
+            key = (row["path"], row["page"], row["text"])
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(row)
+
+    for match in tiers:
+        add(_match_rows(conn, match, limit))
+    rows = _diverse_rows(candidates, k, max_per_file=max_per_file)
+    if len(rows) < k:
+        add(_match_rows(conn, _fts_query(query), limit))
+        rows = _diverse_rows(candidates, k, max_per_file=max_per_file)
     return [{"path": r["path"], "page": r["page"], "text": r["text"],
              "score": r["score"]} for r in rows]
 
 
 def format_context(rows, budget=3000):
-    """Format hits as citable blocks, capped by a character budget."""
+    """Format hits as citable blocks, capped by a character budget.
+
+    Oversized blocks are skipped so smaller lower-ranked hits can still fit;
+    when nothing fits whole, the top hit is trimmed to the budget instead of
+    returning an empty context.
+    """
     if not rows:
         return ""
-    blocks, used = [], 0
+    try:
+        budget = int(budget)
+    except (TypeError, ValueError):
+        budget = 3000
+    if budget <= 0:
+        return ""
+    blocks, used, skipped = [], 0, []
     for row in rows:
-        block = f"[source: {row['path']} p{row['page']}]\n{row['text']}"
-        if used + len(block) > budget:
-            break
-        blocks.append(block)
-        used += len(block) + 2
+        header = f"[source: {row['path']} p{row['page']}]\n"
+        text = str(row.get("text") or "")
+        block = header + text
+        sep = 2 if blocks else 0
+        if used + sep + len(block) <= budget:
+            blocks.append(block)
+            used += sep + len(block)
+        else:
+            skipped.append((header, text))
+    if skipped and not blocks:
+        header, text = skipped[0]
+        room = budget - len(header)
+        if room >= 40:
+            clipped = text[:room - 3].rstrip()
+            blocks.append(header + clipped + "...")
     return "\n\n".join(blocks)
 
 

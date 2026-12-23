@@ -137,3 +137,37 @@ def test_a_search_chats_call_is_respected(live_server, monkeypatch):
     reply, _ = live_server.run_turn("what did we talk about yesterday")
 
     assert "found nothing" in reply
+
+
+def test_wider_history_phrasings_are_recognized(parth):
+    phrasings = [
+        "what did I tell you about stack frames",
+        "did we ever discuss the stack frame",
+        "have we talked about eigenvalues",
+        "when did we cover eigenvalues",
+        "remind me what we said about stack frames",
+        "in our last chat we discussed eigenvalues",
+        "what was our previous conversation about",
+        "earlier today we talked about eigenvalues",
+    ]
+
+    for text in phrasings:
+        assert parth._HISTORY_RX.search(text), text
+
+
+def test_concept_questions_are_still_not_history(parth):
+    for text in ("do you remember the quadratic formula",
+                 "can you explain eigenvalues",
+                 "what is a stack frame"):
+        assert not parth._HISTORY_RX.search(text), text
+
+
+def test_history_query_keeps_a_topic_after_many_words(live_server):
+    filler = " ".join(f"filler{i}" for i in range(20))
+    query = f"what did I tell you about {filler} stack frame"
+    _save_chat(live_server.P, "Architecture", [
+        {"role": "user", "content": "the stack frame holds the return address"},
+    ])
+
+    assert "stack frame" in live_server.P._history_query(query)
+    assert live_server.P.history_missing(query) is False

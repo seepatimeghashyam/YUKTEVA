@@ -1235,3 +1235,23 @@ def test_parth_keep_alive_uses_the_agents_own_setting(parth, monkeypatch):
 
     monkeypatch.setenv("PARTH_KEEP_ALIVE", "7m")
     assert _parth_keep_alive(parth) == "7m"
+
+
+def test_parth_searches_desktop_runtime_conversations(parth, tmp_path, monkeypatch):
+    monkeypatch.setitem(parth.state, "tools", True)
+    backend = AgentsBackend(
+        store_path=tmp_path / "conversations.json",
+        data_dir=tmp_path / "data",
+    )
+    conv = backend.create_conversation("PARTH", "Algebra")
+    backend.store.append_user_message(conv["id"], "m1", "explain eigenvalues please")
+    backend.store.start_assistant_message(conv["id"], "m2")
+    backend.store.finish_assistant_done(conv["id"], "m2", "An eigenvector stays on its span.")
+    backend._configure_parth_locked(parth)
+
+    out = parth.search_chats("eigenvalues")
+    assert "Algebra" in out
+    assert "eigenvalues" in out
+    recalled = parth.auto_chat_context("what did we talk about eigenvalues yesterday")
+    assert "[CHATS NOW" in recalled
+    assert "Algebra" in recalled

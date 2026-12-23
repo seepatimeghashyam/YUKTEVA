@@ -114,3 +114,42 @@ def test_externally_added_chat_is_seen_without_a_stale_cache(parth):
     out = parth.auto_chat_context(query)
     assert "[CHATS NOW" in out
     assert "Algebra" in out
+
+
+def test_chat_index_reuses_unchanged_files_and_sees_edits(parth, monkeypatch):
+    import json
+
+    chat = parth.new_chat("Algebra")
+    chat["messages"] = [{"role": "user", "content": "explain eigenvalues please"}]
+    parth.save_chat(chat)
+    calls = []
+    real = parth._entries_from_chat_data
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(parth, "_entries_from_chat_data", spy)
+    assert "eigenvalues" in parth.search_chats("eigenvalues")
+    assert "eigenvalues" in parth.search_chats("eigenvalues")
+    assert len(calls) == 1
+
+    path = parth.CHATS_DIR / f"{chat['id']}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["messages"].append({"role": "user", "content": "greenfinch passage"})
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert "greenfinch" in parth.search_chats("greenfinch")
+    assert len(calls) == 2
+
+
+def test_search_chats_includes_title_and_timestamp(parth):
+    chat = parth.new_chat("Algebra")
+    chat["messages"] = [{"role": "user", "content": "explain eigenvalues please"}]
+    parth.save_chat(chat)
+
+    out = parth.search_chats("eigenvalues")
+
+    stamp = parth._chat_when_label(chat["updated"])
+    assert stamp
+    assert f"[Algebra | {stamp}]" in out
