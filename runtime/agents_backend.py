@@ -203,6 +203,8 @@ class _CancelAwareStream:
         self._cancel = cancel_event
         self._owner = owner
         self._last_eval = 0
+        self._last_eval_duration_ns = 0
+        self._last_prompt_duration_ns = 0
         self._closed = False
 
     def __iter__(self) -> "_CancelAwareStream":
@@ -215,15 +217,36 @@ class _CancelAwareStream:
         try:
             chunk = next(self._it)
         except StopIteration:
-            if self._owner is not None and self._last_eval:
-                self._owner.total_eval_tokens += self._last_eval
-                self._last_eval = 0
+            if self._owner is not None:
+                if self._last_eval:
+                    self._owner.total_eval_tokens += self._last_eval
+                    self._last_eval = 0
+                if self._last_eval_duration_ns:
+                    self._owner.total_eval_duration_ns += self._last_eval_duration_ns
+                    self._last_eval_duration_ns = 0
+                if self._last_prompt_duration_ns:
+                    self._owner.total_prompt_eval_duration_ns += (
+                        self._last_prompt_duration_ns
+                    )
+                    self._last_prompt_duration_ns = 0
             self.close()
             raise
         eval_count = getattr(chunk, "eval_count", None)
         if eval_count:
             try:
                 self._last_eval = int(eval_count)
+            except (TypeError, ValueError):
+                pass
+        eval_duration = getattr(chunk, "eval_duration", None)
+        if eval_duration:
+            try:
+                self._last_eval_duration_ns = max(0, int(eval_duration))
+            except (TypeError, ValueError):
+                pass
+        prompt_duration = getattr(chunk, "prompt_eval_duration", None)
+        if prompt_duration:
+            try:
+                self._last_prompt_duration_ns = max(0, int(prompt_duration))
             except (TypeError, ValueError):
                 pass
         if self._cancel.is_set():
@@ -251,6 +274,8 @@ class _CancelAwareClient:
         self._cancel = cancel_event
         self.calls = 0
         self.total_eval_tokens = 0
+        self.total_eval_duration_ns = 0
+        self.total_prompt_eval_duration_ns = 0
 
     def chat(self, *args: Any, **kwargs: Any) -> Any:
         if self._cancel.is_set():
@@ -263,6 +288,18 @@ class _CancelAwareClient:
         if eval_count:
             try:
                 self.total_eval_tokens += int(eval_count)
+            except (TypeError, ValueError):
+                pass
+        eval_duration = getattr(result, "eval_duration", None)
+        if eval_duration:
+            try:
+                self.total_eval_duration_ns += max(0, int(eval_duration))
+            except (TypeError, ValueError):
+                pass
+        prompt_duration = getattr(result, "prompt_eval_duration", None)
+        if prompt_duration:
+            try:
+                self.total_prompt_eval_duration_ns += max(0, int(prompt_duration))
             except (TypeError, ValueError):
                 pass
         if self._cancel.is_set():
@@ -1513,6 +1550,8 @@ def _build_usage(
     context_limit: int,
     estimated: bool,
     model: str,
+    eval_duration_ms: Optional[float] = None,
+    prompt_eval_duration_ms: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     try:
         prompt = max(0, int(prompt_tokens or 0))
@@ -1522,7 +1561,7 @@ def _build_usage(
         return None
     if limit <= 0:
         return None
-    return {
+    usage: dict[str, Any] = {
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "context_limit": limit,
@@ -1531,6 +1570,23 @@ def _build_usage(
         "estimated": bool(estimated),
         "model": str(model or ""),
     }
+    if eval_duration_ms is not None:
+        try:
+            eval_ms = max(0.0, float(eval_duration_ms))
+        except (TypeError, ValueError):
+            eval_ms = 0.0
+        if eval_ms > 0:
+            usage["eval_duration_ms"] = int(round(eval_ms))
+            if completion > 0:
+                usage["tokens_per_second"] = round(completion / (eval_ms / 1000.0), 1)
+    if prompt_eval_duration_ms is not None:
+        try:
+            prompt_ms = max(0.0, float(prompt_eval_duration_ms))
+        except (TypeError, ValueError):
+            prompt_ms = 0.0
+        if prompt_ms > 0:
+            usage["prompt_eval_duration_ms"] = int(round(prompt_ms))
+    return usage
 
 
 # --------------------------------------------------------------------------- #
@@ -2201,6 +2257,34 @@ class AgentsBackend(RuntimeBackend):
 
     # -- PARTH ---------------------------------------------------------- #
 
+    def _parth_desktop_command(
+        self, P: Any, request: TurnRequest
+    ) -> Optional[TurnResult]:
+        """Route extra legacy slash commands without calling the model."""
+        stripped = str(request.text or "").strip()
+        parts = stripped.split(maxsplit=1)
+        if not parts:
+            return None
+        cmd = parts[0].lower()
+        handler = getattr(P, "desktop_slash_command", None)
+        if cmd not in getattr(P, "_DESKTOP_EXTRA_COMMANDS", ()) or not callable(handler):
+            return None
+        try:
+            reply = handler(stripped)
+        except Exception as exc:
+            reply = f"Command failed: {exc}"
+        if reply is None:
+            return None
+        if cmd == "/model" and len(parts) > 1 and reply.startswith("Model: "):
+            model = reply[len("Model: "):].strip()
+            if model:
+                with self._prefs_lock:
+                    if model != self._prefs.get("model"):
+                        self._update_prefs_locked(model=model, think_ok=True)
+        if reply and callable(getattr(request, "emit_delta", None)):
+            request.emit_delta(reply)
+        return TurnResult(reply=reply, trace=[])
+
     def _run_parth(
         self, request: TurnRequest, history: list[dict[str, str]]
     ) -> TurnResult:
@@ -2297,6 +2381,9 @@ class AgentsBackend(RuntimeBackend):
         tool_ctx: dict[str, Any],
     ) -> TurnResult:
         P.new_turn()
+        extra_command = self._parth_desktop_command(P, request)
+        if extra_command is not None:
+            return extra_command
         ledger = P.EvidenceLedger()
         tools_on = bool(P.state.get("tools", True))
         image = ""
@@ -2824,11 +2911,31 @@ class AgentsBackend(RuntimeBackend):
             reply = final_text if isinstance(final_text, str) else ""
             if not reply.strip():
                 reply = "(The model returned no answer. Try again.)"
+            eval_duration_ms = 0.0
+            prompt_eval_duration_ms = 0.0
             if cancel_client.calls:
                 usage_prompt = int(N.state.get("prompt_tokens") or 0)
                 usage_eval = int(N.state.get("eval_tokens") or 0)
                 if cancel_client.total_eval_tokens:
                     usage_eval = int(cancel_client.total_eval_tokens)
+                eval_duration_ms = cancel_client.total_eval_duration_ns / 1_000_000.0
+                prompt_eval_duration_ms = (
+                    cancel_client.total_prompt_eval_duration_ns / 1_000_000.0
+                )
+                if not eval_duration_ms:
+                    try:
+                        eval_duration_ms = float(
+                            N.state.get("eval_duration") or 0
+                        ) / 1_000_000.0
+                    except (TypeError, ValueError):
+                        eval_duration_ms = 0.0
+                if not prompt_eval_duration_ms:
+                    try:
+                        prompt_eval_duration_ms = float(
+                            N.state.get("prompt_eval_duration") or 0
+                        ) / 1_000_000.0
+                    except (TypeError, ValueError):
+                        prompt_eval_duration_ms = 0.0
             else:
                 usage_prompt = 0
                 usage_eval = 0
@@ -2852,5 +2959,7 @@ class AgentsBackend(RuntimeBackend):
                 context_limit=_effective_context_limit(N),
                 estimated=usage_estimated,
                 model=model,
+                eval_duration_ms=eval_duration_ms,
+                prompt_eval_duration_ms=prompt_eval_duration_ms,
             )
             return TurnResult(reply=reply, trace=[], usage=usage)

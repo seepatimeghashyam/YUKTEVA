@@ -261,7 +261,7 @@ export const MessageItem = memo(function MessageItem({
               {message.usage && !isStreaming && (
                 <span
                   className="px-1 text-[10.5px] tabular-nums text-ink-3"
-                  title={`Context used: ${message.usage.prompt_tokens.toLocaleString()} tokens (${message.usage.percent.toFixed(1)}% of ${message.usage.context_limit.toLocaleString()}, ${message.usage.remaining_tokens.toLocaleString()} remaining) · reply generated: ${message.usage.completion_tokens.toLocaleString()} tokens${message.usage.estimated ? ' · estimated' : ''}`}
+                  title={`Context used: ${message.usage.prompt_tokens.toLocaleString()} tokens (${message.usage.percent.toFixed(1)}% of ${message.usage.context_limit.toLocaleString()}, ${message.usage.remaining_tokens.toLocaleString()} remaining) · reply generated: ${message.usage.completion_tokens.toLocaleString()} tokens${message.usage.estimated ? ' · estimated' : ''}${message.usage.tokens_per_second ? ` · ${message.usage.tokens_per_second.toFixed(1)} tok/s` : ''}`}
                 >
                   {message.usage.estimated ? '~' : ''}
                   {formatTokenCount(message.usage.prompt_tokens)} in ·{' '}

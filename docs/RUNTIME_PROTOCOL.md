@@ -464,6 +464,14 @@ Persisted events always have `id:` and a non-null `event_id`; ephemeral
 | `approval.resolved` | `approval.resolved` | `{approval_id, decision, reason?}` | `decision`: `allow`, `deny`, `expired`, or `cancelled`. Only `allow` permits the action. |
 | `session.info` | `session.info` | `{status, message}` | Session lifecycle notice; `history_expired` is ephemeral when emitted on reconnect. |
 
+`usage` is additive and optional. Besides the token/context fields
+(`prompt_tokens`, `completion_tokens`, `context_limit`, `remaining_tokens`,
+`percent`, `estimated`, `model`), the NALA turn loop reports Ollama eval
+timing when the model provides it: `eval_duration_ms`,
+`prompt_eval_duration_ms` and `tokens_per_second` (completion tokens divided
+by eval duration across all calls in the turn). These fields are omitted
+when the model does not report durations, and imports preserve valid values.
+
 ### Mapping to the desktop `BackendAdapter`
 
 `desktop/src/lib/backend.ts` defines the presentation boundary. The adapter

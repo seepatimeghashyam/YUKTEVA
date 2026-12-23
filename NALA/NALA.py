@@ -136,7 +136,8 @@ state = reliability.install_state({
     "undo": [], "tools": [], "edit_mode": False, "web_on": False, "sys_on": False,
     "last_user": "", "last_urls": [], "best_of_n": BEST_OF_N,
     "auto_commit": AUTO_COMMIT, "dirty_before": set(), "tainted": False, "test_on": True,
-    "debug": False, "prompt_tokens": 0, "eval_tokens": 0, "study": None,
+    "debug": False, "prompt_tokens": 0, "eval_tokens": 0,
+    "prompt_eval_duration": 0, "eval_duration": 0, "study": None,
     "num_gpu": NUM_GPU, "gpu_checked": None, "headless": False, "read_only": False,
     "auto_approve": False, "calls": 0, "last_error": None, "turn_seconds": 0.0,
     "turn": 0, "untrusted": [], "_operations": {},
@@ -3878,6 +3879,10 @@ def stream_reply(messages):
             state["prompt_tokens"] = chunk.prompt_eval_count
         if getattr(chunk, "eval_count", None):
             state["eval_tokens"] = chunk.eval_count
+        if getattr(chunk, "prompt_eval_duration", None):
+            state["prompt_eval_duration"] = int(chunk.prompt_eval_duration)
+        if getattr(chunk, "eval_duration", None):
+            state["eval_duration"] = int(chunk.eval_duration)
     tail = clean.flush()
     if tail:
         text += tail
@@ -3897,6 +3902,10 @@ def collect_reply(messages, temperature=None):
         state["prompt_tokens"] = r.prompt_eval_count
     if getattr(r, "eval_count", None):
         state["eval_tokens"] = r.eval_count
+    if getattr(r, "prompt_eval_duration", None):
+        state["prompt_eval_duration"] = int(r.prompt_eval_duration)
+    if getattr(r, "eval_duration", None):
+        state["eval_duration"] = int(r.eval_duration)
     return strip_reasoning(r.message.content or ""), list(r.message.tool_calls or [])
 
 
@@ -4553,6 +4562,10 @@ def handle_slash(cmd):
         if state.get("prompt_tokens"):
             print(f"Ollama last reported: prompt {state['prompt_tokens']} tokens, "
                   f"answer {state.get('eval_tokens', 0)} tokens")
+            if state.get("eval_duration") and state.get("eval_tokens"):
+                secs = state["eval_duration"] / 1e9
+                print(f"Generation: {state['eval_tokens'] / secs:.1f} tok/s "
+                      f"({state['eval_tokens']} tokens in {secs:.2f}s)")
     elif c == "/tools":
         print(", ".join(t["function"]["name"] for t in state["tools"]))
     elif c == "/model":
@@ -4994,6 +5007,8 @@ def _run_turn(user_text, messages):
     state["calls"] = 0
     state["prompt_tokens"] = 0
     state["eval_tokens"] = 0
+    state["prompt_eval_duration"] = 0
+    state["eval_duration"] = 0
     started = time.monotonic()
     handled = handle_meta_question(user_text)
     if handled is not None:
@@ -5377,6 +5392,13 @@ def cli(argv=None):
             "ctx": state["ctx"],
             "prompt_tokens": state.get("prompt_tokens", 0),
             "eval_tokens": state.get("eval_tokens", 0),
+            "prompt_eval_duration_ms": round(
+                state.get("prompt_eval_duration", 0) / 1e6, 1
+            ),
+            "eval_duration_ms": round(state.get("eval_duration", 0) / 1e6, 1),
+            "tokens_per_second": round(
+                state.get("eval_tokens", 0) / (state.get("eval_duration", 0) / 1e9), 1
+            ) if state.get("eval_duration") and state.get("eval_tokens") else 0.0,
             "seconds": round(state.get("turn_seconds", 0.0), 2),
         }, ensure_ascii=False))
     else:

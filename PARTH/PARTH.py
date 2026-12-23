@@ -44,10 +44,12 @@ Debugging (nothing is written unless you ask):
 """
 import ast
 import base64
+import contextlib
 import difflib
 import hashlib
 import http.client
 import importlib.util
+import io
 import ipaddress
 import json
 import os
@@ -5350,6 +5352,69 @@ _SLASH = {
     "/unload": _slash_unload,
     "/recovery": _slash_recovery,
 }
+
+
+# Desktop-safe legacy commands whose handlers live in PARTH.py. They return
+# text instead of printing so the desktop runtime can stream the reply.
+_DESKTOP_EXTRA_COMMANDS = (
+    "/tokens", "/chats", "/persona", "/recovery", "/unload", "/model",
+    "/study", "/bench",
+)
+
+
+def desktop_slash_command(line):
+    """Run one extra desktop-safe slash command and return its reply text.
+
+    Returns None for anything not handled here; the desktop runtime checks
+    ``_DESKTOP_EXTRA_COMMANDS`` before calling this.
+    """
+    parts = str(line or "").strip().split(maxsplit=1)
+    if not parts:
+        return None
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd == "/tokens":
+        real = state.get("prompt_tokens") or 0
+        return (f"Context {state['ctx']}; last prompt {real or 'unknown'} tokens, "
+                f"last answer {state.get('eval_tokens', 0)} tokens.")
+    if cmd == "/chats":
+        return ("Conversations are controlled by the desktop app: use the sidebar "
+                "to open, rename, export or import chats, not /chats.")
+    if cmd == "/persona":
+        return (f"persona file: {PERSONA_FILE}\n"
+                + (read_persona() or "(no persona.md - using built-in prompt only)"))
+    if cmd == "/recovery":
+        return recovery_info()
+    if cmd == "/unload":
+        try:
+            return str(unload_model())
+        except Exception as exc:
+            return f"Could not unload: {exc}"
+    if cmd == "/model":
+        if arg:
+            installed = {
+                str(row.get("name"))
+                for row in (list_models() or [])
+                if isinstance(row, dict) and row.get("name")
+            }
+            if arg not in installed:
+                names = ", ".join(sorted(installed)) or "none"
+                return f"Model '{arg}' is not installed. Installed: {names}"
+            state["model"] = arg
+            state["think_ok"] = True
+        return f"Model: {state['model']}"
+    if cmd == "/study":
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                study_command(arg)
+        except Exception as exc:
+            return f"Study command failed: {exc}"
+        return buf.getvalue().rstrip() or "(no output)"
+    if cmd == "/bench":
+        return ("The legacy console benchmark (/bench) is not run in the desktop app "
+                "because it makes several model calls in one command.")
+    return None
 
 
 # ---------------------------------------------------------------- console turn + main

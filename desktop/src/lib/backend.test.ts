@@ -343,6 +343,36 @@ describe('normalizeMessage history fidelity', () => {
     expect(noUsage.usage).toBeUndefined();
   });
 
+  it('keeps additive eval timing fields and drops invalid telemetry', () => {
+    expect(
+      normalizeUsage({
+        prompt_tokens: 100,
+        completion_tokens: 20,
+        context_limit: 1000,
+        eval_duration_ms: 500,
+        prompt_eval_duration_ms: 250,
+        tokens_per_second: 40.0,
+      }),
+    ).toMatchObject({
+      eval_duration_ms: 500,
+      prompt_eval_duration_ms: 250,
+      tokens_per_second: 40.0,
+    });
+
+    const invalid = normalizeUsage({
+      prompt_tokens: 100,
+      completion_tokens: 20,
+      context_limit: 1000,
+      eval_duration_ms: -1,
+      prompt_eval_duration_ms: Number.NaN,
+      tokens_per_second: 'fast',
+    });
+    expect(invalid).not.toBeNull();
+    expect(invalid).not.toHaveProperty('eval_duration_ms');
+    expect(invalid).not.toHaveProperty('prompt_eval_duration_ms');
+    expect(invalid).not.toHaveProperty('tokens_per_second');
+  });
+
   it('converts legacy error/stopped records without losing detail', () => {
     const legacyCancel = normalizeMessage({
       id: 'a-2',

@@ -364,6 +364,29 @@ when you learn something durable or finish a slice of work. Keep it concise.
   54 passed, full Python suite 1066 passed / 2 skipped, Ruff clean; frontend
   104 passed across 11 files, `npm run check`/`npm run build` clean.
 
+- Batch 6 done (agent quality follow-ups):
+  - PARTH desktop slash parity: `desktop_slash_command` +
+    `_DESKTOP_EXTRA_COMMANDS` add `/tokens`, `/chats` (desktop-ownership note),
+    `/persona`, `/recovery`, `/unload`, `/model` (validates installed Ollama
+    models, switches `state["model"]`, persists to `desktop_settings.json`),
+    `/study` (captures `study_command` stdout), and `/bench` (honest note that
+    the multi-call benchmark is console-only). Runtime routes them through
+    `_parth_desktop_command` before the model loop; they never call Ollama.
+  - NALA eval telemetry: `stream_reply`/`collect_reply` record
+    `prompt_eval_duration`/`eval_duration`; `_run_nala` sums them (and eval
+    tokens) across tool-loop calls via `_CancelAwareClient`/`_CancelAwareStream`
+    and adds optional additive usage fields `eval_duration_ms`,
+    `prompt_eval_duration_ms`, `tokens_per_second` (omitted when the model
+    reports no durations). `/tokens` in the NALA console prints tok/s when
+    timing exists; protocol import preserves valid timing fields; desktop
+    `MessageUsage`/`normalizeUsage` parse them and the usage tooltip shows
+    tok/s when present. Protocol docs updated additively.
+  - New tests `tests/test_batch6_parity_telemetry.py` and a
+    `normalizeUsage` telemetry test in `desktop/src/lib/backend.test.ts`.
+  - Verification: full Python suite 1074 passed / 2 skipped; Ruff clean;
+    frontend 105 tests across 11 files; `npm run check`/`npm run build` clean.
+    App rebuilt, reinstalled and relaunched.
+
 ## Research backlog / ideas (validate before implementing)
 
 - Attachment pruning: prune unreferenced uploads older than N days (mirror legacy

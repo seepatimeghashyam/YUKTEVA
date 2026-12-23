@@ -203,6 +203,21 @@ def _import_usage(raw: Any) -> Optional[dict[str, Any]]:
     model = raw.get("model")
     if isinstance(model, str) and model.strip():
         usage["model"] = model.strip()[:200]
+    # Additive telemetry (optional): keep it when valid so imported history
+    # does not silently drop eval timing fields.
+    for key in ("eval_duration_ms", "prompt_eval_duration_ms", "tokens_per_second"):
+        value = raw.get(key)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value == value
+            and value not in (float("inf"), float("-inf"))
+            and value >= 0
+        ):
+            if key == "tokens_per_second":
+                usage[key] = round(float(value), 1)
+            else:
+                usage[key] = int(round(float(value)))
     return usage
 
 

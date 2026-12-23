@@ -91,6 +91,10 @@ export interface MessageUsage {
   percent: number;
   estimated: boolean;
   model?: string;
+  /** Additive agent telemetry when Ollama reports timings. */
+  eval_duration_ms?: number;
+  prompt_eval_duration_ms?: number;
+  tokens_per_second?: number;
 }
 
 export interface ToolActivity {
@@ -460,6 +464,14 @@ export function normalizeUsage(raw: unknown): MessageUsage | null {
   if (typeof record.model === 'string' && record.model.trim()) {
     usage.model = record.model;
   }
+  const nonNegative = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const evalMs = nonNegative(record.eval_duration_ms);
+  if (evalMs !== undefined) usage.eval_duration_ms = evalMs;
+  const promptMs = nonNegative(record.prompt_eval_duration_ms);
+  if (promptMs !== undefined) usage.prompt_eval_duration_ms = promptMs;
+  const tps = nonNegative(record.tokens_per_second);
+  if (tps !== undefined) usage.tokens_per_second = tps;
   return usage;
 }
 
