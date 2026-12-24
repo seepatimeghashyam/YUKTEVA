@@ -3347,6 +3347,99 @@ def label_result(name, args, out):
     return f"{header}\n{body}" if body else header
 
 
+# N2: DOCX and PPTX documents are read as structure, not just top-level
+# paragraphs. Tables, headers/footers and grouped shapes contribute their text
+# in reading order so nested content is never dropped.
+def _docx_container_lines(container):
+    """Paragraphs and tables of a DOCX block container in reading order."""
+    lines = []
+    for block in container.iter_inner_content():
+        if hasattr(block, "rows") and hasattr(block, "columns"):
+            for row in block.rows:
+                cells, seen_tcs = [], []
+                for cell in row.cells:
+                    tc = getattr(cell, "_tc", None)
+                    if tc is not None and any(tc is prior for prior in seen_tcs):
+                        continue        # a merged cell repeats the same tc
+                    if tc is not None:
+                        seen_tcs.append(tc)
+                    text = " ".join(_docx_container_lines(cell))
+                    if text:
+                        cells.append(text)
+                if cells:
+                    lines.append(" | ".join(cells))
+        else:
+            text = str(getattr(block, "text", "") or "").strip()
+            if text:
+                lines.append(text)
+    return lines
+
+
+def _docx_furniture_lines(doc):
+    """Collect DOCX headers and footers once each, in section order."""
+    headers, footers = [], []
+    seen = []
+    try:
+        even_pages = bool(doc.settings.odd_and_even_pages_header_footer)
+    except Exception:
+        even_pages = False
+    for section in doc.sections:
+        variants = [("header", headers), ("footer", footers)]
+        if getattr(section, "different_first_page_header_footer", False):
+            variants += [("first_page_header", headers),
+                         ("first_page_footer", footers)]
+        if even_pages:
+            variants += [("even_page_header", headers),
+                         ("even_page_footer", footers)]
+        for attr, bucket in variants:
+            try:
+                part = getattr(section, attr)
+                element = getattr(part, "_element", None)
+                if element is not None and any(element is prior for prior in seen):
+                    continue
+                lines = _docx_container_lines(part)
+            except Exception:
+                continue
+            if element is not None:
+                seen.append(element)
+            if lines:
+                bucket.extend(lines)
+    return headers, footers
+
+
+def _pptx_reading_order(shapes):
+    """Shapes top-to-bottom, then left-to-right; unpositioned keep XML order."""
+    def key(pair):
+        index, shape = pair
+        top = getattr(shape, "top", None)
+        left = getattr(shape, "left", None)
+        if top is None or left is None:
+            return (1, 0, 0, index)
+        return (0, top, left, index)
+    return [shape for _, shape in sorted(enumerate(shapes), key=key)]
+
+
+def _pptx_shape_lines(shape):
+    """Text lines one PPTX shape contributes, recursing into groups/tables."""
+    if hasattr(shape, "shapes"):        # GroupShape: never drop nested shapes
+        lines = []
+        for child in _pptx_reading_order(shape.shapes):
+            lines.extend(_pptx_shape_lines(child))
+        return lines
+    if getattr(shape, "has_table", False):
+        lines = []
+        for row in shape.table.rows:
+            cells = [" ".join(str(cell.text or "").split()) for cell in row.cells]
+            cells = [text for text in cells if text]
+            if cells:
+                lines.append(" | ".join(cells))
+        return lines
+    if getattr(shape, "has_text_frame", False):
+        return [line.strip() for line in str(shape.text_frame.text or "").splitlines()
+                if line.strip()]
+    return []
+
+
 def _extract_pages(p):
     """Return ([(page_number, text)], error). Optional deps degrade gracefully."""
     ext = p.suffix.lower()
@@ -3370,7 +3463,16 @@ def _extract_pages(p):
             return None, "DOCX needs python-docx: pip install python-docx"
         try:
             doc = docx.Document(str(p))
-            return [(1, "\n".join(par.text for par in doc.paragraphs))], ""
+            headers, footers = _docx_furniture_lines(doc)
+            body = _docx_container_lines(doc)
+            parts = []
+            if headers:
+                parts.append("[Header]\n" + "\n".join(headers))
+            if body:
+                parts.append("\n".join(body))
+            if footers:
+                parts.append("[Footer]\n" + "\n".join(footers))
+            return [(1, "\n\n".join(parts))], ""
         except Exception as e:
             return None, f"could not read DOCX: {e}"
     if ext == ".pptx":
@@ -3382,8 +3484,10 @@ def _extract_pages(p):
             prs = Presentation(str(p))
             pages = []
             for i, slide in enumerate(prs.slides):
-                texts = [sh.text for sh in slide.shapes if hasattr(sh, "text")]
-                pages.append((i + 1, "\n".join(texts)))
+                lines = []
+                for shape in _pptx_reading_order(slide.shapes):
+                    lines.extend(_pptx_shape_lines(shape))
+                pages.append((i + 1, "\n".join(lines)))
             return pages, ""
         except Exception as e:
             return None, f"could not read PPTX: {e}"
