@@ -196,3 +196,74 @@ def test_file_context_alone_is_not_read_evidence(parth):
     assert policy.retry("The notes are about overflow.") == "read"
     assert policy.settle("The notes are about overflow.") == \
         (parth.NO_READ_REPLY, ["no_read"])
+
+
+# ---------------------------------------------------------------- B3: explicit target
+
+# These read as contents requests, but name no concrete file, folder or
+# attachment. They are not pushed to read_file and never replaced by the
+# "give me the full path" refusal: the model may answer from general knowledge
+# or from text already in the conversation.
+GENERIC_CONTENTS_REQUESTS = (
+    "summarize the document",
+    "summarise a document",
+    "summarise the pdf",
+    "analyse the notes",
+    "give me the contents of each document",
+    "what is inside the document",
+)
+
+
+def test_generic_contents_requests_are_not_refused():
+    answer = "A document is a written record of information."
+    for text in GENERIC_CONTENTS_REQUESTS:
+        assert P.asked_for_contents(text), text
+        policy = P.TurnPolicy(text, "")
+        assert policy.settle(answer) == (answer, []), text
+
+
+def test_generic_contents_requests_are_not_pushed_to_read():
+    for text in GENERIC_CONTENTS_REQUESTS:
+        policy = P.TurnPolicy(text, "")
+        assert policy.retry("An answer from general knowledge.") == "", text
+
+
+def test_an_explicit_name_path_or_deictic_target_still_refuses():
+    for text in ("read notes.txt",
+                 r"summarise C:\notes\unit 4.pdf",
+                 "summarise appendix b.docx",
+                 "summarise every file in this folder",
+                 "summarise the notes in that folder",
+                 "open this pdf and summarise it"):
+        policy = P.TurnPolicy(text, "")
+        assert policy.retry("It covers memory.") == "read", text
+        assert policy.settle("It covers memory.") == (P.NO_READ_REPLY, ["no_read"]), text
+
+
+def test_an_attachment_on_the_current_turn_is_an_explicit_target():
+    messages = [{"role": "user", "content": "summarise the document",
+                 "image": "20260101-abc-page.png", "image_name": "page.png"}]
+    policy = P.TurnPolicy("summarise the document", "", messages=messages)
+
+    assert policy.settle("It covers memory.") == (P.NO_READ_REPLY, ["no_read"])
+
+
+def test_an_earlier_turn_attachment_does_not_make_this_turn_explicit():
+    messages = [
+        {"role": "user", "content": "summarise the document",
+         "image": "old.png", "image_name": "old.png"},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "summarise the document"},
+    ]
+    policy = P.TurnPolicy("summarise the document", "", messages=messages)
+
+    answer = "A document is a written record."
+    assert policy.settle(answer) == (answer, [])
+
+
+def test_a_runtime_attachments_list_is_an_explicit_target():
+    messages = [{"role": "user", "content": "summarise the document",
+                 "attachments": [{"id": "img-1", "kind": "image", "name": "a.png"}]}]
+    policy = P.TurnPolicy("summarise the document", "", messages=messages)
+
+    assert policy.settle("It covers memory.") == (P.NO_READ_REPLY, ["no_read"])

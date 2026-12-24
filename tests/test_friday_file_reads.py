@@ -154,6 +154,18 @@ class TestTheTurnIsRetried:
         assert reply == "It is 144."
         assert len(stream.calls) == 1
 
+    def test_a_generic_document_summary_is_not_refused(self, server, monkeypatch):
+        # B3: no path, filename or attachment was named, so there is nothing
+        # concrete the model failed to read - its answer must stand.
+        server.open_chat(None)
+        stream = _scripted(("A document is a written record.", []))
+        monkeypatch.setattr(server.P, "chat_stream", stream)
+
+        reply, _ = server.run_turn("summarize the document")
+
+        assert reply == "A document is a written record."
+        assert len(stream.calls) == 1
+
     def test_it_gives_up_after_one_nudge(self, server, monkeypatch):
         server.open_chat(None)
         monkeypatch.setattr(server.P, "call_tool", lambda name, args: "unit1.txt")

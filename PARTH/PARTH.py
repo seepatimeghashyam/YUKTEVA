@@ -4090,6 +4090,57 @@ def asked_for_contents(text):
     return not _HOWTO_DOC_RX.search(body)
 
 
+# B3: the must-read rule (push to read, refuse an unread summary) applies only
+# when the request points at a concrete document: a filename with an extension,
+# a path, a deictic file/folder ("this folder", "that pdf") or an attachment on
+# this turn. Generic "summarize the document" requests name no specific target,
+# so they are answered as asked instead of refused.
+_FILE_NAME_RX = re.compile(
+    r"\b[\w][\w.-]*\.(?:pdf|txt|md|docx?|pptx?|xlsx?|csv|log|py|json|html?|xml|"
+    r"ya?ml|ini|cfg|toml|sql|js|ts|tsx|jsx|css|sh|ps1|bat|rtf|odt|epub|"
+    r"png|jpe?g|webp|gif|bmp)\b", re.I)
+_PATH_MENTION_RX = re.compile(
+    r"(?<![\w])[A-Za-z]:[\\/]|(?<![\w])\\\\[^\\\s]|(?<![\w])~[\\/]"
+    r"|(?<![\w:/])/|(?<![\w])[\w.-]+[\\/][\w.-]+")
+# Word pairs that look like a relative path but are not one.
+_SLASH_WORDS = frozenset({"and/or", "he/she", "his/her", "her/his", "either/or",
+                          "yes/no", "true/false", "input/output", "i/o", "n/a",
+                          "w/o"})
+_DEICTIC_TARGET_RX = re.compile(
+    r"\b(?:this|that|these|those)\s+(?:[\w-]+\s+){0,2}(?:files?|pdfs?|"
+    r"documents?|docs?|folders?|director(?:y|ies)|notes?|units?|pages?|"
+    r"chapters?|slides?|attachments?)\b", re.I)
+
+
+def _current_user_message(messages):
+    for msg in reversed(list(messages or ())):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            return msg
+    return None
+
+
+def _turn_has_attachment(messages):
+    msg = _current_user_message(messages)
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("image") or msg.get("attachments"):
+        return True
+    return bool(re.search(r"\[IMAGE\]\s+\S+", str(msg.get("content") or "")))
+
+
+def explicit_read_target(text, messages=None):
+    """True when the request names a concrete file, folder or attachment (B3)."""
+    body = " ".join(str(text or "").split())
+    if not body:
+        return False
+    if (_FILE_NAME_RX.search(body) or _DEICTIC_TARGET_RX.search(body)
+            or any(m.group(0).lower() not in _SLASH_WORDS
+                   for m in _PATH_MENTION_RX.finditer(body))
+            or _path_here(body) is not None):
+        return True
+    return _turn_has_attachment(messages)
+
+
 def read_persona():
     """PARTH's editable character file. Edit persona.md to reshape who PARTH is."""
     try:
@@ -5695,6 +5746,10 @@ class TurnPolicy:
         """
         return bool(self.ledger is not None and self.ledger.has_full())
 
+    def explicit_target(self):
+        """True when the request points at a concrete file, folder or attachment."""
+        return explicit_read_target(self.user_text, self.messages)
+
     def start(self):
         """Collect the nudge that applies before the first call. Returns self."""
         if is_continuation(self.user_text) and promises_action(self.prior_answer):
@@ -5709,7 +5764,8 @@ class TurnPolicy:
         or nothing at all.
         """
         if (self.tools_on and asked_for_contents(self.user_text)
-                and not self.read_happened and self.nudged_read < 1):
+                and self.explicit_target() and not self.read_happened
+                and self.nudged_read < 1):
             self.nudged_read += 1
             self.nudges.append(READ_NUDGE)
             return "read"
@@ -5755,7 +5811,9 @@ class TurnPolicy:
         if similar_reply(text, self.prior_answer) and not asked_to_repeat(self.user_text):
             text = REPEAT_STOP_REPLY
             replaced.append("repeat_stop")
-        if self.tools_on and asked_for_contents(self.user_text) and not self.read_happened:
+        must_read = (self.tools_on and asked_for_contents(self.user_text)
+                     and self.explicit_target())
+        if must_read and not self.read_happened:
             if self.ledger is not None and self.ledger.has_partial():
                 # Something real was opened, but not fully: keep the answer and
                 # name exactly what is still missing instead of calling it a read.
@@ -5766,6 +5824,7 @@ class TurnPolicy:
                 text = NO_READ_REPLY
                 replaced.append("no_read")
         elif (self.tools_on and asked_for_contents(self.user_text)
+              and self.explicit_target()
               and self.ledger is not None and not self.ledger.requested_complete()):
             # Some files were read in full, but one this task needs was not: a
             # successful read must not hide a failed, unread or partial one.
