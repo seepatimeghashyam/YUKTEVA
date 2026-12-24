@@ -433,3 +433,25 @@ def test_two_agent_journals_share_one_file_incrementally(tmp_path):
             "finished_at": None,
         }
     ]
+
+
+def test_cache_resets_when_journal_file_is_replaced_with_larger_file(tmp_path):
+    import os
+
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    journal.begin_turn("conv-old", "turn-old")
+    old_size = jf.stat().st_size
+
+    replacement = tmp_path / "replacement.jsonl"
+    other = TurnJournal("nala", replacement)
+    other.begin_turn("conv-new", "turn-new")
+    other.append_event("turn-new", "turn.delta", {"text": "x", "index": 1})
+    assert replacement.stat().st_size >= old_size
+
+    os.replace(replacement, jf)
+
+    assert journal.get_turn_state("turn-old") is None
+    events = journal.replay_events("conv-new")
+    assert [event["event_id"] for event in events] == ["conv-new:1", "conv-new:2"]
+    assert journal.begin_turn("conv-new", "turn-next") == "conv-new:3"

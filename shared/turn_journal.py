@@ -266,6 +266,7 @@ class TurnJournal:
         # only mutated while the cross-process file lock is held.
         self._cache_ready = False
         self._offset = 0
+        self._file_identity: Optional[tuple[int, int]] = None
         self._by_conv: dict[str, list[dict[str, Any]]] = {}
         self._last_by_turn: dict[str, dict[str, Any]] = {}
         self._first_ts_by_turn: dict[str, str] = {}
@@ -278,6 +279,7 @@ class TurnJournal:
     def _reset_cache(self) -> None:
         self._cache_ready = False
         self._offset = 0
+        self._file_identity = None
         self._by_conv.clear()
         self._last_by_turn.clear()
         self._first_ts_by_turn.clear()
@@ -325,12 +327,20 @@ class TurnJournal:
 
         The caller must hold both ``self._lock`` and the cross-process lock.
         Incomplete trailing lines are left unconsumed until a newline arrives.
+        The cache resets when the file shrinks, is replaced (different device
+        or inode where the platform reports it), or is first read.
         """
-        fh.seek(0, os.SEEK_END)
-        size = fh.tell()
-        if not self._cache_ready or size < self._offset:
+        st = os.fstat(fh.fileno())
+        identity = (int(st.st_dev), int(st.st_ino))
+        size = int(st.st_size)
+        if (
+            not self._cache_ready
+            or identity != self._file_identity
+            or size < self._offset
+        ):
             self._reset_cache()
             self._cache_ready = True
+            self._file_identity = identity
         if size == self._offset:
             return
         fh.seek(self._offset)
