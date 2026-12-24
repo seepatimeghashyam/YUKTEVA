@@ -246,8 +246,10 @@ backend → `503 backend_unavailable`.
 
 Deletes a conversation and its persisted messages. `200 {"ok": true, "id":
 "conv-1"}`; unknown id → `404 conversation_not_found`. If a turn is active in
-the conversation, it is cancelled first (the service waits briefly for the
-worker to stop before deleting). The store backs up the conversation JSON under
+the conversation, it is cancelled first and the service waits briefly for the
+worker to stop; if it does not stop, deletion is refused with `409
+turn_in_progress` and the conversation is kept. A new turn cannot start while
+deletion is in progress (`409 deletion_in_progress`). The store backs up the conversation JSON under
 `<store dir>/deleted_conversations/` before removal on a best-effort basis, and
 rolls back the file if the store update cannot be saved. `Allow: GET, PATCH,
 DELETE` is returned for `405` on this route.

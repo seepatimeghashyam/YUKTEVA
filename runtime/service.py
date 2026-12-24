@@ -65,6 +65,7 @@ from .protocol import (
 
 DELTA_FLUSH_SECONDS = 0.08
 SSE_HEARTBEAT_SECONDS = 15.0
+DELETE_CANCEL_WAIT_SECONDS = 3.0
 
 
 @dataclass
@@ -129,6 +130,7 @@ class RuntimeService:
         self._journals: dict[str, TurnJournal] = {}
         self._active_by_conv: dict[str, _ActiveTurn] = {}
         self._active_by_turn: dict[str, _ActiveTurn] = {}
+        self._deleting: set[str] = set()
         self._approvals: dict[str, _Approval] = {}
         self._generations: dict[str, int] = {}
         self._ephemeral: dict[str, list[dict[str, Any]]] = {}
@@ -247,27 +249,62 @@ class RuntimeService:
     def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
         self.get_conversation(conversation_id)
         with self._cond:
+            if conversation_id in self._deleting:
+                raise ProtocolError(
+                    409,
+                    "deletion_in_progress",
+                    f"Conversation {conversation_id!r} is already being deleted",
+                )
+            self._deleting.add(conversation_id)
             active = self._active_by_conv.get(conversation_id)
+        try:
             if active is not None and not active.finished:
-                active.cancel_event.set()
+                with self._cond:
+                    active.cancel_event.set()
+                    self._cond.notify_all()
+                    deadline = time.monotonic() + DELETE_CANCEL_WAIT_SECONDS
+                    while not active.finished and self._active_by_conv.get(conversation_id) is active:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._cond.wait(min(0.05, remaining))
+                    still_active = (
+                        not active.finished
+                        or self._active_by_conv.get(conversation_id) is active
+                    )
+                    if still_active:
+                        raise ProtocolError(
+                            409,
+                            "turn_in_progress",
+                            f"Conversation {conversation_id!r} has an active turn that "
+                            "did not stop; it was not deleted",
+                        )
+            with self._cond:
+                # A turn could have started between the check above and here
+                # only if start_turn were called directly; refuse to delete
+                # while one is active.
+                if conversation_id in self._active_by_conv:
+                    raise ProtocolError(
+                        409,
+                        "turn_in_progress",
+                        f"Conversation {conversation_id!r} has an active turn; "
+                        "it was not deleted",
+                    )
+            deleted = self.backend.delete_conversation(conversation_id)
+            if not deleted:
+                raise ProtocolError(
+                    404,
+                    "conversation_not_found",
+                    f"Conversation {conversation_id!r} was not found",
+                )
+            with self._cond:
+                self._ephemeral.pop(conversation_id, None)
+                self._bump_generation_locked(conversation_id)
+            return {"ok": True, "id": conversation_id}
+        finally:
+            with self._cond:
+                self._deleting.discard(conversation_id)
                 self._cond.notify_all()
-                deadline = time.monotonic() + 3.0
-                while not active.finished and conversation_id in self._active_by_conv:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._cond.wait(min(0.05, remaining))
-        deleted = self.backend.delete_conversation(conversation_id)
-        if not deleted:
-            raise ProtocolError(
-                404,
-                "conversation_not_found",
-                f"Conversation {conversation_id!r} was not found",
-            )
-        with self._cond:
-            self._ephemeral.pop(conversation_id, None)
-            self._bump_generation_locked(conversation_id)
-        return {"ok": True, "id": conversation_id}
 
     def list_messages(self, conversation_id: str) -> dict[str, Any]:
         conversation = self.get_conversation(conversation_id)
@@ -376,6 +413,12 @@ class RuntimeService:
         with self._cond:
             if self._closing:
                 raise ProtocolError(503, "runtime_closing", "Runtime is shutting down")
+            if conversation_id in self._deleting:
+                raise ProtocolError(
+                    409,
+                    "deletion_in_progress",
+                    f"Conversation {conversation_id!r} is being deleted",
+                )
             if conversation_id in self._active_by_conv:
                 raise ProtocolError(
                     409,

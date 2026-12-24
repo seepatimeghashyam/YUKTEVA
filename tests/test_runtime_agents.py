@@ -999,6 +999,78 @@ def test_attachment_upload_roundtrips_under_parth_uploads(tmp_path):
     assert info.value.status == 404
 
 
+def test_delete_conversation_refuses_while_active_turn_does_not_stop(
+    tmp_path, monkeypatch
+):
+    release = threading.Event()
+    entered = threading.Event()
+
+    def runner(request, history):
+        entered.set()
+        release.wait(timeout=10)
+        return TurnResult(reply="late")
+
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        runners={"parth": runner},
+    )
+    service, _journal_file = _start_service(tmp_path, backend)
+    conversation = backend.create_conversation("parth", "Delete active")
+    accepted = _send(service, conversation["id"])
+    _wait_for(entered.is_set)
+    monkeypatch.setattr("runtime.service.DELETE_CANCEL_WAIT_SECONDS", 0.1)
+
+    with pytest.raises(ProtocolError) as info:
+        service.delete_conversation(conversation["id"])
+    assert info.value.status == 409
+    assert info.value.code == "turn_in_progress"
+    assert backend.get_conversation(conversation["id"]) is not None
+
+    release.set()
+    _wait_for(lambda: service._active_by_turn.get(accepted["turn_id"]) is None)
+    assert service.delete_conversation(conversation["id"]) == {
+        "ok": True,
+        "id": conversation["id"],
+    }
+
+
+def test_delete_conversation_blocks_new_turns_while_deleting(tmp_path, monkeypatch):
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        runners={"parth": lambda request, history: TurnResult(reply="ok")},
+    )
+    service, _journal_file = _start_service(tmp_path, backend)
+    conversation = backend.create_conversation("parth", "Deleting")
+    entered = threading.Event()
+    release = threading.Event()
+    original_delete = backend.delete_conversation
+
+    def slow_delete(conversation_id):
+        entered.set()
+        release.wait(timeout=10)
+        return original_delete(conversation_id)
+
+    monkeypatch.setattr(backend, "delete_conversation", slow_delete)
+    deleted = {}
+
+    def run_delete():
+        deleted["result"] = service.delete_conversation(conversation["id"])
+
+    worker = threading.Thread(target=run_delete, daemon=True)
+    worker.start()
+    try:
+        _wait_for(entered.is_set)
+        with pytest.raises(ProtocolError) as info:
+            _send(service, conversation["id"])
+        assert info.value.status == 409
+        assert info.value.code == "deletion_in_progress"
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert deleted.get("result") == {"ok": True, "id": conversation["id"]}
+    assert backend.get_conversation(conversation["id"]) is None
+
+
 def test_delete_conversation_removes_it_and_keeps_backup(tmp_path):
     store = ConversationStore(tmp_path / "conversations.json")
     conv = store.create_conversation("parth", "Delete me")
