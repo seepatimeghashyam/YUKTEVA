@@ -4956,19 +4956,61 @@ def auto_chat_context(query):
     return text
 
 
-def history_missing(text):
-    """True when a question about the past has no saved chat or memory behind it."""
+def _visible_conversation(messages, text):
+    """The turns of this chat from before the settled question, lowercased (B2).
+
+    Cut at the question itself: neither the question may vouch for itself nor
+    may an answer produced during this turn - only what was already on screen
+    before it counts as history.
+    """
+    rows = [m for m in (messages or [])
+            if isinstance(m, dict) and m.get("content")
+            and m.get("role") in ("user", "assistant")]
+    wanted = " ".join(str(text or "").split())
+    for index in range(len(rows) - 1, -1, -1):
+        if rows[index].get("role") != "user":
+            continue
+        if " ".join(str(rows[index]["content"]).split()) == wanted:
+            return "\n".join(str(m["content"]) for m in rows[:index]).lower()
+    return "\n".join(str(m["content"]) for m in rows).lower()
+
+
+def _shares_topic(tokens, haystack, need):
+    """One shared word is a coincidence; two are a topic (same rule as chat search)."""
+    return bool(haystack) and len({t for t in tokens if t in haystack}) >= need
+
+
+def history_missing(text, messages=None):
+    """True when a question about the past has no evidence anywhere.
+
+    B2 evidence, in order: the visible conversation, the persisted session
+    summary, the saved chats and long-term memory. Only when all four are
+    empty is the history genuinely absent - and only then may
+    NO_HISTORY_REPLY replace the answer.
+    """
     body = " ".join(str(text or "").split())
     if not state.get("tools", True):
         return False
     if not _HISTORY_RX.search(body):
         return False
-    if not _history_query(body):
+    q = _history_query(body)
+    tokens = set(re.findall(r"[a-z0-9]{3,}", q))
+    need = 1 if len(tokens) < 2 else 2
+    if not q:
         # A generic "what did we talk about earlier" is answered from the visible
         # conversation; only a time reference to another day needs saved evidence.
         if (state.get("summary") or "").strip():
             return False
         if not _HISTORY_TIME_RX.search(body):
+            return False
+    else:
+        # B2: a named topic may already live in this chat or in the summary
+        # persisted from it; neither is "absent".
+        visible = _visible_conversation(messages, text)
+        if q.lower() in visible or _shares_topic(tokens, visible, need):
+            return False
+        summary = " ".join(str(state.get("summary") or "").split()).lower()
+        if q.lower() in summary or _shares_topic(tokens, summary, need):
             return False
     auto_chat_context(body)
     return _CHAT_CACHE.get("found") is False
@@ -5570,7 +5612,7 @@ class TurnPolicy:
     """
 
     def __init__(self, user_text, prior_answer, file_ctx="", web_ctx="", tools_on=True,
-                 ledger=None):
+                 ledger=None, messages=None):
         self.user_text = user_text
         self.prior_answer = prior_answer
         self.file_ctx = file_ctx
@@ -5581,6 +5623,9 @@ class TurnPolicy:
         self.nudged_plan = self.nudged_repeat = 0
         self.drop_repeat = False
         self.ledger = ledger
+        # B2: the visible conversation this turn runs in, so a history question
+        # can be answered from what is already on screen instead of refused.
+        self.messages = messages
         self.history_checked = False
 
     @property
@@ -5670,8 +5715,10 @@ class TurnPolicy:
             # successful read must not hide a failed, unread or partial one.
             text = self._incomplete_answer(text)
             replaced.append("partial")
-        if self.tools_on and history_missing(self.user_text) and not self.history_checked:
-            # No saved chat or memory has it: say so, do not invent a scene.
+        if (self.tools_on and history_missing(self.user_text, self.messages)
+                and not self.history_checked):
+            # No chat, summary, memory or earlier turn has it: say so, do not
+            # invent a scene.
             text = NO_HISTORY_REPLY
             replaced.append("no_history")
         return text, replaced
@@ -6093,7 +6140,7 @@ def _console_turn(messages, user_text, image_name="", image_label=""):
     if image_name:
         guard.mark(state, image_label or image_name, "image", image_name)
     policy = TurnPolicy(user_text, prior_answer, file_ctx, web_ctx,
-                        ledger=ledger).start()
+                        ledger=ledger, messages=messages).start()
     nudges = policy.nudges
     try:
         seen = Counter()

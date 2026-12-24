@@ -3294,7 +3294,8 @@ class AgentsBackend(RuntimeBackend):
                 usage_tracker["estimated"] = True
 
         policy = P.TurnPolicy(
-            request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on, ledger=ledger
+            request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on,
+            ledger=ledger, messages=msgs,
         ).start()
         if image_dropped:
             policy.nudges.insert(0, image_dropped)
