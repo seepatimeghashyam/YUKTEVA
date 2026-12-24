@@ -59,9 +59,12 @@ when you learn something durable or finish a slice of work. Keep it concise.
   defaults to `DEFAULT_IMAGE_PROMPT`; attachment existence validated in
   `RuntimeService.start_turn`; persisted on the user display message.
 - Conversation delete: `DELETE /v1/conversations/{id}` cancels an active turn
-  (waits up to 3 s), deletes via backend, clears ephemeral events and bumps
-  generation. Store backs up JSON to `<store dir>/deleted_conversations/` before
-  removing and rolls back on save failure.
+  and waits up to 3 s; if the worker is still active it returns `409
+  turn_in_progress` and keeps the conversation. While a delete is in progress,
+  new turns are refused with `409 deletion_in_progress`. On success it deletes
+  via backend, clears ephemeral events and bumps generation. Store backs up JSON
+  to `<store dir>/deleted_conversations/` before removing and rolls back on
+  save failure.
 - `TurnRequest` carries `attachments` (resolved `{id, kind, name}` list).
 
 ## Runtime internals (what matters when editing)
@@ -680,3 +683,27 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - Tests extended in `tests/test_runtime_agents.py`, `tests/test_stt.py`,
   `tests/test_evals.py` and `tests/test_batch6_parity_telemetry.py`; fixed the
   `tests/test_evals.py` `EVALS` path casing.
+
+## Reliability fixes (Dec 2026)
+
+- PARTH `run_command` now uses `NALA/process_runner.py` (loaded by file path as
+  `parth_process_runner`, so it works in source and frozen builds) with
+  `state["cancel_event"]` (or an explicit `cancel_event`). Cancelling a turn
+  terminates the full child process tree and returns a `Cancelled:` result;
+  timeout/forced/failure results stay explicit.
+- Conversation deletion holds a `_deleting` guard, waits for the cancelled
+  worker, and returns `409 turn_in_progress` instead of deleting if the worker
+  has not stopped. New turns are rejected while deletion is in flight.
+- `OperationJournal.compact()` reads, computes, truncates and rewrites under one
+  in-process + cross-process lock so concurrent appends cannot be lost.
+- `TurnJournal` cache tracks `(st_dev, st_ino)` file identity (in addition to
+  size) and resets on replacement, preventing stale state after a file swap.
+- Desktop Vitest `testTimeout` raised to 20 s and the lazy-chunk `waitFor`
+  timeout to 15 s so slow first-load chunks do not race the test timeout.
+- Regression tests added for PARTH process-tree cancellation, delete refusal,
+  compact lock scope, turn-journal replacement, and existing shell/packaging
+  checks updated.
+- CI test fixes: test fixture paths now use the real `NALA`/`PARTH` directory
+  casing (case-sensitive Linux checkouts failed on lowercase `nala`/`parth`
+  paths), and the symlink write-denial test now points its link at a target
+  outside the project workspace.
