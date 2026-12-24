@@ -1335,6 +1335,47 @@ def test_study_workspace_links_subjects_folders_and_unit_subchats(tmp_path, monk
     assert info.value.code == "not_found"
 
 
+def test_corrupt_study_store_is_quarantined_and_surfaced_in_health(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    study_path = data_dir / "study_subjects.json"
+    original = '{"subjects": [{"id": "study-1", "name": "Broken"'
+    study_path.write_text(original, encoding="utf-8")
+
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        data_dir=data_dir,
+    )
+    assert backend.study_state() == {"ok": True, "subjects": []}
+    backups = list(data_dir.glob("study_subjects.json.corrupt-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == original
+    warnings = backend.runtime_warnings()
+    assert any("study" in warning.lower() for warning in warnings)
+    assert any(backups[0].name in warning for warning in warnings)
+
+    service = RuntimeService(
+        backend=backend,
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+    )
+    assert service.health()["warnings"] == warnings
+
+    # The store still works normally after quarantine.
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    added = backend.study_action(
+        "add_subject", {"name": "Maths", "folder": str(folder)}
+    )
+    assert added["ok"] is True
+    assert added["state"]["subjects"][0]["name"] == "Maths"
+    reloaded = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        data_dir=data_dir,
+    )
+    assert reloaded.study_state()["subjects"][0]["name"] == "Maths"
+    assert reloaded.runtime_warnings() == []
+
+
 def test_study_turn_uses_subject_folder_and_retains_tool_notes(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 

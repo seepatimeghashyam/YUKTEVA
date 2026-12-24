@@ -223,6 +223,20 @@ export function ChatView({
         </div>
       )}
 
+      {health?.warnings?.length ? (
+        <div
+          role="status"
+          className="shrink-0 border-b border-gold/15 bg-gold/[0.06] px-5 py-1.5"
+        >
+          <div className="mx-auto flex w-full max-w-[760px] items-start gap-2.5 text-[11.5px] text-ink-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold" />
+            <span className="min-w-0 flex-1 break-words">
+              {health.warnings.join(' ')}
+            </span>
+          </div>
+        </div>
+      ) : null}
+
       {notice && (
         <div className="shrink-0 border-b border-gold/15 bg-gold/[0.06] px-5 py-1.5">
           <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[11.5px] text-ink-2">

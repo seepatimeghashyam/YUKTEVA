@@ -212,6 +212,7 @@ class RuntimeService:
             "mock": False,
             "turns_available": turns_available,
             "agents": agents,
+            "warnings": list(self.backend.runtime_warnings()),
         }
 
     def list_conversations(self) -> dict[str, Any]:

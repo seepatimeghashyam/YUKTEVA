@@ -1086,6 +1086,39 @@ describe('SettingsView runtime sidecar', () => {
     expect(screen.getByText(/Neither agent is available/i)).toBeTruthy();
   });
 
+  it('shows persistence warnings reported by runtime health', () => {
+    render(
+      <SettingsView
+        theme="dark"
+        onThemeChange={() => {}}
+        activeAgent="parth"
+        onSelectAgent={() => {}}
+        connectionStatus="ready"
+        connectionError={null}
+        onRetryConnection={() => {}}
+        onBack={() => {}}
+        transportLabel="Local runtime bridge"
+        isMock={false}
+        health={readyHealth({
+          warnings: [
+            'Study data was unreadable and preserved at study_subjects.json.corrupt-1.',
+          ],
+        })}
+        runtime={readyRuntime()}
+        runtimeError={null}
+        runtimeRestarting={false}
+        runtimeSupported
+        onRestartRuntime={() => {}}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'Study data was unreadable and preserved at study_subjects.json.corrupt-1.',
+      ),
+    ).toBeTruthy();
+  });
+
   it('surfaces a runtime health query failure honestly', () => {
     render(
       <SettingsView

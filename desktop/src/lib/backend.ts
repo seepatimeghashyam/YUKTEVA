@@ -232,6 +232,7 @@ export interface RuntimeHealth {
   mock: boolean;
   turns_available: boolean;
   agents: Record<AgentId, AgentHealth>;
+  warnings?: string[];
 }
 
 export type VoiceComponent = 'stt' | 'tts' | 'all';
@@ -755,6 +756,9 @@ function normalizeHealth(raw: unknown): RuntimeHealth {
     mock: record.mock === true,
     turns_available: record.turns_available === true,
     agents: { parth: agent('parth'), nala: agent('nala') },
+    warnings: Array.isArray(record.warnings)
+      ? record.warnings.filter((item): item is string => typeof item === 'string')
+      : [],
   };
 }
 

@@ -165,6 +165,9 @@ class RuntimeBackend:
     def study_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise BackendUnavailable()
 
+    def runtime_warnings(self) -> list[str]:
+        return []
+
     def list_models(self) -> dict[str, Any]:
         raise BackendUnavailable()
 

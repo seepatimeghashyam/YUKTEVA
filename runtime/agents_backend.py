@@ -1974,16 +1974,42 @@ class StudyStore:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {"version": 1, "subjects": []}
+        self.warnings: list[str] = []
         self._load()
+
+    def _quarantine_corrupt_locked(self, reason: str) -> None:
+        backup = self.path.with_name(
+            f"{self.path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+        )
+        try:
+            self.path.replace(backup)
+        except OSError as exc:
+            self.warnings.append(
+                f"Study data at {self.path.name} is unreadable ({reason}) and "
+                f"could not be quarantined: {exc}. The original file was kept."
+            )
+            return
+        self.warnings.append(
+            f"Study data was unreadable ({reason}); the original file was "
+            f"preserved as {backup.name} and an empty subject list was loaded."
+        )
 
     def _load(self) -> None:
         try:
             if not self.path.is_file():
                 return
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.warnings.append(
+                f"Could not read study data at {self.path.name}: {exc}. "
+                "The original file was kept."
+            )
+            return
+        try:
+            raw = json.loads(text)
             subjects = raw.get("subjects") if isinstance(raw, dict) else None
             if not isinstance(subjects, list):
-                return
+                raise ValueError("subjects must be a list")
             clean = []
             for row in subjects:
                 if not isinstance(row, dict):
@@ -2021,7 +2047,8 @@ class StudyStore:
                     "units": units,
                 })
             self._data = {"version": 1, "subjects": clean}
-        except Exception:
+        except (ValueError, TypeError) as exc:
+            self._quarantine_corrupt_locked(str(exc))
             self._data = {"version": 1, "subjects": []}
 
     def _save_locked(self) -> None:
@@ -2399,6 +2426,18 @@ class AgentsBackend(RuntimeBackend):
                     self._update_prefs_locked(**changes)
         except Exception:
             pass
+
+    def runtime_warnings(self) -> list[str]:
+        warnings: list[str] = []
+        for source in (self.study_store, self.store):
+            raw = getattr(source, "warnings", None)
+            if not isinstance(raw, list):
+                continue
+            for warning in raw:
+                text = str(warning or "").strip()
+                if text and text not in warnings:
+                    warnings.append(text)
+        return warnings
 
     # -- availability --------------------------------------------------- #
 
