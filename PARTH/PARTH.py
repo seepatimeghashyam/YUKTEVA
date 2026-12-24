@@ -76,6 +76,8 @@ if str(_ROOT) not in sys.path:
 _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
+from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
+
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
 
@@ -500,25 +502,43 @@ def list_files(path="."):
     return f"{folder}\n" + ("\n".join(items[:400]) if items else "(empty)")
 
 
-def read_file(path, budget=None):
+def read_file(path, budget=None, offset=None, limit=None, pages=None):
     p = resolve(path)
     if not p.is_file():
         return f"Not a file: {p}"
     remember_dir(p.parent)
-    if p.suffix.lower() in (".pdf", ".docx", ".pptx"):
-        pages, err = _extract_pages(p)
+    ext = p.suffix.lower()
+    if ext in (".pdf", ".docx", ".pptx"):
+        document_pages, err = _extract_pages(p)
         if err:
             return f"ERROR: {err}"
-        pages = [(page, tidy_pdf_text(t)) for page, t in pages]
-        if (p.suffix.lower() == ".pdf" and pages
+        document_pages = [(page, tidy_pdf_text(t)) for page, t in document_pages]
+        if (ext == ".pdf" and document_pages
                 and not any(t.strip() and not _page_text_is_noise(t)
-                            for _, t in pages)):
+                            for _, t in document_pages)):
             # N13: a watermark or stamp on every page is not extractable text;
             # the real contents are in the page images, so OCR is the read.
-            return (f"ERROR: no extractable text in {p.name} ({len(pages)} pages, likely "
+            return (f"ERROR: no extractable text in {p.name} ({len(document_pages)} pages, likely "
                     f"scanned or image-only). Call ocr_pdf with path=\"{p}\" and "
                     f"output=\"{p.with_suffix('.txt')}\" to transcribe it.")
-        return condense_pages(pages, budget or (MAX_TOOL_CHARS - 500))
+        if offset is not None or limit is not None:
+            return "ERROR: offset/limit line ranges apply only to text files."
+        if pages is not None and str(pages).strip():
+            total = len(document_pages)
+            noun = "slide" if ext == ".pptx" else "page"
+            wanted, perr = parse_page_spec(pages, total, noun)
+            if perr:
+                return f"ERROR: {perr}"
+            if wanted:
+                by_number = dict(document_pages)
+                selected = [(number, by_number.get(number, "")) for number in wanted]
+                unit = "slides" if ext == ".pptx" else "pages"
+                header = (f"[read_file range: {unit} {format_page_nums(wanted)} "
+                          f"of {total}]\n")
+                return header + condense_pages(selected, budget or (MAX_TOOL_CHARS - 500))
+        return condense_pages(document_pages, budget or (MAX_TOOL_CHARS - 500))
+    if pages is not None and str(pages).strip():
+        return "ERROR: pages range applies only to PDF, DOCX or PPTX files."
     if p.stat().st_size > MAX_FILE_BYTES:
         return f"File is {p.stat().st_size} bytes (limit {MAX_FILE_BYTES}). Use run_command to read parts."
     if is_binary_file(p):
@@ -527,6 +547,17 @@ def read_file(path, budget=None):
         text = read_text_preserve(p)
     except (OSError, UnicodeError) as e:
         return f"ERROR: could not read {p.name}: {e}"
+    if offset is not None or limit is not None:
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        total = len(lines)
+        bounds, rerr = parse_line_range(offset, limit, total)
+        if rerr:
+            return f"ERROR: {rerr}"
+        first, last = bounds
+        body = "\n".join(lines[first - 1:last])
+        return f"[read_file range: lines {first}-{last} of {total}]\n{body}"
     if budget and len(text) > budget:
         text = text[:budget] + f"\n...[truncated: {len(text)} chars total]"
     return text
@@ -1208,8 +1239,14 @@ def _tool(name, desc, props, required):
 TOOLS = [
     _tool("list_files", "List files in any folder on this PC.", {"path": "Folder path"}, ["path"]),
     _tool("read_file", "Read a text, PDF, DOCX, or PPTX file anywhere on this PC. "
+          "For text files pass offset (1-based first line) and limit (number of lines). "
+          "For PDF/DOCX/PPTX pass pages for a page or slide range, e.g. '2', '2-4' or '1,3-5'. "
           "If a PDF reports no extractable text (scanned/image-only), use ocr_pdf.",
-          {"path": "File path"}, ["path"]),
+          {"path": "File path",
+           "offset": "Optional 1-based first line for text files",
+           "limit": "Optional number of lines for text files",
+           "pages": "Optional page/slide range such as '2', '2-4' or '1,3-5'"},
+          ["path"]),
     _tool("ocr_pdf", "Transcribe a scanned or image-only PDF to text using the current "
           "vision-capable model (for example qwen3.5:4b). Pass output=<path>.txt to write "
           "the complete transcription to a file (also indexed for search_docs); omit "
@@ -1246,7 +1283,9 @@ TOOLS = [
 
 DISPATCH = {
     "list_files": lambda a: list_files(a.get("path", ".")),
-    "read_file": lambda a: read_file(a["path"]),
+    "read_file": lambda a: read_file(
+        a["path"], offset=a.get("offset"), limit=a.get("limit"),
+        pages=a.get("pages")),
     "ocr_pdf": lambda a: ocr_pdf(
         a["path"], a.get("output", ""),
         a.get("partial", a.get("allow_partial", False))),
@@ -1271,8 +1310,9 @@ _REQUIRED = {
 }
 _PARAM_ORDER = {t["function"]["name"]: list(t["function"]["parameters"]["properties"]) for t in TOOLS}
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
-            "cmd": "command", "directory": "path", "dir": "path", "q": "query",
-            "out": "output", "output_path": "output", "allow_partial": "partial"}
+            "cmd": "command", "directory": "path", "folder": "path", "dir": "path", "q": "query",
+            "out": "output", "output_path": "output", "allow_partial": "partial",
+            "page": "pages", "page_range": "pages", "slide": "pages", "slide_range": "pages"}
 _NAME_RX = "|".join(sorted(DISPATCH, key=len, reverse=True))
 _PSEUDO_LINE = re.compile(rf"^\s*(?:[$>]\s*|PS[^>\n]*>\s*)?`?({_NAME_RX})\b(.*)$")
 _FENCE = re.compile(r"`{3}[a-zA-Z]*[ \t]*\n?(.*?)(?:`{3}|$)", re.DOTALL)
@@ -1650,6 +1690,10 @@ def read_status(text):
     for prefix, why in _HARNESS_FAILURES:
         if body.startswith(prefix):
             return "failed", 0, why
+    if _RANGE_HEADER_RX.match(body):
+        # N3: a requested line/page/slide slice is evidence of a snippet, never
+        # a full read of the file.
+        return "snippet", len(body), "read a range"
     if _PAGE_ONLY_RX.match(body):
         return "failed", 0, "no extractable text"
     if _OCR_INCOMPLETE_RX.search(body):
@@ -1659,6 +1703,9 @@ def read_status(text):
     return "full", len(body), ""
 
 
+_RANGE_HEADER_RX = re.compile(
+    r"^\[read_file range: (?:lines|pages|slides) \d+(?:-\d+)?(?:,\d+(?:-\d+)?)* of \d+\]$",
+    re.M)
 _SOURCE_RX = re.compile(r"^\[source: (.+?) p\d+\]$", re.M)
 
 

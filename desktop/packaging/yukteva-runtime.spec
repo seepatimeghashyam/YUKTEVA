@@ -28,7 +28,8 @@ hiddenimports += collect_submodules("runtime")
 # from PARTH/reliability.py via importlib at run time), so NALA comes before
 # PARTH on pathex. `docs` resolves PARTH/docs.py.
 hiddenimports += collect_submodules("shared")
-hiddenimports += ["PARTH", "NALA", "docs", "process_runner", "reliability", "guard"]
+hiddenimports += ["PARTH", "NALA", "docs", "process_runner", "reliability", "guard",
+                  "file_ranges"]
 try:
     if find_spec("ollama") is not None:
         hiddenimports += ["ollama"]

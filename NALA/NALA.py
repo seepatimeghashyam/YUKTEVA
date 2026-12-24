@@ -64,6 +64,7 @@ if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 import process_runner  # noqa: E402  (reliable command process-tree lifecycle)
 import reliability  # noqa: E402  (NALA-side shared context/journal integration)
+from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
 
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
@@ -495,7 +496,9 @@ def norm_args(a):
 
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
             "old_str": "old", "old_text": "old", "new_str": "new", "new_text": "new",
-            "cmd": "command", "directory": "path", "dir": "path", "regex": "pattern", "q": "query"}
+            "cmd": "command", "directory": "path", "folder": "path", "dir": "path",
+            "regex": "pattern", "q": "query", "page": "pages", "page_range": "pages",
+            "slide": "pages", "slide_range": "pages"}
 
 
 def alias_args(a):
@@ -929,10 +932,148 @@ def _numbered(lines, start):
     return "\n".join(f"{i:>4}| {ln[:300]}" for i, ln in enumerate(lines, start))
 
 
-def read_file(path, start=None, end=None):
+def _docx_block_lines(container):
+    """Paragraphs and table rows of a DOCX container in reading order."""
+    lines = []
+    inner = getattr(container, "iter_inner_content", None)
+    blocks = inner() if callable(inner) else getattr(container, "paragraphs", [])
+    for block in blocks:
+        if hasattr(block, "rows") and hasattr(block, "columns"):
+            for row in block.rows:
+                cells, seen_tcs = [], []
+                for cell in row.cells:
+                    tc = getattr(cell, "_tc", None)
+                    if tc is not None and any(tc is prior for prior in seen_tcs):
+                        continue
+                    if tc is not None:
+                        seen_tcs.append(tc)
+                    text = " ".join(_docx_block_lines(cell))
+                    if text:
+                        cells.append(text)
+                if cells:
+                    lines.append(" | ".join(cells))
+        else:
+            text = str(getattr(block, "text", "") or "").strip()
+            if text:
+                lines.append(text)
+    return lines
+
+
+def _pptx_order(shapes):
+    def key(pair):
+        index, shape = pair
+        top = getattr(shape, "top", None)
+        left = getattr(shape, "left", None)
+        if top is None or left is None:
+            return (1, 0, 0, index)
+        return (0, top, left, index)
+    return [shape for _, shape in sorted(enumerate(shapes), key=key)]
+
+
+def _pptx_lines(shape):
+    if hasattr(shape, "shapes"):
+        lines = []
+        for child in _pptx_order(shape.shapes):
+            lines.extend(_pptx_lines(child))
+        return lines
+    if getattr(shape, "has_table", False):
+        lines = []
+        for row in shape.table.rows:
+            cells = [" ".join(str(cell.text or "").split()) for cell in row.cells]
+            cells = [text for text in cells if text]
+            if cells:
+                lines.append(" | ".join(cells))
+        return lines
+    if getattr(shape, "has_text_frame", False):
+        return [line.strip() for line in str(shape.text_frame.text or "").splitlines()
+                if line.strip()]
+    return []
+
+
+def _extract_document_pages(p):
+    """Return ([(page_or_slide_number, text)], error) for PDF/DOCX/PPTX (N3)."""
+    path = Path(p)
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            try:
+                from PyPDF2 import PdfReader
+            except ImportError:
+                return None, "PDF needs pypdf: pip install pypdf"
+        try:
+            reader = PdfReader(str(path))
+            return [(i + 1, page.extract_text() or "")
+                    for i, page in enumerate(reader.pages)], ""
+        except Exception as error:
+            return None, f"could not read PDF: {error}"
+    if ext == ".docx":
+        try:
+            import docx
+        except ImportError:
+            return None, "DOCX needs python-docx: pip install python-docx"
+        try:
+            doc = docx.Document(str(path))
+            return [(1, "\n".join(_docx_block_lines(doc)))], ""
+        except Exception as error:
+            return None, f"could not read DOCX: {error}"
+    if ext == ".pptx":
+        try:
+            from pptx import Presentation
+        except ImportError:
+            return None, "PPTX needs python-pptx: pip install python-pptx"
+        try:
+            prs = Presentation(str(path))
+            pages = []
+            for i, slide in enumerate(prs.slides):
+                lines = []
+                for shape in _pptx_order(slide.shapes):
+                    lines.extend(_pptx_lines(shape))
+                pages.append((i + 1, "\n".join(lines)))
+            return pages, ""
+        except Exception as error:
+            return None, f"could not read PPTX: {error}"
+    return None, f"not a document file: {path.name}"
+
+
+_DOCUMENT_EXTS = {".pdf", ".docx", ".pptx"}
+
+
+def read_file(path, start=None, end=None, offset=None, limit=None, pages=None):
     p = resolve(path)
     if not p.is_file():
         return f"ERROR: not a file: {p}"
+    ext = p.suffix.lower()
+    if ext in _DOCUMENT_EXTS:
+        if offset is not None or limit is not None:
+            return "ERROR: offset/limit line ranges apply only to text files."
+        document_pages, err = _extract_document_pages(p)
+        if err:
+            if is_binary_file(p):
+                return (f"ERROR: {rel(p)} is a binary file (PDF/DOCX/image/archive). "
+                        "Text tools cannot read it. Use run_command or a dedicated reader.")
+            return f"ERROR: {err}"
+        total = len(document_pages)
+        if pages is not None and str(pages).strip():
+            noun = "slide" if ext == ".pptx" else "page"
+            wanted, perr = parse_page_spec(pages, total, noun)
+            if perr:
+                return f"ERROR: {perr}"
+            if wanted:
+                by_number = dict(document_pages)
+                selected = [(number, by_number.get(number, "")) for number in wanted]
+                unit = "slides" if ext == ".pptx" else "pages"
+                body = "\n\n".join(f"[p{number}]\n{text}"
+                                   for number, text in selected)
+                head = f"{rel(p)} {unit} {format_page_nums(wanted)} of {total}\n"
+                return cap(head + body, MAX_TOOL_CHARS)
+        body = "\n\n".join(f"[p{number}]\n{text}"
+                           for number, text in document_pages)
+        head = f"{rel(p)} pages 1-{total} of {total}\n" if total else f"{rel(p)}\n"
+        return cap(head + body, MAX_TOOL_CHARS)
+    if pages is not None and str(pages).strip():
+        return "ERROR: pages range applies only to PDF, DOCX or PPTX files."
     if p.stat().st_size > MAX_FILE_BYTES:
         return "ERROR: file over 1 MB. Use search_code or run_command to inspect it."
     if is_binary_file(p):
@@ -942,10 +1083,17 @@ def read_file(path, start=None, end=None):
     if lines and lines[-1] == "":
         lines.pop()
     n = len(lines)
-    s = max(1, _int(start, 1))
-    e = min(n, _int(end, s + READ_LINES - 1))
-    if s > n:
-        return f"ERROR: file has only {n} lines"
+    ranged = offset is not None or limit is not None
+    if ranged:
+        bounds, rerr = parse_line_range(offset, limit, n)
+        if rerr:
+            return f"ERROR: {rerr}"
+        s, e = bounds
+    else:
+        s = max(1, _int(start, 1))
+        e = min(n, _int(end, s + READ_LINES - 1))
+        if s > n:
+            return f"ERROR: file has only {n} lines"
     chunk, used, last = [], 0, s - 1
     for i in range(s, e + 1):
         row = f"{i:>4}| {lines[i - 1][:300]}"
@@ -956,7 +1104,8 @@ def read_file(path, start=None, end=None):
         last = i
     out = f"{rel(p)} lines {s}-{last} of {n} (numbers are display-only)\n" + "\n".join(chunk)
     if last < n:
-        out += f"\n[more: read_file start={last + 1}]"
+        out += (f"\n[more: read_file offset={last + 1}]" if ranged
+                else f"\n[more: read_file start={last + 1}]")
     return out
 
 
@@ -3040,7 +3189,12 @@ CORE_TOOLS = [
           "query to put relevant files first; pass path to scope it. Start here.",
           {"path": "", "query": "", "budget": ("integer", "max chars")}),
     _tool("outline", "Functions/classes of one file with line ranges.", {"path": ""}, ["path"]),
-    _tool("read_file", "Read file lines in chunks.", {"path": "", "start": ("integer", ""), "end": ("integer", "")},
+    _tool("read_file", "Read file lines in chunks, or pages of a PDF/DOCX/PPTX. "
+          "Use offset (1-based first line) and limit (number of lines) for text; "
+          "use pages for PDF pages or PPTX slides, e.g. '2', '2-4' or '1,3-5'.",
+          {"path": "", "offset": ("integer", "1-based first line"),
+           "limit": ("integer", "number of lines"), "pages": "",
+           "start": ("integer", ""), "end": ("integer", "")},
           ["path"]),
     _tool("read_symbol", "Read one function/class by name.", {"path": "", "name": ""}, ["path", "name"]),
     _tool("symbol", "Find where a symbol is defined (mode=definition) or used (mode=references).",
@@ -3129,7 +3283,9 @@ def select_tools(user_text):
 DISPATCH = {
     "project_map": lambda a: project_map(a.get("path", "."), a.get("budget"), a.get("query")),
     "outline": lambda a: outline(a["path"]),
-    "read_file": lambda a: read_file(a["path"], a.get("start"), a.get("end")),
+    "read_file": lambda a: read_file(
+        a["path"], a.get("start"), a.get("end"), a.get("offset"),
+        a.get("limit"), a.get("pages")),
     "read_symbol": lambda a: read_symbol(a["path"], a["name"]),
     "symbol": lambda a: (find_references(a["name"])
                          if str(a.get("mode", "")).lower().startswith("ref")
