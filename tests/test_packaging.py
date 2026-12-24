@@ -78,6 +78,24 @@ def test_runtime_entry_delegates_to_server_main():
     compile(entry, str(ENTRY), "exec")
 
 
+def test_tauri_csp_blocks_remote_images():
+    # S6: images may come from the app itself, the asset protocol, data: or
+    # blob: URLs - never from a remote http(s) server.
+    conf = json.loads(_read(TAURI_CONF))
+    csp = conf["app"]["security"]["csp"]
+    img_src = next(
+        (part.strip() for part in csp.split(";") if part.strip().startswith("img-src")),
+        "",
+    )
+    sources = img_src.split()[1:]
+
+    assert sources, "the CSP must declare img-src"
+    assert "*" not in sources
+    assert not any(source.startswith(("http:", "https:", "ws")) for source in sources)
+    for allowed in ("'self'", "data:", "blob:"):
+        assert allowed in sources
+
+
 def test_tauri_conf_bundles_staged_runtime_and_builds_it_first():
     conf = json.loads(_read(TAURI_CONF))
     assert conf["bundle"]["targets"] == ["nsis"]

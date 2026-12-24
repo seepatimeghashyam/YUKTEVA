@@ -73,6 +73,45 @@ describe('MarkdownRenderer math', () => {
   });
 });
 
+describe('Markdown images', () => {
+  it('blocks remote http(s) images with a safe placeholder', async () => {
+    const { container } = render(
+      <MarkdownRenderer text="![diagram](https://evil.example/track.png)" />,
+    );
+
+    await waitFor(
+      () => {
+        expect(container.querySelector('p')).toBeTruthy();
+      },
+      { timeout: LAZY_CHUNK_TIMEOUT },
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    const blocked = container.querySelector('[data-md-image="blocked"]');
+    expect(blocked).toBeTruthy();
+    expect(blocked?.getAttribute('title')).toBe('https://evil.example/track.png');
+    expect(blocked?.textContent).toContain('diagram');
+  });
+
+  it('keeps local, attachment and data images', async () => {
+    const text = ['![shot](blob:cache-1)', '', '![inline](data:image/png;base64,AAAA)'].join('\n');
+    const { container } = render(<MarkdownRenderer text={text} />);
+
+    await waitFor(
+      () => {
+        expect(container.querySelectorAll('img').length).toBe(2);
+      },
+      { timeout: LAZY_CHUNK_TIMEOUT },
+    );
+
+    const srcs = Array.from(container.querySelectorAll('img')).map((img) =>
+      img.getAttribute('src'),
+    );
+    expect(srcs).toContain('blob:cache-1');
+    expect(srcs.some((src) => (src ?? '').startsWith('data:image/png'))).toBe(true);
+  });
+});
+
 describe('normalizeMathDelimiters', () => {
   it('turns single-line display math into a block', () => {
     expect(normalizeMathDelimiters('before $$ x^2 $$ after')).toBe(

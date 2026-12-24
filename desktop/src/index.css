@@ -537,6 +537,19 @@ html.light .markdown-body tr:nth-child(even) td {
   vertical-align: middle;
 }
 
+.markdown-body .md-img-blocked {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.45rem 0.7rem;
+  border: 1px dashed color-mix(in srgb, var(--color-line) 88%, transparent);
+  border-radius: 12px;
+  background: var(--color-surface-2);
+  color: var(--color-ink-3);
+  font-size: 0.85em;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
 .markdown-body .katex {
   font-size: 1.06em;
 }

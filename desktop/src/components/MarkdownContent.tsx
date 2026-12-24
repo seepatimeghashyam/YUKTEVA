@@ -1,5 +1,9 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+  type UrlTransform,
+} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeHighlight from 'rehype-highlight';
@@ -109,6 +113,26 @@ function CodeBlock({
 }
 
 const components: Components = {
+  img({ src, alt }) {
+    const url = typeof src === 'string' ? src : '';
+    // S6: a remote http(s) image is a tracking pixel at best; show a safe
+    // placeholder instead of letting the webview fetch it.
+    if (/^https?:\/\//i.test(url)) {
+      return (
+        <span
+          className="md-img-blocked"
+          data-md-image="blocked"
+          role="img"
+          aria-label={alt ? `Remote image blocked: ${alt}` : 'Remote image blocked'}
+          title={url}
+        >
+          Remote image blocked{alt ? `: ${alt}` : ''}
+        </span>
+      );
+    }
+    return <img src={url} alt={alt ?? ''} loading="lazy" />;
+  },
+
   pre({ node, children }) {
     const preNode = node as unknown as HastNode | undefined;
     const codeNode =
@@ -154,6 +178,18 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeHighlight, rehypeKatex];
 const REHYPE_STREAMING: [] = [];
 
+// S6: attachment and local image sources (blob:, data:, the Tauri asset
+// protocol) survive the URL transform; everything else keeps the default
+// sanitising behaviour, and the img component above blocks remote http(s).
+const LOCAL_IMAGE_SOURCE = /^(blob:|data:|asset:|file:|https?:\/\/asset\.localhost)/i;
+
+const urlTransform: UrlTransform = (url, _key, node) => {
+  if (node.tagName === 'img' && LOCAL_IMAGE_SOURCE.test(url)) {
+    return url;
+  }
+  return defaultUrlTransform(url);
+};
+
 export const MarkdownContent = memo(function MarkdownContent({
   text,
   streaming = false,
@@ -168,6 +204,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={streaming ? REHYPE_STREAMING : REHYPE_PLUGINS}
       components={components}
+      urlTransform={urlTransform}
     >
       {normalizeMathDelimiters(text)}
     </ReactMarkdown>
