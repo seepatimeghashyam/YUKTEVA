@@ -107,6 +107,34 @@ def _load_reliability():
 
 reliability = _load_reliability()
 
+
+def _load_process_runner():
+    """Import NALA's process-tree runner under a private module name.
+
+    PARTH only depends on the reusable stdlib runner (no NALA agent code), and
+    loading it by file path keeps it independent of import order and frozen
+    bundle module names.
+    """
+    name = "parth_process_runner"
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    path = _ROOT / "NALA" / "process_runner.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load process_runner from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+process_runner = _load_process_runner()
+
 try:
     import docs
 except Exception:  # keep the single-file agent usable if docs.py is absent
@@ -528,20 +556,34 @@ def shell_argv(command):
     return ["bash", "-lc", command]
 
 
-def run_command(command, force=False):
+def run_command(command, force=False, cancel_event=None):
     print(f"\n  $ {command}")
     if not force and not ask_ok(f"Run command?\n{command}"):
         return "Cancelled by user."
+    event = cancel_event if cancel_event is not None else state.get("cancel_event")
+    if event is not None and callable(getattr(event, "is_set", None)) and event.is_set():
+        return "Cancelled: command was not started."
     log(f"CMD {command}")
     try:
-        r = subprocess.run(
+        result = process_runner.run_process(
             shell_argv(command),
-            cwd=str(state["cwd"]), capture_output=True, text=True, check=False,
-            encoding="utf-8", errors="replace", timeout=CMD_TIMEOUT)
-        out = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else "")
-        return (out.strip() or "(no output)") + f"\n[exit code {r.returncode}]"
-    except subprocess.TimeoutExpired:
-        return f"Command timed out after {CMD_TIMEOUT}s."
+            cwd=str(state["cwd"]),
+            timeout=CMD_TIMEOUT,
+            cancel_event=event,
+        )
+        status = result.status
+        if status == process_runner.CommandStatus.COMPLETED:
+            out = result.combined_output().strip() or "(no output)"
+            return out + f"\n[exit code {result.returncode}]"
+        if status == process_runner.CommandStatus.TIMEOUT:
+            return f"Command timed out after {CMD_TIMEOUT}s."
+        if status == process_runner.CommandStatus.CANCELLED:
+            return "Cancelled: command and its child processes were terminated."
+        if status == process_runner.CommandStatus.FORCED:
+            return "Error: command was force-terminated; the whole process tree was killed."
+        return "Command failed: " + (
+            result.message or "could not confirm the command process tree stopped."
+        )
     except Exception as e:
         return f"Command failed: {e}"
 

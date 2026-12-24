@@ -3,7 +3,8 @@
 
 Collects the runtime package, the shared reliability/journal modules and the
 real PARTH/NALA agents (plus their read-only persona/memory resources) so the
-bundled sidecar can run real turns. Lightweight core dependencies (ollama,
+bundled sidecar can run real turns. PARTH also loads the staged
+``NALA/process_runner.py`` by file path for tree-aware command cancellation. Lightweight core dependencies (ollama,
 psutil, optional ddgs) are probed; heavy extras (pyttsx3, faster-whisper, PyAV,
 torch, ...) are excluded from the base installer. The lightweight local voice
 engine (``sherpa_onnx`` and its native libraries, without ``numpy``) is bundled
@@ -98,14 +99,15 @@ for source, dest in (
     # Stage the agent sources beside their resources. The runtime hook loads
     # PARTH/NALA from these copies so ``Path(__file__).parent`` resolves to
     # each agent's own folder (distinct memory/persona/config/log paths and
-    # PARTH's ``reliability.py`` importlib lookup).
+    # PARTH's ``reliability.py`` / ``NALA/process_runner.py`` importlib lookups).
     (REPO_ROOT / "PARTH" / "PARTH.py", "PARTH"),
     (REPO_ROOT / "PARTH" / "persona.md", "PARTH"),
     (REPO_ROOT / "PARTH" / "memory.md", "PARTH"),
     (REPO_ROOT / "PARTH" / "reliability.py", "PARTH"),
     (REPO_ROOT / "PARTH" / "config.json", "PARTH"),
     (REPO_ROOT / "NALA" / "NALA.py", "NALA"),
-    # NALA imports the top-level ``reliability`` / ``process_runner`` names.
+    # NALA imports the top-level ``reliability`` / ``process_runner`` names,
+    # and PARTH loads its own adapter plus this process_runner by file path.
     # Its folder sits ahead of ``PARTH/`` on sys.path at run time, so staging
     # its own copies keeps PARTH's reliability adapter from being picked up.
     (REPO_ROOT / "NALA" / "reliability.py", "NALA"),
