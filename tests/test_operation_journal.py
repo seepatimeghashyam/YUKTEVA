@@ -547,14 +547,36 @@ def test_cross_process_lock_available(tmp_path):
 # persistence failure on read
 # --------------------------------------------------------------------------- #
 
-def test_read_persistence_failure_raises(tmp_path):
+def test_read_persistence_failure_raises(tmp_path, monkeypatch):
     """Reading an unreadable journal raises JournalPersistenceError."""
     jf = tmp_path / "journal.jsonl"
     journal = OperationJournal("nala", jf)
     journal.begin(_base_record("op-1"))
 
-    # Make the file unreadable
+    # Simulate a read failure deterministically. chmod(000) is ignored by root
+    # and by some Windows ACL setups, so it cannot be the portable assertion.
+    def deny_lock(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(
+        "shared.operation_journal._cross_process_file_lock", deny_lock
+    )
+    with pytest.raises(JournalPersistenceError):
+        journal.unfinished()
+
+
+def test_read_persistence_failure_raises_on_real_chmod_denial(tmp_path):
+    """Keep the real chmod check where the OS enforces it."""
     import os as _os
+
+    if hasattr(_os, "geteuid") and _os.geteuid() == 0:
+        pytest.skip("chmod permissions are not enforced for root")
+    if _os.name == "nt":
+        pytest.skip("chmod read denial is not portable on Windows")
+
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
     _os.chmod(jf, 0o000)
     try:
         with pytest.raises(JournalPersistenceError):
