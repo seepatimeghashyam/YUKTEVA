@@ -331,24 +331,22 @@ def test_repo_index_refreshes_on_same_size_rewrite(nala, tmp_path):
 # --------------------------------------------------------------------------- #
 
 def test_symlink_outside_project_is_denied_for_write(nala, tmp_path, monkeypatch):
+    # The link lives inside the project and must resolve to a target outside it.
+    real = tmp_path.parent / f"{tmp_path.name}-real.txt"
+    real.write_text("real\n", encoding="utf-8")
+    link = tmp_path / "link.txt"
     if os.name == "nt":
         # Junctions require elevation on Windows; skip if unavailable.
         import ctypes
         if not ctypes.windll.shell32.IsUserAnAdmin():
             import pytest
             pytest.skip("symlink/junction creation needs admin on Windows")
-        real = tmp_path / "real.txt"
-        real.write_text("real\n", encoding="utf-8")
-        link = tmp_path / "link.txt"
         try:
             os.symlink(str(real), str(link))
         except OSError:
             import pytest
             pytest.skip("cannot create symlink")
     else:
-        real = tmp_path / "real.txt"
-        real.write_text("real\n", encoding="utf-8")
-        link = tmp_path / "link.txt"
         os.symlink(str(real), str(link))
 
     monkeypatch.setitem(nala.state, "confirm", False)

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCORECARD = ROOT / "nala" / "scorecard" / "run_agent_evals.py"
+SCORECARD = ROOT / "NALA" / "scorecard" / "run_agent_evals.py"
 
 
 @pytest.fixture(scope="module")
