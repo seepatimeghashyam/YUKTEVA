@@ -171,6 +171,46 @@ def _command_risk(command, _depth=0):
     return result
 
 
+# S3: automatic execution is limited to a strict read-only allowlist. Anything
+# else -- an unknown program, a wrapper, a chain, an interpreter, an encoded or
+# path-qualified executable -- is routed to the person for approval.
+_READONLY_PROGRAMS = frozenset({
+    "dir", "ls", "cat", "type", "more", "head", "tail", "less",
+    "echo", "pwd", "whoami", "date", "hostname", "findstr", "grep", "rg",
+    "get-content", "get-date", "get-childitem",
+})
+_GIT_READONLY_SUBCOMMANDS = frozenset({
+    "status", "log", "diff", "show", "blame", "shortlog", "rev-parse",
+})
+# Characters in an argument that make a "read-only" line execute more than the
+# named program: output redirection, single-`&` chaining and shell expansion.
+_MUTATING_MARKS = (">", "&", "$(", "`", "${")
+
+
+def _segment_is_read_only(tokens):
+    """True when one simple command is a known read-only invocation."""
+    program = tokens[0].lower()
+    if program == "git":
+        # Only listing/diffing subcommands; `git push`, `git remote add`, ...
+        known = len(tokens) > 1 and tokens[1].lower() in _GIT_READONLY_SUBCOMMANDS
+    elif program in _READONLY_PROGRAMS:
+        known = True
+    else:
+        known = False
+    if not known:
+        return False
+    return not any(mark in tok for tok in tokens[1:] for mark in _MUTATING_MARKS)
+
+
+def _read_only_command(command):
+    """True only for a narrow set of known read-only commands (S3)."""
+    text = str(command or "").strip()
+    segments = list(_segments(text))
+    if not segments:
+        return False
+    return all(_segment_is_read_only(tokens) for tokens in segments)
+
+
 def _protected_dirs():
     home = Path.home()
     win = os.environ.get("SystemRoot") or "C:/Windows"
@@ -354,6 +394,9 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None):
         elif risk_kind == "risky":
             asked = True
             reason = "the command deletes or modifies files"
+        elif not _read_only_command(command):
+            asked = True
+            reason = "only known read-only commands run without approval"
     if not denied and not asked:
         for raw in _paths(tool, args):
             path = resolve(root, raw)

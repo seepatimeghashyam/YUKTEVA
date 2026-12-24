@@ -57,6 +57,71 @@ def test_a_command_is_asked_for_when_confirmation_is_on(tmp_path):
     assert d.ask and not d.deny
 
 
+# --------------------------------------------------------------------------- #
+# S3: automatic execution is limited to a strict read-only allowlist.
+# --------------------------------------------------------------------------- #
+
+
+def test_a_read_only_command_runs_without_asking(tmp_path):
+    for command in (
+        "dir",
+        "cat notes.txt",
+        "Get-Content notes.txt",
+        "git status",
+        "grep -rn TODO .",
+        "echo hello",
+        "type a.txt | findstr secret",
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path, confirm=False)
+
+        assert d.allow, command
+        assert not d.ask and not d.deny, command
+
+
+def test_unknown_mutating_or_interpreter_commands_ask_when_confirm_is_off(tmp_path):
+    for command in (
+        "git push",
+        "pip install requests",
+        "curl https://example.com",
+        'python -c "import os; os.remove(\'x\')"',
+        'node -e "require(\'fs\').unlinkSync(\'x\')"',
+        "perl -e 'unlink q(x)'",
+        "icacls file",
+        "Takeown file",
+        "C:/tools/deploy.exe run",
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path, confirm=False)
+
+        assert not d.deny, command
+        assert d.ask, command
+
+
+def test_wrappers_chains_and_encoded_forms_never_bypass_the_prompt(tmp_path):
+    for command in (
+        "cmd.exe /c dir",
+        "cmd /c del /s /q build",
+        "powershell -EncodedCommand SQBFAFgA",
+        "powershell -Command Get-Date",
+        "bash -c 'rm -rf build'",
+        "dir && git push",
+        "git status && curl https://example.com",
+        "dir & rm -rf build",
+        "echo hi > notes.txt",
+        "echo $(rm -rf /)",
+        "echo `rm -rf /`",
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path, confirm=False)
+
+        assert d.ask, command
+
+
+def test_a_catastrophic_command_is_still_denied_not_prompted(tmp_path):
+    d = _decision("run_command", {"command": "cmd /c rm -rf /"}, tmp_path,
+                  confirm=False)
+
+    assert d.deny and not d.ask
+
+
 def test_a_command_touching_system32_is_denied(tmp_path):
     d = _decision("run_command", {"command": "type C:\\Windows\\System32\\config\\SAM"}, tmp_path)
 
@@ -70,12 +135,16 @@ def test_a_destructive_command_is_denied(tmp_path):
         assert d.deny, command
 
 
-def test_format_like_mentions_are_not_flagged(tmp_path):
-    for command in (".format(1)", "--format=csv", "echo --format=csv",
-                     "icacls file", "Takeown file"):
+def test_format_like_mentions_are_not_denied(tmp_path):
+    # Nothing here is catastrophic, but only allowlisted read-only commands
+    # run on their own; the rest ask for confirmation.
+    for command in (".format(1)", "--format=csv", "icacls file", "Takeown file"):
         d = _decision("run_command", {"command": command}, tmp_path)
         assert not d.deny, command
-        assert not d.ask, command
+        assert d.ask, command
+
+    d = _decision("run_command", {"command": "echo --format=csv"}, tmp_path)
+    assert d.allow
 
 
 def test_a_risky_workspace_delete_is_asked_not_denied(tmp_path):
@@ -89,11 +158,17 @@ def test_a_risky_workspace_delete_is_asked_not_denied(tmp_path):
         assert d.ask, command
 
 
-def test_mentions_inside_other_commands_are_not_risky(tmp_path):
-    for command in ("echo del something", 'echo "Remove-Item file"', "python -m format"):
+def test_mentions_inside_other_commands_are_not_catastrophic(tmp_path):
+    # `echo` is on the read-only allowlist, so it runs even when its words
+    # look dangerous; an interpreter is not allowlisted and asks.
+    for command in ("echo del something", 'echo "Remove-Item file"'):
         d = _decision("run_command", {"command": command}, tmp_path)
         assert not d.deny, command
-        assert not d.ask, command
+        assert d.allow, command
+
+    d = _decision("run_command", {"command": "python -m format"}, tmp_path)
+    assert not d.deny
+    assert d.ask
 
 
 def test_a_glob_is_not_treated_as_a_target_path(tmp_path):
