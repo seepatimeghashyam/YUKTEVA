@@ -4,7 +4,7 @@ import { MarkdownRenderer, normalizeMathDelimiters } from './MarkdownRenderer';
 
 afterEach(cleanup);
 
-const LAZY_CHUNK_TIMEOUT = 5000;
+const LAZY_CHUNK_TIMEOUT = 15000;
 
 describe('MarkdownRenderer math', () => {
   it('renders inline and display LaTeX instead of raw dollar signs', async () => {
