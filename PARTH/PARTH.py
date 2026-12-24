@@ -2746,13 +2746,16 @@ def _chat_when_label(when):
         return ""
 
 
-def _chat_entry(title, title_tokens, role, text, when):
+def _chat_entry(title, title_tokens, role, text, when, chat=None):
     try:
         stamp = float(when) if isinstance(when, (int, float)) and not isinstance(when, bool) else 0.0
     except (TypeError, ValueError):
         stamp = 0.0
     return {"title": title, "title_tokens": title_tokens, "role": role,
-            "text": text, "tokens": frozenset(_mem_tokens(text)), "when": stamp}
+            "text": text, "tokens": frozenset(_mem_tokens(text)), "when": stamp,
+            # N7: which conversation this line came from, so a search can skip
+            # the one the person is already talking to.
+            "chat": chat}
 
 
 def _entries_from_chat_data(data, fallback_title):
@@ -2762,12 +2765,14 @@ def _entries_from_chat_data(data, fallback_title):
     entries = []
     if isinstance(data.get("conversations"), (dict, list)):
         convs = data["conversations"]
+        keys = list(convs.keys()) if isinstance(convs, dict) else []
         values = convs.values() if isinstance(convs, dict) else convs
-        for conv in values:
+        for index, conv in enumerate(values):
             if not isinstance(conv, dict):
                 continue
             title = str(conv.get("title") or "Untitled").strip() or "Untitled"
             title_tokens = frozenset(_mem_tokens(title))
+            chat = conv.get("id") or (keys[index] if index < len(keys) else None)
             updated = (conv.get("updated_at") or conv.get("updated")
                        or conv.get("created_at") or conv.get("created") or 0)
             for msg in conv.get("messages") or []:
@@ -2783,10 +2788,13 @@ def _entries_from_chat_data(data, fallback_title):
                     continue
                 when = (msg.get("created_at") or msg.get("created")
                         or msg.get("updated_at") or msg.get("updated") or updated)
-                entries.append(_chat_entry(title, title_tokens, role, text, when))
+                entries.append(_chat_entry(title, title_tokens, role, text, when,
+                                           chat))
         return entries
     title = str(data.get("title") or fallback_title).strip() or fallback_title
     title_tokens = frozenset(_mem_tokens(title))
+    # N7: a legacy single-chat file is one conversation, named by its own id.
+    chat = data.get("id") or fallback_title
     updated = data.get("updated") or data.get("created") or 0
     for msg in data.get("messages") or []:
         if not isinstance(msg, dict):
@@ -2799,7 +2807,7 @@ def _entries_from_chat_data(data, fallback_title):
             continue
         when = (msg.get("created") or msg.get("updated")
                 or msg.get("timestamp") or updated)
-        entries.append(_chat_entry(title, title_tokens, role, text, when))
+        entries.append(_chat_entry(title, title_tokens, role, text, when, chat))
     return entries
 
 
@@ -2849,11 +2857,19 @@ def _chat_index():
         return list(entries)
 
 
-def search_chats(query, k=5):
-    """Search saved conversations so PARTH can recall other chats."""
+def search_chats(query, k=5, exclude_chat=None, exclude_text=None):
+    """Search saved conversations so PARTH can recall other chats.
+
+    N7: the conversation the person is in right now is never a result - its
+    own messages are already on screen, and the current question may not be
+    its own evidence. ``exclude_chat`` defaults to the active conversation.
+    """
+    if exclude_chat is None:
+        exclude_chat = state.get("conversation_id")
     qt = set(_mem_tokens(query))
     if not qt:
         return "Give me a word or phrase to search for."
+    exclude_text = " ".join(str(exclude_text or "").split()).lower()
     legacy_exists = False
     try:
         legacy_exists = CHATS_DIR.exists()
@@ -2871,6 +2887,10 @@ def search_chats(query, k=5):
     qlow = str(query or "").strip().lower()
     hits = []
     for entry in entries:
+        if exclude_chat and entry.get("chat") == exclude_chat:
+            continue    # N7: the chat we are in is not a saved-chat result
+        if exclude_text and " ".join(entry["text"].split()).lower() == exclude_text:
+            continue    # N7: the question itself is not an answer to itself
         score = len(qt & entry["tokens"])
         if entry.get("title_tokens"):
             score += min(2, len(qt & entry["title_tokens"]))
@@ -4813,7 +4833,9 @@ def auto_file_context(query, on_status=None, ledger=None):
     body = " ".join(str(query or "").split())
     if not body or not state.get("tools", True):
         return ""
-    key = body.lower()
+    # N7: this block replays read evidence into the caller's ledger, so a
+    # cached answer belongs to the conversation that earned it.
+    key = (state.get("conversation_id"), body.lower())
     # The same words are not the same request: the chat may have moved to
     # another folder and the documents may have changed on disk, so the stamp
     # has to still match before the old text is reused. The stamp is only
@@ -4920,7 +4942,10 @@ def auto_chat_context(query):
     body = " ".join(str(query or "").split())
     if not body or not state.get("tools", True) or not _HISTORY_RX.search(body):
         return ""
-    key = body.lower()
+    # N7: the answer depends on which conversation is asking (its own chat and
+    # its own question are excluded), so the cache has to be per conversation.
+    conversation = state.get("conversation_id")
+    key = (conversation, body.lower())
     stamp = _chat_dir_stamp()
     if (_CHAT_CACHE["key"] == key
             and (time.time() - _CHAT_CACHE["at"]) < WEB_CACHE_TTL
@@ -4932,7 +4957,7 @@ def auto_chat_context(query):
     text, found = "", False
     if q:
         try:
-            out = search_chats(q)
+            out = search_chats(q, exclude_chat=conversation, exclude_text=body)
         except Exception:
             out = ""
         if out and not out.startswith(("No past conversation", "No saved", "Give me")):

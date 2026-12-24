@@ -153,3 +153,86 @@ def test_search_chats_includes_title_and_timestamp(parth):
     stamp = parth._chat_when_label(chat["updated"])
     assert stamp
     assert f"[Algebra | {stamp}]" in out
+
+
+# --------------------------------------------------------------------------- #
+# N7: the current conversation and the current question are not evidence.
+# --------------------------------------------------------------------------- #
+
+def _eigen_chat(parth, title="Algebra"):
+    chat = parth.new_chat(title)
+    chat["messages"] = [
+        {"role": "user", "content": "explain eigenvalues please"},
+        {"role": "assistant", "content": "They scale an eigenvector."},
+    ]
+    parth.save_chat(chat)
+    return chat
+
+
+def test_search_chats_excludes_the_current_conversation(parth):
+    chat = _eigen_chat(parth)
+
+    out = parth.search_chats("eigenvalues", exclude_chat=chat["id"])
+
+    assert "No past conversation" in out
+    # The same search without the exclusion still finds it.
+    assert "eigenvalues" in parth.search_chats("eigenvalues")
+
+
+def test_a_message_that_is_the_current_question_is_not_a_hit(parth):
+    # The question echoed back by another chat carries no history.
+    chat = parth.new_chat("Scratch")
+    chat["messages"] = [{"role": "user",
+                         "content": "what did we talk about eigenvalues yesterday"}]
+    parth.save_chat(chat)
+
+    out = parth.auto_chat_context("what did we talk about eigenvalues yesterday")
+
+    assert out == parth.NO_HISTORY_NOTE
+
+
+def test_auto_chat_context_never_returns_the_current_chat(parth, monkeypatch):
+    chat = _eigen_chat(parth)
+    monkeypatch.setitem(parth.state, "conversation_id", chat["id"])
+
+    out = parth.auto_chat_context("what did we talk about eigenvalues yesterday")
+
+    assert out == parth.NO_HISTORY_NOTE
+
+
+def test_the_recall_cache_is_keyed_by_conversation(parth, monkeypatch):
+    query = "what did we talk about eigenvalues yesterday"
+    chat = _eigen_chat(parth)
+
+    # Inside the matching chat itself: its own messages are excluded, so the
+    # answer is "no record of this".
+    monkeypatch.setitem(parth.state, "conversation_id", chat["id"])
+    assert parth.auto_chat_context(query) == parth.NO_HISTORY_NOTE
+
+    # The same question from another conversation must not inherit that
+    # cached refusal - here the saved chat is evidence.
+    monkeypatch.setitem(parth.state, "conversation_id", "another-chat")
+    out = parth.auto_chat_context(query)
+    assert "[CHATS NOW" in out and "Algebra" in out
+
+
+def test_the_document_context_cache_is_keyed_by_conversation(
+        parth, monkeypatch):
+    # Document context replays read evidence into the caller's ledger, so one
+    # conversation's reads must not authorise another's claim.
+    monkeypatch.setitem(parth.state, "conversation_id", "chat-a")
+    seen = []
+    real = parth._read_for_turn
+
+    def spy(text, *args, **kwargs):
+        seen.append(text)
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(parth, "_read_for_turn", spy)
+    parth.auto_file_context("read notes.txt")
+    parth.auto_file_context("read notes.txt")
+    assert len(seen) == 1                     # same conversation: one read
+
+    monkeypatch.setitem(parth.state, "conversation_id", "chat-b")
+    parth.auto_file_context("read notes.txt")
+    assert len(seen) == 2                     # other conversation: reads again

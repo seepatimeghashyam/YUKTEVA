@@ -47,6 +47,9 @@ def parth(tmp_path, monkeypatch):
     monkeypatch.setitem(P.state, "untrusted", [])
     monkeypatch.setitem(P.state, "turn", 0)
     monkeypatch.setitem(P.state, "ui", False)
+    # N7: search exclusions and context caches are per conversation, so a test
+    # must not inherit whichever conversation the previous test settled in.
+    monkeypatch.setitem(P.state, "conversation_id", None)
     # The runtime loop assigns confirm_ui and the study sandbox every turn; a
     # test must not inherit whichever value the previous test left behind.
     monkeypatch.setitem(P.state, "sandbox", False)
