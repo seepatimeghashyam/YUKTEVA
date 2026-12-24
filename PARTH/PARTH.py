@@ -510,7 +510,11 @@ def read_file(path, budget=None):
         if err:
             return f"ERROR: {err}"
         pages = [(page, tidy_pdf_text(t)) for page, t in pages]
-        if p.suffix.lower() == ".pdf" and pages and not any(t.strip() for _, t in pages):
+        if (p.suffix.lower() == ".pdf" and pages
+                and not any(t.strip() and not _page_text_is_noise(t)
+                            for _, t in pages)):
+            # N13: a watermark or stamp on every page is not extractable text;
+            # the real contents are in the page images, so OCR is the read.
             return (f"ERROR: no extractable text in {p.name} ({len(pages)} pages, likely "
                     f"scanned or image-only). Call ocr_pdf with path=\"{p}\" and "
                     f"output=\"{p.with_suffix('.txt')}\" to transcribe it.")
@@ -1590,6 +1594,24 @@ _HARNESS_FAILURES = (
 # "[p1]" / "[p2]" ... and nothing else: a scanned or image-only PDF whose text
 # extraction found no words. Page markers are a table of contents, not content.
 _PAGE_ONLY_RX = re.compile(r"(?:\[p\d+\]\s*)+\Z")
+# N13: a scanned page can still carry a text layer holding a few characters -
+# a diagonal "DRAFT", a stamp number, a page number. Those are not the page's
+# contents, so the page is treated as scanned and OCR'd instead of trusted.
+# Fewer than ten letters, or two words or fewer written entirely in caps or
+# digits, reads as watermark/stamp noise; real prose never looks like that.
+_NOISE_MIN_LETTERS = 10
+_NOISE_MAX_WORDS = 2
+
+
+def _page_text_is_noise(text):
+    """True when an extracted page holds only watermark/stamp/noise text."""
+    body = str(text or "").strip()
+    if not body:
+        return True
+    if sum(1 for ch in body if ch.isalpha()) < _NOISE_MIN_LETTERS:
+        return True
+    words = re.findall(r"[A-Za-z0-9']+", body)
+    return len(words) <= _NOISE_MAX_WORDS and body.upper() == body
 # "...[truncated ...]" / "...[trimmed ...]": the markers every budget writes on
 # its own line. A substring match demoted any result whose path or body merely
 # contains the word "truncated" to a snippet.
@@ -3379,7 +3401,8 @@ def _docs_extractor(p):
     if err:
         return None, err
     if (Path(p).suffix.lower() == ".pdf" and pages
-            and not any(str(text or "").strip() for _, text in pages)):
+            and not any(str(text or "").strip() and not _page_text_is_noise(text)
+                        for _, text in pages)):
         return None, ("no extractable text (scanned or image-only PDF); "
                       "run ocr_pdf first")
     return pages, ""
@@ -3766,12 +3789,20 @@ def ocr_pdf(path, output="", partial=False):
             number = int(item["page"])
             _ocr_status(f"OCR page {number}/{total_pages} of {p.name}...")
             plain = str(item.get("text") or "").strip()
-            if plain:
+            if plain and not _page_text_is_noise(plain):
                 texts[number] = plain
                 methods.add("PDF text")
                 continue
+            # N13: a watermark, stamp or page number is not the page's contents.
+            # The real text is in the image, so transcribe it instead.
             images = item.get("images") or []
             if not images:
+                if plain:
+                    # Nothing exists to OCR: those few characters are all the
+                    # page has, so keep them rather than fail the whole run.
+                    texts[number] = plain
+                    methods.add("PDF text")
+                    continue
                 reasons = []
                 for key in ("text_error", "image_error", "render_error"):
                     if item.get(key):

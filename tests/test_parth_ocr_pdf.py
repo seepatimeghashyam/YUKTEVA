@@ -504,3 +504,158 @@ def test_ocr_pdf_auto_indexes_written_output(parth, tmp_path, monkeypatch):
     found = parth.docs_lookup("zirconium")
     assert "zirconium calibration notes" in found
     assert str(output.resolve()) in found
+
+
+# --------------------------------------------------------------------------- #
+# N13: a watermark/stamp/noise-only text layer is a scanned page, not content.
+# --------------------------------------------------------------------------- #
+
+REAL_TEXT = ("The titration endpoint is reached when the indicator changes "
+             "colour and the pH stops moving.")
+
+
+def test_read_file_treats_a_watermark_only_pdf_as_scanned(
+        parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr(
+        parth, "_extract_pages",
+        lambda _p: ([(1, "DRAFT"), (2, "CONFIDENTIAL")], ""))
+
+    out = parth.read_file(pdf)
+
+    assert out.startswith("ERROR: no extractable text")
+    assert "ocr_pdf" in out
+
+
+def test_read_file_still_reads_a_text_only_pdf(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr(parth, "_extract_pages", lambda _p: ([(1, REAL_TEXT)], ""))
+
+    out = parth.read_file(pdf)
+
+    assert not out.startswith("ERROR:")
+    assert "titration endpoint" in out
+
+
+def test_read_file_keeps_real_pages_of_a_mixed_pdf(parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr(
+        parth, "_extract_pages",
+        lambda _p: ([(1, "DRAFT"), (2, REAL_TEXT)], ""))
+
+    out = parth.read_file(pdf)
+
+    assert not out.startswith("ERROR:")
+    assert "titration endpoint" in out
+
+
+def test_a_watermark_only_pdf_is_not_indexed_as_text(
+        parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr(
+        parth, "_extract_pages",
+        lambda _p: ([(1, "DRAFT"), (2, "No. 2026-01-15/4471")], ""))
+
+    pages, err = parth._docs_extractor(pdf)
+
+    assert pages is None
+    assert "ocr_pdf" in err
+
+
+def test_ocr_pdf_ocrs_a_watermark_only_page_instead_of_trusting_it(
+        parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "scan.txt"
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": "DRAFT", "images": [PNG]}], ""),
+    )
+    calls = []
+
+    def fake_transcribe(images, page_no, total):
+        calls.append(page_no)
+        return REAL_TEXT, "vision (qwen3.5:4b)", ""
+
+    monkeypatch.setattr(parth, "_transcribe_page_images", fake_transcribe)
+
+    out = parth.ocr_pdf(str(pdf), str(output))
+
+    assert out.startswith("Converted scan.pdf")
+    assert calls == [1]
+    text = output.read_text(encoding="utf-8")
+    assert "titration endpoint" in text
+    assert "DRAFT" not in text
+
+
+def test_ocr_pdf_keeps_a_text_only_page_without_ocr(
+        parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "notes.txt"
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": REAL_TEXT, "images": []}], ""),
+    )
+    calls = []
+
+    def fake_transcribe(images, page_no, total):
+        calls.append(page_no)
+        return "", "", ""
+
+    monkeypatch.setattr(parth, "_transcribe_page_images", fake_transcribe)
+
+    out = parth.ocr_pdf(str(pdf), str(output))
+
+    assert out.startswith("Converted notes.pdf")
+    assert calls == []
+    assert "titration endpoint" in output.read_text(encoding="utf-8")
+
+
+def test_ocr_pdf_mixed_pages_ocr_only_the_watermark_page(
+        parth, tmp_path, monkeypatch):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "notes.txt"
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": REAL_TEXT, "images": []},
+                     {"page": 2, "text": "CONFIDENTIAL", "images": [PNG]}], ""),
+    )
+    calls = []
+
+    def fake_transcribe(images, page_no, total):
+        calls.append(page_no)
+        return "second page transcribed by the vision model.", "vision (qwen3.5:4b)", ""
+
+    monkeypatch.setattr(parth, "_transcribe_page_images", fake_transcribe)
+
+    out = parth.ocr_pdf(str(pdf), str(output))
+
+    assert out.startswith("Converted notes.pdf")
+    assert calls == [2]
+    text = output.read_text(encoding="utf-8")
+    assert "titration endpoint" in text
+    assert "second page transcribed" in text
+
+
+def test_a_watermark_page_with_no_image_still_keeps_its_text(
+        parth, tmp_path, monkeypatch):
+    # Nothing exists to OCR, so the few characters are all there is: failing
+    # the whole run would leave the page unreadable.
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    output = tmp_path / "notes.txt"
+    monkeypatch.setattr(
+        parth, "_pdf_ocr_pages",
+        lambda _p: ([{"page": 1, "text": "DRAFT", "images": []}], ""),
+    )
+
+    out = parth.ocr_pdf(str(pdf), str(output))
+
+    assert out.startswith("Converted notes.pdf")
+    assert "DRAFT" in output.read_text(encoding="utf-8")
