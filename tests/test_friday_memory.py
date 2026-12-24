@@ -5,9 +5,38 @@ def test_memory_add_and_search(parth):
     parth.memory_add("User is studying linear algebra", tags=["study"])
     parth.memory_add("User prefers tea over coffee", tags=["preference"])
 
-    hits = parth.memory_search("what do I drink")
+    hits = parth.memory_search("tea or coffee")
 
     assert hits and "tea" in hits[0]["text"]
+
+
+def test_generic_questions_do_not_recall_unrelated_memories(parth):
+    # B1: recall needs meaningful keyword overlap, so small talk must not
+    # drag an unrelated memory into the prompt.
+    parth.memory_add("User prefers tea over coffee")
+
+    assert parth.memory_context("hello, how are you today") == ""
+    assert parth.memory_context("thanks for the help") == ""
+    # A question made only of stopwords must not fall back to
+    # importance-ranked browsing either.
+    assert parth.memory_context("what is it") == ""
+    assert parth.memory_search("what should I do now") == []
+
+
+def test_specific_keywords_still_recall(parth):
+    # B1 keeps real matches: named keywords overlap the memory text.
+    parth.memory_add("User prefers tea over coffee")
+    parth.memory_add("User is studying linear algebra")
+
+    assert "tea" in parth.memory_context("tea or coffee")
+    assert "linear algebra" in parth.memory_context("linear algebra homework")
+
+
+def test_near_match_tokens_still_recall(parth):
+    # Normalisation: plural/possessive query tokens match the stored text.
+    parth.memory_add("The user's favourite theorem is the Banach fixed point theorem")
+
+    assert "Banach" in parth.memory_context("theorems and fixed points")
 
 
 def test_near_duplicate_updates_instead_of_piling_up(parth):
@@ -358,3 +387,37 @@ def test_runtime_turn_counts_recalled_memory_once(parth, turn_harness, monkeypat
 
     assert "dark mode" in reply
     assert parth.memory_all()[0]["hits"] == 1
+
+
+def test_runtime_turn_only_recalls_when_the_query_matches(
+        parth, turn_harness, monkeypatch):
+    # B1: the runtime prompt carries [RECALL] only when the query overlaps a
+    # memory; small talk in the same conversation injects nothing.
+    parth.memory_add("User prefers tea over coffee")
+    monkeypatch.setattr(parth, "auto_web_context", lambda q: "")
+    monkeypatch.setattr(parth, "auto_file_context", lambda *a, **k: "")
+    monkeypatch.setattr(parth, "auto_chat_context", lambda q: "")
+    monkeypatch.setattr(parth, "_ram_warning", lambda: "")
+
+    def stream(**_kw):
+        yield _ReplyChunk("Noted.")
+
+    monkeypatch.setattr(parth, "chat_stream", stream)
+    blocks = []
+    real_context = parth.context_message
+
+    def spy(*args, **kwargs):
+        message = real_context(*args, **kwargs)
+        blocks.append(message["content"])
+        return message
+
+    monkeypatch.setattr(parth, "context_message", spy)
+
+    turn_harness.open_chat()
+    turn_harness.run_turn("hello, how are you today?")
+    assert blocks and all("[RECALL" not in block for block in blocks)
+
+    blocks.clear()
+    turn_harness.open_chat()
+    turn_harness.run_turn("tea or coffee?")
+    assert any("[RECALL" in block and "tea" in block for block in blocks)

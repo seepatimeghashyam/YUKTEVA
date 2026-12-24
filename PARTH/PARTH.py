@@ -2293,10 +2293,32 @@ def _atomic_write_bytes(path, data):
     tmp.replace(path)
 
 
+def _mem_norm(word):
+    """Fold a token so a query and the stored text compare the same way (B1).
+
+    Lowercase, drop a possessive ``'s`` and a plural ``s``; symmetric on both
+    sides, so ``theorems`` matches ``theorem`` without inventing matches.
+    """
+    w = word.lower().strip("'")
+    if w.endswith("'s"):
+        w = w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    return w
+
+
 def _mem_tokens(text):
     # keep numbers (versions, dates, counts) even when a single digit
-    return [w for w in re.findall(r"[a-z0-9']+", (text or "").lower())
-            if (len(w) > 1 or w.isdigit()) and w not in _MEM_STOP]
+    out = []
+    for raw in re.findall(r"[a-z0-9']+", (text or "").lower()):
+        if raw in _MEM_STOP:
+            continue
+        w = _mem_norm(raw)
+        if w in _MEM_STOP:
+            continue
+        if len(w) > 1 or w.isdigit():
+            out.append(w)
+    return out
 
 
 # Durable preferences and identity facts deserve more room than passing chatter.
@@ -2508,6 +2530,11 @@ def memory_forget(target, force=False):
 def memory_search(query, k=6, include_quarantined=False, record=True):
     """Rank memories by keyword overlap, tags, recency, and pinning (no network needed).
 
+    B1: a non-empty query must share a meaningful (stopword-free, normalised)
+    keyword with a memory, or appear literally in its text, before that memory
+    is a candidate at all - generic questions recall nothing. An empty query
+    still browses by importance.
+
     `record=False` is for prompt building: recall hits are counted once the turn
     settles via `record_recalled()`, not on every model round.
     """
@@ -2517,7 +2544,13 @@ def memory_search(query, k=6, include_quarantined=False, record=True):
     if not items:
         return []
     now = time.time()
+    query_text = " ".join(str(query or "").split())
     qt = set(_mem_tokens(query))
+    if query_text and not qt:
+        # B1: a question with no meaningful keyword (small talk, stopwords
+        # only) recalls nothing - it must never fall back to "most important
+        # memory" and drag an unrelated note into the prompt.
+        return []
     df = {}
     for it in items:
         for w in set(_mem_tokens(it["text"] + " " + " ".join(it.get("tags") or []))):
@@ -2534,10 +2567,15 @@ def memory_search(query, k=6, include_quarantined=False, record=True):
             if w in tf:
                 idf = 1.0 + (n / (1.0 + df.get(w, 0)))
                 score += (1.0 + tf[w] ** 0.5) * idf
-        if qt and query.lower() in it["text"].lower():
-            score += 3.0
+        literal = bool(query_text) and query_text.lower() in it["text"].lower()
         if not qt:
             score = 0.1 + 2.0 * float(it.get("importance", 0.3))
+        elif score <= 0 and not literal:
+            # B1: no shared keyword and no literal match - unrelated memory,
+            # so it is not a recall candidate at all.
+            continue
+        elif literal:
+            score += 3.0
         age_days = max(0.0, (now - it.get("updated", now)) / 86400.0)
         score += 0.5 / (1.0 + age_days / 30.0)
         score += 1.2 * float(it.get("importance", 0.3))
