@@ -161,6 +161,64 @@ def test_whole_reply_backticked_call_is_executed():
     assert clean == ""
 
 
+def test_json_call_example_in_prose_is_not_executed():
+    text = (
+        'For example, this JSON calls read_file: '
+        '{"name": "read_file", "arguments": {"path": "notes.txt"}} '
+        "but it is only an illustration."
+    )
+    calls, clean = P.extract_tool_calls(text)
+
+    assert calls == []
+    assert clean == text
+
+
+def test_json_call_inside_fenced_code_example_is_not_executed():
+    text = (
+        "Here is an example:\n"
+        "```python\n"
+        '{"name": "run_command", "arguments": {"command": "rm -rf build"}}\n'
+        "```\n"
+        "Never run it unless the user asks."
+    )
+    calls, _clean = P.extract_tool_calls(text)
+
+    assert calls == []
+
+
+def test_pseudo_call_fence_with_surrounding_prose_is_not_executed():
+    text = (
+        "This is what a call looks like:\n"
+        "```\n"
+        'run_command("dir")\n'
+        "```\n"
+        "The assistant should only call tools when needed."
+    )
+    calls, _clean = P.extract_tool_calls(text)
+
+    assert calls == []
+
+
+def test_fence_with_mixed_explanation_and_call_is_not_executed():
+    text = (
+        "```\n"
+        "# example only\n"
+        'read_file "notes.txt"\n'
+        "```"
+    )
+    calls, _clean = P.extract_tool_calls(text)
+
+    assert calls == []
+
+
+def test_pseudo_call_fence_with_language_tag_is_not_executed():
+    calls, _clean = P.extract_tool_calls(
+        '```python\nrun_command("dir")\n```'
+    )
+
+    assert calls == []
+
+
 class _Chunk:
     def __init__(self, text):
         self.message = type("M", (), {"content": text, "tool_calls": []})()

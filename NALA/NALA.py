@@ -3439,34 +3439,49 @@ def _parse_arg_string(name, rest):
     return args
 
 
-def parse_pseudo_calls(text):
-    calls, spans = [], []
+_TOOL_FENCE_LANGS = {"", "tool", "tool_call", "tool-call"}
 
-    def add(name, rest):
-        if re.match(r"\s*[=.,:\[]", rest):  # assignment / attribute access, not a call
-            return False
+
+def _parse_whole_tool_fence(text):
+    """Parse a reply that consists solely of a dedicated tool-call fence."""
+    stripped = text.strip()
+    m = re.fullmatch(
+        r"`{3}([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)\r?\n?`{3}",
+        stripped,
+        re.DOTALL,
+    )
+    if not m or m.group(1).lower() not in _TOOL_FENCE_LANGS:
+        return None
+    parsed = []
+    for line in m.group(2).splitlines():
+        if not line.strip():
+            continue
+        lm = _PSEUDO_LINE.match(line)
+        if not lm:
+            return None
+        name, rest = lm.group(1), lm.group(2)
+        if re.match(r"\s*[=.,:\[]", rest):
+            return None
+        args = _parse_arg_string(name, rest)
+        if not all(k in args for k in _REQUIRED.get(name, [])):
+            return None
+        parsed.append((name, args))
+    return parsed or None
+
+
+def parse_pseudo_calls(text):
+    """Only a whole-reply call fence or whole-reply backticked call is executable."""
+    stripped = text.strip()
+    fence_calls = _parse_whole_tool_fence(stripped)
+    if fence_calls:
+        return fence_calls, ""
+    m = _INLINE.fullmatch(stripped)
+    if m and not re.match(r"\s*[=.,:\[]", m.group(2)):
+        name, rest = m.group(1), m.group(2)
         args = _parse_arg_string(name, rest)
         if all(k in args for k in _REQUIRED.get(name, [])):
-            calls.append((name, args))
-            return True
-        return False
-
-    for m in _FENCE.finditer(text):
-        hit = False
-        for line in m.group(1).splitlines():
-            lm = _PSEUDO_LINE.match(line)
-            if lm and add(lm.group(1), lm.group(2)):
-                hit = True
-        if hit:
-            spans.append(m.span())
-    if not calls:
-        for m in _INLINE.finditer(text):
-            if add(m.group(1), m.group(2)):
-                spans.append(m.span())
-    clean = text
-    for s_, e_ in reversed(spans):
-        clean = clean[:s_] + clean[e_:]
-    return calls, clean.strip()
+            return [(name, args)], ""
+    return [], stripped
 
 
 # ---------------------------------------------------------------- reasoning models
@@ -3581,7 +3596,17 @@ def extract_tool_calls(text):
     clean = text
     for s_, e_ in reversed(spans):
         clean = clean[:s_] + clean[e_:]
-    return calls, re.sub(r"</?tool_call>|`{3}(?:json)?", "", clean).strip()
+    residual = re.sub(r"</?tool_call>", "", clean)
+    residual = re.sub(
+        r"`{3}(?:json|tool|tool_call|tool-call)?[ \t]*", "", residual, flags=re.I
+    )
+    if residual.strip():
+        # A call-shaped JSON object in prose or a code example is not a call.
+        return [], text.strip()
+    clean = re.sub(
+        r"</?tool_call>|`{3}(?:json|tool|tool_call|tool-call)?", "", clean, flags=re.I
+    ).strip()
+    return calls, clean
 
 
 _TOOL_START = re.compile(r'\{\s*"name"\s*:|<tool_call>|<tool_response>|`{3}(?:json)?\s*\{\s*"name"|'

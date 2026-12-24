@@ -60,6 +60,25 @@ def test_real_call_after_think_block_still_works(nala):
     assert [name for name, _args in calls] == ["read_file"]
 
 
+def test_prose_and_code_examples_do_not_dispatch_tool_calls(nala):
+    prose = (
+        'Use `run_command("dir")` to list the folder. '
+        'The JSON {"name": "read_file", "arguments": {"path": "a.py"}} '
+        "is only an example."
+    )
+    calls, clean = nala.extract_tool_calls(prose)
+    assert calls == []
+    assert clean == prose
+
+    fenced = (
+        "Example only:\n"
+        "```python\n"
+        'run_command("dir")\n'
+        "```"
+    )
+    assert nala.extract_tool_calls(fenced)[0] == []
+
+
 def test_think_block_call_is_not_dispatched_in_a_turn(nala, monkeypatch, tmp_path):
     for key, value in (("root", tmp_path), ("confirm", False), ("headless", True),
                        ("test_on", False), ("edit_mode", False), ("tools", []),
