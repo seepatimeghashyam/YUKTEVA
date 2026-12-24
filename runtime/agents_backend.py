@@ -1065,6 +1065,54 @@ class ConversationStore:
                 if isinstance(path, str) and isinstance(stamp, str)
             }
 
+    MAX_UNTRUSTED = 64
+
+    @classmethod
+    def _clean_untrusted(cls, records: Any) -> list[dict[str, Any]]:
+        if not isinstance(records, list):
+            return []
+        cleaned: list[dict[str, Any]] = []
+        for row in records:
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get("id") or "").strip()
+            if not rid:
+                continue
+            try:
+                turn = int(row.get("turn") or 0)
+            except (TypeError, ValueError):
+                turn = 0
+            cleaned.append(
+                {
+                    "id": rid[:64],
+                    "source": str(row.get("source") or "")[:160],
+                    "kind": str(row.get("kind") or "unknown")[:24],
+                    "turn": max(0, turn),
+                    "reviewed": bool(row.get("reviewed")),
+                }
+            )
+        return cleaned[-cls.MAX_UNTRUSTED:]
+
+    def untrusted_records(self, conversation_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return []
+            return copy.deepcopy(self._clean_untrusted(conv.get("untrusted")))
+
+    def save_untrusted_records(
+        self, conversation_id: str, records: list[dict[str, Any]]
+    ) -> None:
+        cleaned = self._clean_untrusted(records)
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return
+            if self._clean_untrusted(conv.get("untrusted")) == cleaned:
+                return
+            conv["untrusted"] = cleaned
+            self._save_locked()
+
     def _find_conversation_locked(self, conversation_id: str) -> dict[str, Any]:
         conv = self._data["conversations"].get(conversation_id)
         if not isinstance(conv, dict):
@@ -1707,6 +1755,24 @@ def _effective_context_limit(agent: Any) -> int:
         return int(getattr(agent, "NUM_CTX", 0) or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _load_conversation_untrusted(
+    store: ConversationStore, conversation_id: str, current_turn: int
+) -> list[dict[str, Any]]:
+    """Restore pending provenance records for the turn about to start.
+
+    Turn counters are global in the agent modules, so rebase the saved records
+    onto this conversation's next turn while preserving their relative ages.
+    """
+    records = store.untrusted_records(conversation_id)
+    if not records:
+        return []
+    newest = max(int(row.get("turn") or 0) for row in records)
+    delta = int(current_turn) + 1 - newest
+    for row in records:
+        row["turn"] = max(0, int(row.get("turn") or 0) + delta)
+    return records
 
 
 def _recovery_notice(P: Any, _conversation_id: str = "") -> tuple[str, str]:
@@ -2902,8 +2968,14 @@ class AgentsBackend(RuntimeBackend):
                         P.state["model"] = model
                         P.state["think"] = bool(prefs.get("think", False))
                         P.state["think_ok"] = bool(prefs.get("think_ok", True))
-                        P.state["tainted"] = False
-                        P.state["untrusted"] = []
+                        P.state["untrusted"] = _load_conversation_untrusted(
+                            self.store,
+                            request.conversation_id,
+                            int(P.state.get("turn") or 0),
+                        )
+                        P.state["tainted"] = bool(
+                            P.guard.pending(P.state)
+                        ) if P.state["untrusted"] else False
                         P.state["summary"] = ""
                         P.state["_operations"] = {}
                         for forget in (
@@ -2929,6 +3001,13 @@ class AgentsBackend(RuntimeBackend):
                                 prior_notes=prior_notes,
                             )
                         finally:
+                            try:
+                                self.store.save_untrusted_records(
+                                    request.conversation_id,
+                                    P.state.get("untrusted") or [],
+                                )
+                            except Exception:
+                                pass
                             self._sync_parth_prefs_after_turn(
                                 P, save_cwd=not bool(study_ctx)
                             )
@@ -3510,8 +3589,14 @@ class AgentsBackend(RuntimeBackend):
             N.state["speak"] = False
             N.state["model"] = model
             N.state["last_error"] = None
-            N.state["tainted"] = False
-            N.state["untrusted"] = []
+            N.state["untrusted"] = _load_conversation_untrusted(
+                self.store,
+                request.conversation_id,
+                int(N.state.get("turn") or 0),
+            )
+            N.state["tainted"] = bool(
+                N.guard.pending(N.state)
+            ) if N.state["untrusted"] else False
             N.state["_operations"] = {}
             N.state["best_of_n"] = 1
 
@@ -3670,6 +3755,13 @@ class AgentsBackend(RuntimeBackend):
             except Exception as exc:
                 raise RuntimeError(_friendly_agent_error(exc, model)) from exc
             finally:
+                try:
+                    self.store.save_untrusted_records(
+                        request.conversation_id,
+                        N.state.get("untrusted") or [],
+                    )
+                except Exception:
+                    pass
                 N.LivePrinter = orig_live_printer
                 N.ask_ok = orig_ask_ok
                 N.call_tool = orig_call_tool
