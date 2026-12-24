@@ -528,15 +528,46 @@ def read_file(path, budget=None):
     return text
 
 
+def _backup_to(folder, name, source):
+    """Copy ``source`` into ``folder`` under a collision-proof name.
+
+    The name is claimed with O_EXCL before anything is written, so two backups
+    taken inside the same second each keep their own file instead of one
+    silently overwriting the other.
+    """
+    folder.mkdir(exist_ok=True)
+    base = Path(name)
+    for index in range(1000):
+        if index == 0:
+            candidate = folder / name
+        else:
+            candidate = folder / f"{base.stem}.{index}{base.suffix}"
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        try:
+            shutil.copy2(source, candidate)
+        except OSError:
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            raise
+        return candidate
+    raise OSError(f"could not reserve a unique backup name in {folder}")
+
+
 def write_file(path, content):
     p = resolve(path)
     if not ask_ok(f"Write file?\n{p}  ({len(content)} chars)"):
         return "Cancelled by user."
     backup = ""
     if p.exists() and p.is_file():
-        BACKUP_DIR.mkdir(exist_ok=True)
-        b = BACKUP_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{p.name}"
-        shutil.copy2(p, b)
+        b = _backup_to(
+            BACKUP_DIR, f"{datetime.now():%Y%m%d_%H%M%S}_{p.name}", p
+        )
         backup = f" (old version backed up to {b.name})"
     write_text_preserve(p, content)
     log(f"WRITE {p} ({len(content)} chars)")
@@ -3988,10 +4019,11 @@ def set_vibe(name):
         return False, f"unknown vibe '{name}'. Options: {', '.join(list_vibes()) or 'none'}"
     try:
         if PERSONA_FILE.exists():
-            BACKUP_DIR.mkdir(exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            (BACKUP_DIR / f"persona-{stamp}.md").write_text(
-                PERSONA_FILE.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            _backup_to(
+                BACKUP_DIR,
+                f"persona-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md",
+                PERSONA_FILE,
+            )
         PERSONA_FILE.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
         return True, f"vibe set to '{name}'. Edit persona.md to fine-tune it."
     except Exception as e:

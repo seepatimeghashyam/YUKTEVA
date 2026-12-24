@@ -1122,13 +1122,41 @@ def find_files(pattern, path="."):
 
 
 # ---------------------------------------------------------------- editing with safety nets
+def _backup_to(folder, name, source):
+    """Copy ``source`` into ``folder`` under a collision-proof name.
+
+    The name is claimed with O_EXCL before anything is written, so two backups
+    taken inside the same second each keep their own file instead of one
+    silently overwriting the other. Kept in sync with PARTH.py by hand.
+    """
+    folder.mkdir(exist_ok=True)
+    base = Path(name)
+    for index in range(1000):
+        if index == 0:
+            candidate = folder / name
+        else:
+            candidate = folder / f"{base.stem}.{index}{base.suffix}"
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        try:
+            shutil.copy2(source, candidate)
+        except OSError:
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            raise
+        return candidate
+    raise OSError(f"could not reserve a unique backup name in {folder}")
+
+
 def _backup_file(p):
     if p.exists() and p.is_file():
         d = jdir() / "backups"
-        d.mkdir(exist_ok=True)
-        bk = d / f"{datetime.now():%Y%m%d_%H%M%S}_{p.name}"
-        shutil.copy2(p, bk)
-        return bk
+        return _backup_to(d, f"{datetime.now():%Y%m%d_%H%M%S}_{p.name}", p)
     return None
 
 

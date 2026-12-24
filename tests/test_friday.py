@@ -275,3 +275,58 @@ def test_live_printer_flushes_plain_text():
     p.finish()
 
     assert "".join(out) == "hello world"
+
+
+# --------------------------------------------------------------------------- #
+# N4: a backup name resolved to the second must never overwrite an earlier one.
+# --------------------------------------------------------------------------- #
+
+
+def _freeze_module_datetime(module, monkeypatch):
+    """Make ``module.datetime.now()`` return one fixed instant."""
+    from datetime import datetime as real_datetime
+
+    frozen = real_datetime(2026, 1, 2, 3, 4, 5)
+
+    class _FrozenDatetime:
+        @staticmethod
+        def now():
+            return frozen
+
+    monkeypatch.setattr(module, "datetime", _FrozenDatetime)
+    return frozen
+
+
+def test_rapid_writes_keep_every_backup(parth, tmp_path, monkeypatch):
+    _freeze_module_datetime(P, monkeypatch)
+    target = tmp_path / "notes.txt"
+    target.write_text("v1", encoding="utf-8")
+
+    P.write_file(str(target), "v2")
+    P.write_file(str(target), "v3")
+
+    backups = list(P.BACKUP_DIR.iterdir())
+    assert len(backups) == 2
+    assert sorted(b.read_text(encoding="utf-8") for b in backups) == ["v1", "v2"]
+
+
+def test_rapid_vibe_switches_keep_every_backup(parth, tmp_path, monkeypatch):
+    persona = tmp_path / "persona.md"
+    personas = tmp_path / "personas"
+    personas.mkdir()
+    (personas / "calm.md").write_text("calm persona", encoding="utf-8")
+    (personas / "sharp.md").write_text("sharp persona", encoding="utf-8")
+    persona.write_text("original persona", encoding="utf-8")
+    monkeypatch.setattr(P, "PERSONA_FILE", persona)
+    monkeypatch.setattr(P, "PERSONA_DIR", personas)
+    _freeze_module_datetime(P, monkeypatch)
+
+    assert P.set_vibe("calm")[0] is True
+    assert P.set_vibe("sharp")[0] is True
+
+    backups = list(P.BACKUP_DIR.glob("persona-*.md"))
+    assert len(backups) == 2
+    assert sorted(b.read_text(encoding="utf-8") for b in backups) == [
+        "calm persona",
+        "original persona",
+    ]

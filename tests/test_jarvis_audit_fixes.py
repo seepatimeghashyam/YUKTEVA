@@ -10,6 +10,34 @@ from pathlib import Path
 import guard
 
 # --------------------------------------------------------------------------- #
+# N4: a backup name resolved to the second must never overwrite an earlier one.
+# --------------------------------------------------------------------------- #
+
+
+def test_rapid_backups_keep_every_version(nala, tmp_path, monkeypatch):
+    from datetime import datetime as real_datetime
+
+    frozen = real_datetime(2026, 1, 2, 3, 4, 5)
+
+    class _FrozenDatetime:
+        @staticmethod
+        def now():
+            return frozen
+
+    monkeypatch.setattr(nala, "datetime", _FrozenDatetime)
+    target = tmp_path / "report.md"
+    target.write_text("v1", encoding="utf-8")
+    first = nala._backup_file(target)
+    target.write_text("v2", encoding="utf-8")
+    second = nala._backup_file(target)
+
+    assert first is not None and second is not None
+    assert first != second
+    assert first.read_text(encoding="utf-8") == "v1"
+    assert second.read_text(encoding="utf-8") == "v2"
+
+
+# --------------------------------------------------------------------------- #
 # SEC-01: JARVIS denies out-of-project writes independently of `confirm`.
 # --------------------------------------------------------------------------- #
 
