@@ -351,26 +351,32 @@ class OperationJournal:
 
         Removes superseded started/terminal pairs so the file stays small.
         Rows without an ``operation_id`` cannot be deduplicated and are
-        preserved in order.
-        Safe to call while other threads hold ``self._lock``; it acquires the
-        lock itself.
+        preserved in order. The read, compaction and rewrite happen while
+        holding both the in-process lock and the cross-process file lock, so a
+        concurrent append cannot be lost between reading and rewriting.
         """
-        rows = self._read_all()
-        latest: dict[str, dict] = {}
-        for row in rows:
-            op_id = row.get("operation_id")
-            if op_id:
-                latest[op_id] = row
         with self._lock:
-            with _cross_process_file_lock(self._file) as fh:
-                fh.seek(0)
-                fh.truncate()
-                for row in rows:
-                    op_id = row.get("operation_id")
-                    if not op_id or latest.get(op_id) is row:
-                        _append_record_locked(fh, row)
-                fh.flush()
-                os.fsync(fh.fileno())
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    rows = _read_locked(fh)
+                    latest: dict[str, dict] = {}
+                    for row in rows:
+                        op_id = row.get("operation_id")
+                        if op_id:
+                            latest[op_id] = row
+                    fh.seek(0)
+                    fh.truncate()
+                    for row in rows:
+                        op_id = row.get("operation_id")
+                        if not op_id or latest.get(op_id) is row:
+                            _append_record_locked(fh, row)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except JournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise JournalPersistenceError(
+                    f"could not compact journal {self._file}: {exc}") from exc
 
 
 def _read_locked(fh) -> list[dict[str, Any]]:

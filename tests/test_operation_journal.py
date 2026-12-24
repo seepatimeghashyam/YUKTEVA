@@ -13,6 +13,7 @@ Covered:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from pathlib import Path
@@ -381,6 +382,34 @@ def test_compaction_keeps_latest_per_operation(tmp_path):
         by_id[r["operation_id"]] = r
     assert set(by_id) == {"op-1", "op-2"}
     assert by_id["op-1"]["status"] == "completed"
+
+
+def test_compact_reads_and_rewrites_under_one_cross_process_lock(
+    tmp_path, monkeypatch
+):
+    import shared.operation_journal as oj
+
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    journal.complete("op-1", {"outcome": "completed"})
+
+    original = oj._cross_process_file_lock
+    acquisitions = []
+
+    @contextlib.contextmanager
+    def counting_lock(path):
+        acquisitions.append(Path(path))
+        with original(path) as fh:
+            yield fh
+
+    monkeypatch.setattr(oj, "_cross_process_file_lock", counting_lock)
+    journal.compact()
+
+    assert acquisitions == [jf]
+    rows = _read_journal_file(jf)
+    assert [row["operation_id"] for row in rows] == ["op-1"]
+    assert rows[0]["status"] == "completed"
 
 
 # --------------------------------------------------------------------------- #
