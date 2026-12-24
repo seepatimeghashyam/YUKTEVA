@@ -53,7 +53,7 @@ Already implemented in the working tree before this checklist:
 
 Open execution order:
 
-## Phase 0 — remaining trust/test prerequisite
+## Phase 0 — remaining trust/test prerequisite (complete)
 
 - **T3 — root permission test.** Make the journal permission test reliable when
   tests run with elevated/root permissions: mock/simulate denial or skip only for
@@ -62,7 +62,7 @@ Open execution order:
   inside the workspace pointing outside is treated as external/protected on
   Windows, skipping only if the OS cannot create symlinks.
 
-## Phase 1 — safety and data loss
+## Phase 1 — safety and data loss (complete)
 
 - **S1 — text tool-call extraction.** Do not execute tool-call-shaped text from
   prose, fenced code, JSON examples or code samples; require unambiguous
@@ -192,6 +192,20 @@ Separate commits after the correctness phases, each with tests/evals:
    without logging file contents.
 7. **20–30 regression tasks** — add reviewed-bug scenarios to the scorecard and
    run `python NALA/scorecard/run_agent_evals.py`.
+
+## Phase 5 — user follow-up requests (added 2026-02-11, queued not started)
+
+Requested directly by the user; implement after the phases above, one commit
+each with tests:
+
+- **U1 — keyboard zoom in/out.** Simple text zoom with the keyboard only:
+  `Ctrl`+`+` zooms in and `Ctrl`+`-` zooms out (no on-screen option or settings
+  entry). Apply a clamped scale to the app, persist it across restarts, and add
+  `Ctrl`+`0` to reset. Desktop tests for the shortcut mapping and persistence.
+- **U2 — collapsible Study sidebar.** The Study section's subject sidebar must
+  be collapsible: a toggle in the sidebar header hides/restores it (keeping the
+  unit pane full-width when hidden), state persisted across visits, keyboard
+  accessible with an aria label. Preserve all existing Study behaviour.
 
 ## Validation gates
 
