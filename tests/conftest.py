@@ -42,10 +42,14 @@ def parth(tmp_path, monkeypatch):
     monkeypatch.setitem(P.state, "prompt_tokens", 0)
     monkeypatch.setitem(P.state, "eval_tokens", 0)
     monkeypatch.setitem(P.state, "confirm", False)
+    monkeypatch.setitem(P.state, "confirm_ui", None)
     monkeypatch.setitem(P.state, "tainted", False)
     monkeypatch.setitem(P.state, "untrusted", [])
     monkeypatch.setitem(P.state, "turn", 0)
     monkeypatch.setitem(P.state, "ui", False)
+    # The runtime loop assigns confirm_ui and the study sandbox every turn; a
+    # test must not inherit whichever value the previous test left behind.
+    monkeypatch.setitem(P.state, "sandbox", False)
     P._WEB_CACHE.update(key=None, text="", at=0.0)
     # These two probes talk to a live Ollama; tests must not depend on what is loaded.
     monkeypatch.setattr(P, "loaded_context", lambda: 0)

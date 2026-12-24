@@ -1864,6 +1864,7 @@ def call_tool(name, args):
     decision = guard.check("parth", name, args, state["cwd"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
+                           sandbox=bool(state.get("sandbox")),
                            audit_dir=DATA_DIR)
     if decision.deny:
         # Denied work is journaled too: the record must show that this side

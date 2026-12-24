@@ -203,3 +203,100 @@ def test_a_denied_tool_never_reaches_the_function(parth, monkeypatch):
 
     assert out.lower().startswith("tool error: denied")
     assert called == []
+
+
+# --------------------------------------------------------------------------- #
+# S5: a study sandbox confines every path to the linked subject folder.
+# --------------------------------------------------------------------------- #
+
+
+def _sandbox(tool, args, root, **kw):
+    return guard.check("test", tool, args, root, sandbox=True, **kw)
+
+
+def test_sandbox_denies_paths_outside_the_linked_folder(tmp_path):
+    root = tmp_path / "subject"
+    root.mkdir()
+
+    escapes = (
+        ("write_file", {"path": str(tmp_path / "escape.txt")}),
+        ("write_file", {"path": "../escape.txt"}),
+        ("read_file", {"path": str(tmp_path.parent / "secret.txt")}),
+        ("list_files", {"path": ".."}),
+        ("ocr_pdf", {"path": str(root / "scan.pdf"),
+                     "output": str(tmp_path / "out.txt")}),
+    )
+    for tool, args in escapes:
+        d = _sandbox(tool, args, root)
+        assert d.deny, (tool, args)
+
+    # Even with confirmation on, the sandbox denies instead of prompting.
+    d = _sandbox("write_file", {"path": "../escape.txt"}, root, confirm=True)
+    assert d.deny
+
+
+def test_sandbox_allows_paths_inside_the_linked_folder(tmp_path):
+    root = tmp_path / "subject"
+    root.mkdir()
+    (root / "unit5.txt").write_text("x", encoding="utf-8")
+
+    for tool, args in (
+        ("write_file", {"path": "unit5.txt"}),
+        ("read_file", {"path": "unit5.txt"}),
+        ("list_files", {}),
+    ):
+        d = _sandbox(tool, args, root)
+        assert d.allow and not d.ask and not d.deny, (tool, args)
+
+
+def test_sandbox_denies_commands_that_name_an_escape(tmp_path):
+    root = tmp_path / "subject"
+    root.mkdir()
+
+    for command in (
+        "type ../secret.txt",
+        f"type {tmp_path / 'secret.txt'}",
+        "cd ..",
+        "echo x > ../notes.txt",
+    ):
+        d = _sandbox("run_command", {"command": command}, root)
+        assert d.deny, command
+
+
+def test_sandbox_keeps_the_normal_command_flow(tmp_path):
+    root = tmp_path / "subject"
+    root.mkdir()
+
+    # A read-only command that stays inside runs on its own.
+    d = _sandbox("run_command", {"command": "type unit5.txt"}, root)
+    assert d.allow and not d.ask
+
+    # A non-read-only command that is not an escape still asks, not denies.
+    d = _sandbox("run_command", {"command": "git push"}, root)
+    assert d.ask and not d.deny
+
+
+def test_without_the_sandbox_flag_outside_paths_are_unchanged(tmp_path):
+    # Regular (non-study) behaviour: an outside write asks only when the
+    # person asked for confirmations, and never denies.
+    d = _decision("write_file", {"path": str(tmp_path.parent / "elsewhere.py")},
+                  tmp_path, confirm=False)
+    assert d.allow and not d.deny
+
+
+def test_parth_passes_the_sandbox_flag_through(parth, tmp_path, monkeypatch):
+    root = tmp_path / "subject"
+    root.mkdir()
+    called = []
+    monkeypatch.setitem(parth.state, "cwd", root)
+    monkeypatch.setitem(parth.state, "confirm", False)
+    monkeypatch.setitem(parth.state, "sandbox", True)
+    monkeypatch.setitem(parth.DISPATCH, "write_file",
+                        lambda args: called.append(args) or "wrote")
+
+    out = parth.call_tool("write_file", {"path": str(tmp_path / "escape.txt"),
+                                         "content": "x"})
+
+    assert out.lower().startswith("tool error: denied")
+    assert "sandbox" in out.lower()
+    assert called == []

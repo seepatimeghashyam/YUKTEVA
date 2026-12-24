@@ -1519,6 +1519,61 @@ def test_study_turn_uses_subject_folder_and_retains_tool_notes(tmp_path, monkeyp
     assert "sample mean = 42" in combined2
 
 
+def test_study_turn_rejects_escapes_and_regular_turns_stay_open(tmp_path, monkeypatch):
+    # S5: inside a study turn the linked subject folder is a real sandbox; in a
+    # regular turn the flag is cleared and nothing about access changes.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    notes = tmp_path / "maths"
+    notes.mkdir()
+    data_dir = tmp_path / "data"
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
+    subject = backend.study_action(
+        "add_subject", {"name": "Maths", "folder": str(notes)}
+    )["state"]["subjects"][0]
+    unit = backend.study_action("add_unit", {"subject_id": subject["id"], "title": "Unit 5"})
+    conversation_id = unit["conversation"]["id"]
+    escape = tmp_path / "escape.txt"
+
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("write_file",
+                                          {"path": str(escape), "content": "x"})])],
+            [_chunk("Done.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    request = _FakeRequest("parth", "Save this outside the folder", conversation_id)
+    result = backend.start_turn(request)
+
+    assert result.reply == "Done."
+    assert P.state["sandbox"] is True
+    assert not escape.exists()
+    summary = request.tool_results[0][3].lower()
+    assert "denied" in summary and "sandbox" in summary
+
+    # A regular turn clears the flag and keeps the old full-access behaviour.
+    plain = backend.create_conversation("parth", "Plain")
+    outside = tmp_path.parent / "parth_s5_regular.txt"
+    fake2 = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("write_file",
+                                          {"path": str(outside), "content": "y"})])],
+            [_chunk("Saved.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake2)
+    result2 = backend.start_turn(_FakeRequest("parth", "save this outside", plain["id"]))
+
+    assert result2.reply == "Saved."
+    assert P.state["sandbox"] is False
+    assert outside.exists()
+    outside.unlink()
+
+
 def test_model_and_settings_persist_and_apply_to_parth_turn(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 

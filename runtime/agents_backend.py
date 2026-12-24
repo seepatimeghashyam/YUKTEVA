@@ -3055,6 +3055,12 @@ class AgentsBackend(RuntimeBackend):
                             except OSError:
                                 pass
                         P.state["cwd"] = cwd
+                        # A study turn confines every path tool and command to
+                        # the linked subject folder; a regular turn clears the
+                        # flag so full access is unchanged (S5).
+                        P.state["sandbox"] = bool(
+                            study_ctx and study_ctx.get("folder_exists")
+                        )
                         # Full access, auto mode by default: normal file writes
                         # and commands run without an approval card; /confirm on
                         # opts into approval cards, and protected paths or

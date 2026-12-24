@@ -211,6 +211,33 @@ def _read_only_command(command):
     return all(_segment_is_read_only(tokens) for tokens in segments)
 
 
+def _looks_like_path(token):
+    return (".." in token or "/" in token or "\\" in token
+            or token.startswith("~"))
+
+
+def _command_names_outside(command, root):
+    """The first path token in a command line that resolves outside ``root``.
+
+    S5: a sandboxed command may not name an escape hatch - a ``..`` traversal,
+    an absolute path, a symlink hop or a UNC share outside the linked folder.
+    """
+    text = str(command or "").strip()
+    if not text:
+        return None
+    for tokens in _segments(text):
+        for token in tokens:
+            if not _looks_like_path(token):
+                continue
+            try:
+                target = resolve(root, token)
+            except (OSError, ValueError):
+                return token
+            if not _inside(root, target):
+                return token
+    return None
+
+
 def _protected_dirs():
     home = Path.home()
     win = os.environ.get("SystemRoot") or "C:/Windows"
@@ -374,8 +401,12 @@ def audit(audit_dir, event):
         pass
 
 
-def check(agent, tool, args, root, confirm=False, audit_dir=None):
-    """Decide what may happen before a tool runs, and audit the decision."""
+def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False):
+    """Decide what may happen before a tool runs, and audit the decision.
+
+    With ``sandbox=True`` (a study turn) the resolved ``root`` is a hard
+    boundary: a path or command that escapes it is denied, never prompted.
+    """
     args = args if isinstance(args, dict) else {}
     risk = _RISK.get(tool, LOW)
     reason = ""
@@ -384,6 +415,7 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None):
     if tool == "run_command":
         command = args.get("command")
         risk_kind = _command_risk(command)
+        escape = _command_names_outside(command, root) if sandbox else None
         if risk_kind == "deny":
             denied = True
             reason = ("the command is catastrophic "
@@ -391,6 +423,10 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None):
         elif _command_touches_protected(command):
             denied = True
             reason = "the command touches a protected system or credential path"
+        elif escape:
+            denied = True
+            reason = (f"outside the study folder sandbox: {escape} "
+                      "(traversal, absolute or UNC path)")
         elif risk_kind == "risky":
             asked = True
             reason = "the command deletes or modifies files"
@@ -403,6 +439,10 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None):
             if _is_protected(path):
                 denied = True
                 reason = f"protected system or credential path: {path}"
+                break
+            if sandbox and not _inside(root, path):
+                denied = True
+                reason = f"outside the study folder sandbox: {path}"
                 break
             if risk in (MODIFY, HIGH) and confirm and not _inside(root, path):
                 asked = True
