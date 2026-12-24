@@ -512,15 +512,18 @@ def read_file(path, budget=None, offset=None, limit=None, pages=None):
         document_pages, err = _extract_pages(p)
         if err:
             return f"ERROR: {err}"
-        document_pages = [(page, tidy_pdf_text(t)) for page, t in document_pages]
-        if (ext == ".pdf" and document_pages
-                and not any(t.strip() and not _page_text_is_noise(t)
-                            for _, t in document_pages)):
-            # N13: a watermark or stamp on every page is not extractable text;
-            # the real contents are in the page images, so OCR is the read.
-            return (f"ERROR: no extractable text in {p.name} ({len(document_pages)} pages, likely "
-                    f"scanned or image-only). Call ocr_pdf with path=\"{p}\" and "
-                    f"output=\"{p.with_suffix('.txt')}\" to transcribe it.")
+        if ext == ".pdf":
+            # N9: tidying is a PDF pypdf workaround; DOCX/PPTX already keep
+            # their structure and must not have lines merged.
+            document_pages = [(page, tidy_pdf_text(t)) for page, t in document_pages]
+            if (document_pages
+                    and not any(t.strip() and not _page_text_is_noise(t)
+                                for _, t in document_pages)):
+                # N13: a watermark or stamp on every page is not extractable text;
+                # the real contents are in the page images, so OCR is the read.
+                return (f"ERROR: no extractable text in {p.name} ({len(document_pages)} pages, "
+                        f"likely scanned or image-only). Call ocr_pdf with path=\"{p}\" and "
+                        f"output=\"{p.with_suffix('.txt')}\" to transcribe it.")
         if offset is not None or limit is not None:
             return "ERROR: offset/limit line ranges apply only to text files."
         if pages is not None and str(pages).strip():
@@ -3308,6 +3311,21 @@ STUDY_EXTS = {".pdf", ".docx", ".pptx", ".txt", ".md", ".rst", ".py", ".csv", ".
 
 
 _PAGE_MARK_RX = re.compile(r"^\[p\d+\]$")
+# N9: source listings and other code-like pages must keep indentation, blank
+# lines and punctuation exactly as extracted.
+_CODE_LIKE_RX = re.compile(
+    r"(?m)^(?:[ \t]{2,}(?:return|yield|if|elif|else|for|while|with|try|except|"
+    r"finally|raise|assert|import|from|await|print|console\.|"
+    r"[A-Za-z_$][\w$]*\s*(?:=|[-+*/%&|^]?=|\()|\.|\[)"
+    r"|(?:def|class|function|import|from)\s+[A-Za-z_$]"
+    r"|#include\b|using\s+namespace\b|package\s+[\w.]+\s*;|func\s+\w+\("
+    r"|(?:public|private|protected)\s+(?:static\s+)?"
+    r"(?:class|void|int|String|final)\b"
+    r"|\bconsole\.log\s*\(|\bif\s+__name__\s*==|[{}]\s*$|;\s*$)")
+
+
+def _looks_like_code(text):
+    return bool(_CODE_LIKE_RX.search(str(text or "")))
 
 
 def tidy_pdf_text(text, max_fragment_words=3):
@@ -3316,8 +3334,11 @@ def tidy_pdf_text(text, max_fragment_words=3):
     These lecture PDFs are laid out as positioned text boxes, so pypdf emits
     "A\\n0\\n0\\n1\\n" instead of a table row. Left alone, the model reads a mound
     of single tokens and learns nothing. Long lines are already real prose and
-    are never merged.
+    are never merged. Code-like text is left untouched so indentation and blank
+    lines survive.
     """
+    if _looks_like_code(text):
+        return str(text or "")
     out, run = [], []
 
     def flush():
