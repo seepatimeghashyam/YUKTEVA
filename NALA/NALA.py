@@ -3226,6 +3226,13 @@ def _command_reads_content(command):
     return False
 
 
+def _harness_message(text):
+    """True for NALA's own error/cancel words, which carry no command data."""
+    first = str(text or "").lstrip()[:60].lower()
+    return first.startswith(("error", "cancelled", "confirmation needed",
+                             "tool error", "denied"))
+
+
 def new_turn():
     """Count the turn and re-derive the coarse flag from the live records."""
     state["turn"] = int(state.get("turn") or 0) + 1
@@ -3391,9 +3398,14 @@ def call_tool(name, args, cancel_event=None, force_event=None):
         result = f"{_UNTRUSTED_OPEN}\n{result}\n{_UNTRUSTED_CLOSE}"
     elif name in FILE_READ_TOOLS and args.get("path") and _is_external(args["path"]):
         guard.mark(state, str(args["path"]), "external_file", result)
-    elif name == "run_command" and _command_reads_content(args.get("command")):
-        guard.mark(state, str(args.get("command")), "command", result)
-        result = f"{_UNTRUSTED_OUTPUT_OPEN}\n{result}\n{_UNTRUSTED_OUTPUT_CLOSE}"
+    elif name == "run_command":
+        # S4: whatever the command printed is untrusted data - an injection can
+        # hide behind any command, not only the content readers. Harness
+        # messages (an error, a cancellation) are NALA's own words and never
+        # ran, so they stay unwrapped.
+        if not _harness_message(result):
+            guard.mark(state, str(args.get("command")), "command", result)
+            result = f"{_UNTRUSTED_OUTPUT_OPEN}\n{result}\n{_UNTRUSTED_OUTPUT_CLOSE}"
     return result
 
 

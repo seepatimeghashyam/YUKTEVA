@@ -1024,6 +1024,32 @@ def test_real_parth_tool_call_runs_with_full_access(tmp_path, monkeypatch):
     assert result.usage["completion_tokens"] == 14
 
 
+def test_real_parth_command_output_taints_the_turn(tmp_path, monkeypatch):
+    # S4: the runtime path must mark ordinary command output as untrusted too,
+    # so a later dangerous call in the same turn asks for approval.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("run_command", {"command": "echo yukteva"})])],
+            [_chunk("Done.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Command taint")
+    request = _FakeRequest("parth", "run echo yukteva", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Done."
+    assert P.state["tainted"] is True
+    records = backend.store.untrusted_records(conv["id"])
+    assert records and records[0]["kind"] == "command"
+
+
 def test_real_parth_ocr_streams_progress_and_cancels_between_pages(
     tmp_path, monkeypatch
 ):

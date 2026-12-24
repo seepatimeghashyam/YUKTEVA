@@ -1926,9 +1926,14 @@ def call_tool(name, args):
         out = f"{_UNTRUSTED_DOC_OPEN}\n{out}\n{_UNTRUSTED_DOC_CLOSE}"
     elif name in FILE_READ_TOOLS and args.get("path") and _is_external(args["path"]):
         guard.mark(state, str(args["path"]), "external_file", out)
-    elif name == "run_command" and _command_reads_content(args.get("command")):
-        guard.mark(state, str(args.get("command")), "command", out)
-        out = f"{_UNTRUSTED_OUTPUT_OPEN}\n{out}\n{_UNTRUSTED_OUTPUT_CLOSE}"
+    elif name == "run_command":
+        # S4: whatever the command printed is untrusted data - an injection can
+        # hide behind any command, not only the content readers. Harness
+        # messages (an error, a cancellation) are the agent's own words and
+        # never ran, so they stay unwrapped.
+        if not reliability.result_is_error(out):
+            guard.mark(state, str(args.get("command")), "command", out)
+            out = f"{_UNTRUSTED_OUTPUT_OPEN}\n{out}\n{_UNTRUSTED_OUTPUT_CLOSE}"
     return out
 
 

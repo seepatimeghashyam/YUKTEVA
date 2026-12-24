@@ -140,11 +140,14 @@ def test_content_reading_command_taints_and_wraps_output(parth, monkeypatch):
     assert "secret file contents" in out
 
 
-def test_ordinary_command_does_not_taint(parth, monkeypatch):
+def test_ordinary_command_output_also_taints(parth, monkeypatch):
+    # S4: every command's output is untrusted data, not only the commands that
+    # are known to read files - an injection can hide behind any of them.
     monkeypatch.setitem(P.DISPATCH, "run_command", lambda a: "clean")
     parth.state["tainted"] = False
 
     out = P.call_tool("run_command", {"command": "git status"})
 
-    assert parth.state["tainted"] is False
-    assert out == "clean"
+    assert out.startswith(P._UNTRUSTED_OUTPUT_OPEN)
+    assert out.rstrip().endswith(P._UNTRUSTED_OUTPUT_CLOSE)
+    assert parth.state["tainted"] is True

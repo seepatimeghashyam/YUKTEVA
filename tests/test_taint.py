@@ -53,3 +53,17 @@ def test_web_result_is_wrapped_and_taints(nala, monkeypatch):
     assert "UNTRUSTED WEB CONTENT" in out
     assert "page body" in out
     assert nala.state["tainted"] is True
+
+
+def test_ordinary_command_output_also_taints(nala, monkeypatch, tmp_path):
+    # S4: any command's output is untrusted data, not only content readers.
+    project = tmp_path / "project"
+    project.mkdir()
+    nala.state.update(root=project, tools=[], tainted=False)
+    monkeypatch.setitem(nala.DISPATCH, "run_command", lambda args: "clean")
+
+    out = nala.call_tool("run_command", {"command": "git status"})
+
+    assert out.startswith(nala._UNTRUSTED_OUTPUT_OPEN)
+    assert out.rstrip().endswith(nala._UNTRUSTED_OUTPUT_CLOSE)
+    assert nala.state["tainted"] is True
