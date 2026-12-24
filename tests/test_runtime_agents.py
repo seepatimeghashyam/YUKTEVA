@@ -122,6 +122,87 @@ def test_conversation_store_persists_atomically_and_derives_from_journal(tmp_pat
     assert list((journal_file.parent).glob("conversations.json.corrupt-*"))
 
 
+def test_conversation_store_retries_transient_read_error(tmp_path, monkeypatch):
+    path = tmp_path / "conversations.json"
+    store = ConversationStore(path)
+    created = store.create_conversation("parth", "Keep me")
+    original_read = Path.read_text
+    attempts = {"n": 0}
+
+    def flaky_read(self, *args, **kwargs):
+        if Path(self) == path:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise PermissionError("temporarily locked")
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+    monkeypatch.setattr("runtime.agents_backend.time.sleep", lambda _seconds: None)
+    reloaded = ConversationStore(path)
+    assert [c["id"] for c in reloaded.list_conversations()] == [created["id"]]
+    assert attempts["n"] >= 2
+    assert reloaded.warnings == []
+
+
+def test_conversation_store_permanent_read_error_does_not_quarantine_or_overwrite(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "conversations.json"
+    original = '{"version": 1, "generation": 3, "conversations": {}}'
+    path.write_text(original, encoding="utf-8")
+    original_read = Path.read_text
+
+    def denied_read(self, *args, **kwargs):
+        if Path(self) == path:
+            raise PermissionError("locked by another process")
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied_read)
+    monkeypatch.setattr("runtime.agents_backend.time.sleep", lambda _seconds: None)
+    store = ConversationStore(path)
+    assert store.list_conversations() == []
+    assert path.is_file()
+    assert original_read(path, encoding="utf-8") == original
+    assert not list(tmp_path.glob("conversations.json.corrupt-*"))
+    assert any("Could not read conversations" in w for w in store.warnings)
+
+    with pytest.raises(BackendUnavailable):
+        store.create_conversation("parth", "Must not replace the old store")
+    assert original_read(path, encoding="utf-8") == original
+    assert any("Could not read conversations" in w for w in store.warnings)
+
+
+def test_conversation_store_failed_save_keeps_old_file_and_warns_in_health(
+    tmp_path, monkeypatch
+):
+    import runtime.agents_backend as agents_backend
+
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    path = journal.parent / "conversations.json"
+    backend = AgentsBackend(journal_file=journal)
+    created = backend.create_conversation("parth", "First")
+    original = path.read_bytes()
+    original_replace = agents_backend.os.replace
+
+    def fail_store_replace(src, dst):
+        if Path(dst) == path and ".tmp-" in Path(src).name:
+            raise PermissionError("store is read-only")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(agents_backend.os, "replace", fail_store_replace)
+    with pytest.raises(BackendUnavailable):
+        backend.create_conversation("parth", "Second")
+
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("conversations.json.tmp-*"))
+    warnings = backend.runtime_warnings()
+    assert any("Could not persist conversations" in w for w in warnings)
+    service = RuntimeService(backend=backend, journal_file=journal)
+    assert service.health()["warnings"] == warnings
+    reloaded = ConversationStore(path)
+    assert [c["id"] for c in reloaded.list_conversations()] == [created["id"]]
+
+
 def test_conversation_store_persists_untrusted_provenance_records(tmp_path):
     path = tmp_path / "conversations.json"
     store = ConversationStore(path)

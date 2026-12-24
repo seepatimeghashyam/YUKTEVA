@@ -416,6 +416,8 @@ class ConversationStore:
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {"version": 1, "conversations": {}}
         self._generation = 0
+        self.warnings: list[str] = []
+        self._unreadable = False
         self._inflight: dict[str, dict[str, Any]] = {}
         self._inflight_dirty = False
         self._last_inflight_save = float("-inf")
@@ -424,6 +426,26 @@ class ConversationStore:
             _prune_deleted_backups(self.path.parent / "deleted_conversations")
         except Exception:
             pass
+
+    READ_ATTEMPTS = 3
+    READ_RETRY_DELAY_SECONDS = 0.05
+
+    def _warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def _read_store_text(self) -> str:
+        """Read the durable store, retrying only transient OSError failures."""
+        last: Optional[OSError] = None
+        for attempt in range(self.READ_ATTEMPTS):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except OSError as exc:
+                last = exc
+                if attempt + 1 < self.READ_ATTEMPTS:
+                    time.sleep(self.READ_RETRY_DELAY_SECONDS)
+        assert last is not None
+        raise last
 
     def _inflight_path(self) -> Path:
         return self.path.with_name(f"{self.path.name}.inflight")
@@ -494,9 +516,24 @@ class ConversationStore:
             if not self.path.exists():
                 self._discard_inflight_locked()
                 return
+            try:
+                text = self._read_store_text()
+            except OSError as exc:
+                # A permission/IO failure is not corruption: keep the durable
+                # file byte-for-byte and refuse to overwrite it later instead
+                # of quarantining data we could not even read.
+                self._unreadable = True
+                self._generation = 0
+                self._data = {"version": 1, "conversations": {}}
+                self._warn(
+                    f"Could not read conversations: {exc}. The existing store "
+                    "was left untouched and will not be overwritten."
+                )
+                self._discard_inflight_locked()
+                return
             loaded = False
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = json.loads(text)
                 conversations = raw.get("conversations") if isinstance(raw, dict) else None
                 if not isinstance(conversations, dict):
                     raise ValueError("conversations must be an object")
@@ -511,15 +548,28 @@ class ConversationStore:
                 self._data = {"version": 1, "conversations": conversations}
                 loaded = True
             except Exception:
-                # Keep the unreadable file for inspection and start clean rather
-                # than crashing the whole runtime on startup.
+                # True corruption: quarantine the original bytes for inspection
+                # and start clean rather than crashing the whole runtime.
+                backup = None
                 try:
                     backup = self.path.with_name(
-                        f"{self.path.name}.corrupt-{int(time.time())}"
+                        f"{self.path.name}.corrupt-{int(time.time())}-"
+                        f"{uuid.uuid4().hex[:8]}"
                     )
                     self.path.replace(backup)
                 except OSError:
-                    pass
+                    backup = None
+                if backup is not None:
+                    self._warn(
+                        f"The conversation store was malformed and has been "
+                        f"quarantined as {backup.name}."
+                    )
+                else:
+                    self._unreadable = True
+                    self._warn(
+                        "The conversation store was malformed and could not be "
+                        "quarantined; it was left untouched."
+                    )
                 self._generation = 0
                 self._data = {"version": 1, "conversations": {}}
             if not loaded:
@@ -567,6 +617,12 @@ class ConversationStore:
         return changed
 
     def _save_locked(self) -> None:
+        if self._unreadable:
+            raise BackendUnavailable(
+                "Could not persist conversations: the store could not be read, "
+                "so it was left untouched rather than overwritten.",
+                "store_error",
+            )
         temp: Optional[Path] = None
         next_generation = self._generation + 1
         try:
@@ -594,6 +650,10 @@ class ConversationStore:
                     temp.unlink(missing_ok=True)
                 except OSError:
                     pass
+            self._warn(
+                f"Could not persist conversations: {exc}. The previous store "
+                "file was left intact."
+            )
             raise BackendUnavailable(
                 f"Could not persist conversations: {exc}", "store_error"
             ) from exc
