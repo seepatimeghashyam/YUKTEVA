@@ -2,6 +2,8 @@
 
 import base64
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -232,3 +234,181 @@ def test_transcribe_never_raises_on_engine_error(monkeypatch):
     text, err = stt.transcribe("clip.webm")
 
     assert text == "" and "decoder exploded" in err
+
+
+def test_idle_seconds_reads_env_and_disables(monkeypatch):
+    monkeypatch.delenv("PARTH_STT_IDLE_SECONDS", raising=False)
+    assert stt.idle_seconds() == 300.0
+
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", " 12.5 ")
+    assert stt.idle_seconds() == 12.5
+
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "0")
+    assert stt.idle_seconds() == 0.0
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "-5")
+    assert stt.idle_seconds() == 0.0
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "not-a-number")
+    assert stt.idle_seconds() == 300.0
+
+
+def test_unload_if_idle_unloads_after_timeout_and_preserves_cuda_flag(monkeypatch):
+    fake_model = object()
+    monkeypatch.setattr(stt, "_model", fake_model)
+    monkeypatch.setattr(stt, "_model_device", "cuda")
+    monkeypatch.setattr(stt, "_last_used", 100.0)
+    monkeypatch.setattr(stt, "_cuda_failed", True)
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "60")
+
+    assert stt.unload_if_idle(now=130.0) is False
+    assert stt._model is fake_model
+    assert stt.unload_if_idle(now=161.0) is True
+    assert stt._model is None
+    assert stt._model_device == ""
+    assert stt._cuda_failed is True
+
+
+def test_unload_if_idle_is_disabled_when_setting_is_zero(monkeypatch):
+    fake_model = object()
+    monkeypatch.setattr(stt, "_model", fake_model)
+    monkeypatch.setattr(stt, "_last_used", 0.0)
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "0")
+
+    assert stt.unload_if_idle(now=10**9) is False
+    assert stt._model is fake_model
+
+
+def test_mark_used_reschedules_the_idle_timer(monkeypatch):
+    created = []
+
+    class FakeTimer:
+        def __init__(self, interval, fn, *args, **kwargs):
+            self.interval = interval
+            self.fn = fn
+            self.daemon = False
+            self.cancelled = False
+            self.started = False
+            created.append(self)
+
+        def start(self):
+            self.started = True
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(stt.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(stt, "_model", object())
+    monkeypatch.setattr(stt, "_idle_timer", None)
+    monkeypatch.setattr(stt, "_last_used", 0.0)
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "30")
+
+    stt._mark_used()
+    first = created[-1]
+    assert first.interval == 30
+    assert first.started is True
+    assert first.daemon is True
+    assert stt._idle_timer is first
+    assert stt._last_used > 0
+
+    stt._mark_used()
+    second = created[-1]
+    assert first.cancelled is True
+    assert second is not first
+    assert second.started is True
+    assert stt._idle_timer is second
+
+
+def test_transcribe_schedules_idle_unload_even_when_inference_fails(monkeypatch):
+    timers = []
+
+    class FakeTimer:
+        def __init__(self, interval, fn, *args, **kwargs):
+            self.interval = interval
+            self.fn = fn
+            self.daemon = False
+            self.started = False
+            timers.append(self)
+
+        def start(self):
+            self.started = True
+
+        def cancel(self):
+            pass
+
+    class BadModel:
+        def transcribe(self, path, **kw):
+            raise RuntimeError("decoder exploded")
+
+    model = BadModel()
+    monkeypatch.setattr(stt.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(stt, "_model", model)
+    monkeypatch.setattr(stt, "_idle_timer", None)
+    monkeypatch.setattr(stt, "_last_used", 0.0)
+    monkeypatch.setattr(stt, "available", lambda: True)
+    monkeypatch.setattr(stt, "_load", lambda: (model, "cpu"))
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "30")
+
+    text, err = stt.transcribe("clip.webm")
+
+    assert text == "" and "decoder exploded" in err
+    assert timers and timers[-1].started is True
+    assert stt._last_used > 0
+
+
+def test_unload_if_idle_waits_for_a_running_transcription(monkeypatch):
+    clock = {"now": 100.0}
+    timers = []
+
+    class FakeTimer:
+        def __init__(self, interval, fn, *args, **kwargs):
+            self.interval = interval
+            self.daemon = False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowModel:
+        def transcribe(self, path, **kw):
+            started.set()
+            release.wait(2.0)
+            return iter([SimpleNamespace(text="hello")]), None
+
+    model = SlowModel()
+    monkeypatch.setattr(stt.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(stt, "_now", lambda: clock["now"])
+    monkeypatch.setattr(stt, "_model", model)
+    monkeypatch.setattr(stt, "_model_device", "cpu")
+    monkeypatch.setattr(stt, "_idle_timer", None)
+    monkeypatch.setattr(stt, "_last_used", 100.0)
+    monkeypatch.setattr(stt, "available", lambda: True)
+    monkeypatch.setattr(stt, "_load", lambda: (model, "cpu"))
+    monkeypatch.setenv("PARTH_STT_IDLE_SECONDS", "5")
+
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(r=stt.transcribe("clip.webm")))
+    worker.start()
+    assert started.wait(2.0)
+
+    idle_result = {}
+    checker = threading.Thread(
+        target=lambda: idle_result.update(v=stt.unload_if_idle(now=107.0))
+    )
+    checker.start()
+    time.sleep(0.05)
+    assert stt._model is model
+    assert checker.is_alive()
+
+    clock["now"] = 105.0
+    release.set()
+    worker.join(2.0)
+    checker.join(2.0)
+
+    assert result["r"] == ("hello", "")
+    assert idle_result["v"] is False
+    assert stt._model is model

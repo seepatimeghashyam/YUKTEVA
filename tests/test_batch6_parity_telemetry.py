@@ -274,6 +274,19 @@ def test_build_usage_adds_timing_only_when_the_model_reports_it():
     assert "prompt_eval_duration_ms" not in zero
     assert "tokens_per_second" not in zero
 
+    multi = _build_usage(
+        prompt_tokens=100,
+        prompt_tokens_total=260,
+        completion_tokens=20,
+        context_limit=1000,
+        estimated=False,
+        model="m",
+    )
+    assert multi is not None
+    assert multi["prompt_tokens"] == 100
+    assert multi["prompt_tokens_total"] == 260
+    assert "prompt_tokens_total" not in base
+
 
 def test_cancel_aware_client_accumulates_non_stream_timing():
     class Client:
@@ -291,6 +304,7 @@ def test_cancel_aware_client_accumulates_non_stream_timing():
     wrapped.chat(model="m", messages=[])
     assert wrapped.calls == 2
     assert wrapped.total_eval_tokens == 10
+    assert wrapped.total_prompt_tokens == 20
     assert wrapped.total_eval_duration_ns == 800_000_000
     assert wrapped.total_prompt_eval_duration_ns == 200_000_000
 
@@ -345,6 +359,7 @@ def test_real_nala_turn_sums_eval_timing_across_tool_loop(tmp_path, monkeypatch)
     usage = result.usage
     assert usage is not None
     assert usage["prompt_tokens"] == 15
+    assert usage["prompt_tokens_total"] == 25
     assert usage["completion_tokens"] == 10
     assert usage["estimated"] is False
     assert usage["eval_duration_ms"] == 500
@@ -370,6 +385,7 @@ def test_nala_tokens_slash_reports_generation_speed(nala, monkeypatch, capsys):
 def test_protocol_import_preserves_valid_timing_usage_fields():
     raw = {
         "prompt_tokens": 12,
+        "prompt_tokens_total": 42,
         "completion_tokens": 6,
         "context_limit": 1000,
         "estimated": False,
@@ -380,6 +396,7 @@ def test_protocol_import_preserves_valid_timing_usage_fields():
     }
     usage = _import_usage(raw)
     assert usage is not None
+    assert usage["prompt_tokens_total"] == 42
     assert usage["eval_duration_ms"] == 500
     assert usage["prompt_eval_duration_ms"] == 250
     assert usage["tokens_per_second"] == 12.0
@@ -387,6 +404,7 @@ def test_protocol_import_preserves_valid_timing_usage_fields():
     bad = _import_usage(
         {
             "prompt_tokens": 12,
+            "prompt_tokens_total": -5,
             "completion_tokens": 6,
             "context_limit": 1000,
             "eval_duration_ms": -1,
@@ -395,6 +413,7 @@ def test_protocol_import_preserves_valid_timing_usage_fields():
         }
     )
     assert bad is not None
+    assert "prompt_tokens_total" not in bad
     assert "eval_duration_ms" not in bad
     assert "prompt_eval_duration_ms" not in bad
     assert "tokens_per_second" not in bad

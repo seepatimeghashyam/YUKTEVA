@@ -203,6 +203,16 @@ def _import_usage(raw: Any) -> Optional[dict[str, Any]]:
     model = raw.get("model")
     if isinstance(model, str) and model.strip():
         usage["model"] = model.strip()[:200]
+    # Cumulative prompt count across model calls in one turn (optional).
+    total_raw = raw.get("prompt_tokens_total")
+    if (
+        isinstance(total_raw, (int, float))
+        and not isinstance(total_raw, bool)
+        and total_raw == total_raw
+        and total_raw not in (float("inf"), float("-inf"))
+        and total_raw >= 0
+    ):
+        usage["prompt_tokens_total"] = max(prompt, int(round(float(total_raw))))
     # Additive telemetry (optional): keep it when valid so imported history
     # does not silently drop eval timing fields.
     for key in ("eval_duration_ms", "prompt_eval_duration_ms", "tokens_per_second"):

@@ -203,6 +203,7 @@ class _CancelAwareStream:
         self._cancel = cancel_event
         self._owner = owner
         self._last_eval = 0
+        self._last_prompt = 0
         self._last_eval_duration_ns = 0
         self._last_prompt_duration_ns = 0
         self._closed = False
@@ -221,6 +222,9 @@ class _CancelAwareStream:
                 if self._last_eval:
                     self._owner.total_eval_tokens += self._last_eval
                     self._last_eval = 0
+                if self._last_prompt:
+                    self._owner.total_prompt_tokens += self._last_prompt
+                    self._last_prompt = 0
                 if self._last_eval_duration_ns:
                     self._owner.total_eval_duration_ns += self._last_eval_duration_ns
                     self._last_eval_duration_ns = 0
@@ -235,6 +239,12 @@ class _CancelAwareStream:
         if eval_count:
             try:
                 self._last_eval = int(eval_count)
+            except (TypeError, ValueError):
+                pass
+        prompt_count = getattr(chunk, "prompt_eval_count", None)
+        if prompt_count:
+            try:
+                self._last_prompt = int(prompt_count)
             except (TypeError, ValueError):
                 pass
         eval_duration = getattr(chunk, "eval_duration", None)
@@ -274,6 +284,7 @@ class _CancelAwareClient:
         self._cancel = cancel_event
         self.calls = 0
         self.total_eval_tokens = 0
+        self.total_prompt_tokens = 0
         self.total_eval_duration_ns = 0
         self.total_prompt_eval_duration_ns = 0
 
@@ -288,6 +299,12 @@ class _CancelAwareClient:
         if eval_count:
             try:
                 self.total_eval_tokens += int(eval_count)
+            except (TypeError, ValueError):
+                pass
+        prompt_count = getattr(result, "prompt_eval_count", None)
+        if prompt_count:
+            try:
+                self.total_prompt_tokens += int(prompt_count)
             except (TypeError, ValueError):
                 pass
         eval_duration = getattr(result, "eval_duration", None)
@@ -954,6 +971,7 @@ class ConversationStore:
 
     MAX_TOOL_NOTES_CHARS = 8000
     MAX_TOOL_NOTE_CHARS = 900
+    MAX_READ_STAMPS = 128
 
     def append_tool_notes(self, conversation_id: str, notes: list[str]) -> None:
         """Keep compact tool-result digests so later turns can reuse evidence."""
@@ -964,6 +982,8 @@ class ConversationStore:
                 continue
             if len(text) > self.MAX_TOOL_NOTE_CHARS:
                 text = text[: self.MAX_TOOL_NOTE_CHARS] + "...[trimmed]"
+            if cleaned and cleaned[-1] == text:
+                continue
             cleaned.append(text)
         if not cleaned:
             return
@@ -974,7 +994,21 @@ class ConversationStore:
             stored = conv.get("tool_notes")
             if not isinstance(stored, list):
                 stored = []
-            stored.extend(cleaned)
+            for text in cleaned:
+                read_key = _read_note_path(text)
+                kept = []
+                for item in stored:
+                    existing = str(item or "")
+                    if existing == text:
+                        continue
+                    old_key = _read_note_path(existing)
+                    if read_key and old_key and (
+                        _norm_path_text(read_key) == _norm_path_text(old_key)
+                    ):
+                        continue
+                    kept.append(item)
+                stored = kept
+                stored.append(text)
             total = sum(len(str(item)) + 1 for item in stored)
             while total > self.MAX_TOOL_NOTES_CHARS and len(stored) > 1:
                 total -= len(str(stored.pop(0))) + 1
@@ -990,6 +1024,46 @@ class ConversationStore:
             if not isinstance(notes, list):
                 return []
             return [str(item) for item in notes if isinstance(item, str) and item.strip()]
+
+    def record_read_stamps(
+        self, conversation_id: str, stamps: dict[str, str]
+    ) -> None:
+        """Remember (path -> stat stamp) for unchanged reads in this conversation."""
+        cleaned = {
+            str(path or "").strip(): str(stamp or "").strip()
+            for path, stamp in (stamps or {}).items()
+            if str(path or "").strip() and str(stamp or "").strip()
+        }
+        if not cleaned:
+            return
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return
+            stored = conv.get("read_stamps")
+            if not isinstance(stored, dict):
+                stored = {}
+            for path, stamp in cleaned.items():
+                stored.pop(path, None)
+                stored[path] = stamp
+            while len(stored) > self.MAX_READ_STAMPS:
+                stored.pop(next(iter(stored)))
+            conv["read_stamps"] = stored
+            self._save_locked()
+
+    def read_stamps(self, conversation_id: str) -> dict[str, str]:
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return {}
+            stamps = conv.get("read_stamps")
+            if not isinstance(stamps, dict):
+                return {}
+            return {
+                str(path): str(stamp)
+                for path, stamp in stamps.items()
+                if isinstance(path, str) and isinstance(stamp, str)
+            }
 
     def _find_conversation_locked(self, conversation_id: str) -> dict[str, Any]:
         conv = self._data["conversations"].get(conversation_id)
@@ -1635,6 +1709,129 @@ def _effective_context_limit(agent: Any) -> int:
         return 0
 
 
+def _recovery_notice(P: Any, _conversation_id: str = "") -> tuple[str, str]:
+    """Return (context note, status text) for unfinished prior side effects."""
+    try:
+        getter = getattr(getattr(P, "reliability", None), "recovery_info", None)
+        info = getter() if callable(getter) else None
+    except Exception:
+        return "", ""
+    if not isinstance(info, dict):
+        return "", ""
+    rows = [row for row in (info.get("unfinished") or []) if isinstance(row, dict)]
+    uncertain = [
+        str(key) for key in (info.get("uncertain_this_process") or []) if key
+    ]
+    if not rows and not uncertain:
+        return "", ""
+    lines = []
+    for row in rows[:10]:
+        operation = row.get("operation") or "operation"
+        outcome = row.get("outcome") or row.get("status") or "unfinished"
+        kind = row.get("kind") or "?"
+        ref = row.get("argument_ref") or ""
+        detail = f"- {operation} [{kind}] outcome={outcome}"
+        if ref:
+            detail += f" ref={ref}"
+        lines.append(detail)
+    if len(rows) > 10:
+        lines.append(f"- ... {len(rows) - 10} more unfinished operation(s)")
+    for key in uncertain[:10]:
+        lines.append(f"- outcome_unknown in this process: {key}")
+    if len(uncertain) > 10:
+        lines.append(f"- ... {len(uncertain) - 10} more uncertain operation(s)")
+    note = (
+        "[RECOVERY - unfinished side effect(s) from an earlier interrupted turn]\n"
+        + "\n".join(lines)
+        + "\nDo not replay these operations automatically. Inspect them with "
+        "/recovery and confirm with the user whether the side effect actually "
+        "happened before trying again."
+    )
+    status = str(info.get("message") or "unfinished operation(s) need review")
+    return note, f"recovery: {status}"
+
+
+def _read_file_stamp(P: Any, raw_path: Any) -> tuple[str, str]:
+    """Return (resolved path key, size:mtime_ns stamp) for an existing file."""
+    try:
+        resolved = P.resolve(raw_path)
+        stat = resolved.stat()
+        if not resolved.is_file():
+            return "", ""
+        return str(resolved), f"{stat.st_size}:{stat.st_mtime_ns}"
+    except Exception:
+        return "", ""
+
+
+_READ_NOTE_DOUBLED_RX = re.compile(r"^(\[read_file\])(?:\s+\1)+")
+
+
+def _norm_path_text(value: Any) -> str:
+    """Normalise a path for exact header comparison (case per platform)."""
+    text = " ".join(str(value or "").strip().split())
+    if not text:
+        return ""
+    return os.path.normcase(os.path.normpath(text))
+
+
+def _read_note_path(note: Any) -> str:
+    """Extract `path=...` from a `[read_file]` note header, or ''."""
+    text = str(note or "").strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip()
+    first = _READ_NOTE_DOUBLED_RX.sub(r"\1", first)
+    if not first.startswith("[read_file]"):
+        return ""
+    rest = first[len("[read_file]"):].strip()
+    if not rest.startswith("path="):
+        return ""
+    value = rest[len("path="):]
+    for key in ("folder", "query", "url", "command"):
+        marker = f" {key}="
+        cut = value.find(marker)
+        if cut != -1:
+            value = value[:cut]
+    return value.strip()
+
+
+def _path_text_matches(note_path: str, candidates: set[str]) -> bool:
+    target = _norm_path_text(note_path)
+    if not target:
+        return False
+    for candidate in candidates:
+        if target == candidate:
+            return True
+        if "..." in target:
+            left, right = target.split("...", 1)
+            if left and right and candidate.startswith(left) and candidate.endswith(right):
+                return True
+    return False
+
+
+def _prior_read_note(notes: list[str], raw_path: Any, resolved: str) -> str:
+    """Find the newest earlier read_file note that matches this path."""
+    needles = {
+        _norm_path_text(raw_path),
+        _norm_path_text(resolved),
+    }
+    needles.discard("")
+    if not needles:
+        return ""
+    for note in reversed(list(notes or [])):
+        text = str(note or "").strip()
+        if not text:
+            continue
+        note_path = _read_note_path(text)
+        if not note_path:
+            continue
+        if _path_text_matches(note_path, needles):
+            if "...[trimmed]" in text:
+                return ""
+            return text
+    return ""
+
+
 def _build_usage(
     *,
     prompt_tokens: int,
@@ -1642,6 +1839,7 @@ def _build_usage(
     context_limit: int,
     estimated: bool,
     model: str,
+    prompt_tokens_total: Optional[int] = None,
     eval_duration_ms: Optional[float] = None,
     prompt_eval_duration_ms: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
@@ -1649,6 +1847,10 @@ def _build_usage(
         prompt = max(0, int(prompt_tokens or 0))
         completion = max(0, int(completion_tokens or 0))
         limit = max(0, int(context_limit or 0))
+        prompt_total = (
+            None if prompt_tokens_total is None
+            else max(0, int(prompt_tokens_total or 0))
+        )
     except (TypeError, ValueError):
         return None
     if limit <= 0:
@@ -1662,6 +1864,10 @@ def _build_usage(
         "estimated": bool(estimated),
         "model": str(model or ""),
     }
+    if prompt_total is not None:
+        # prompt_tokens is the latest real call's context occupancy; this
+        # additive field is the sum of every real prompt count in the turn.
+        usage["prompt_tokens_total"] = max(prompt, prompt_total)
     if eval_duration_ms is not None:
         try:
             eval_ms = max(0.0, float(eval_duration_ms))
@@ -2816,6 +3022,12 @@ class AgentsBackend(RuntimeBackend):
             if request.is_cancelled():
                 raise TurnCancelled()
 
+        recovery_note, recovery_status = _recovery_notice(
+            P, str(getattr(request, "conversation_id", "") or "")
+        )
+        if recovery_status:
+            on_status(recovery_status)
+
         def run_tool(name: str, args: Any) -> Any:
             check_cancel()
             call_id = f"call-{uuid.uuid4().hex[:16]}"
@@ -2866,6 +3078,11 @@ class AgentsBackend(RuntimeBackend):
 
         trace: list[dict[str, Any]] = []
         turn_notes: list[str] = []
+        try:
+            prior_stamps = self.store.read_stamps(request.conversation_id)
+        except Exception:
+            prior_stamps = {}
+        new_stamps: dict[str, str] = {}
         final_text, seen = "", {}
         final_truncated = False
         settled: list[str] = []
@@ -2874,17 +3091,23 @@ class AgentsBackend(RuntimeBackend):
         streamed = [False]
         usage_tracker: dict[str, Any] = {
             "prompt_tokens": 0,
+            "prompt_tokens_total": 0,
             "completion_tokens": 0,
-            "estimated": True,
+            "estimated": False,
             "last_messages": msgs,
         }
 
         def record_call_usage(prompt_count: int, eval_count: int) -> None:
             if prompt_count:
-                usage_tracker["prompt_tokens"] = int(prompt_count)
-                usage_tracker["estimated"] = False
+                count = int(prompt_count)
+                usage_tracker["prompt_tokens"] = count
+                usage_tracker["prompt_tokens_total"] += count
+            else:
+                usage_tracker["estimated"] = True
             if eval_count:
                 usage_tracker["completion_tokens"] += int(eval_count)
+            else:
+                usage_tracker["estimated"] = True
 
         policy = P.TurnPolicy(
             request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on, ledger=ledger
@@ -2916,6 +3139,11 @@ class AgentsBackend(RuntimeBackend):
                 ctx = P.context_message(cont, summary, ledger, tool_notes=prior_notes)
                 if study_text:
                     ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
+                if recovery_note:
+                    ctx = {
+                        "role": "system",
+                        "content": ctx["content"] + "\n\n" + recovery_note,
+                    }
                 call = P.fit_for_call(cont, sys_text, ctx["content"])
                 push("\n\n")
                 piece: list[str] = []
@@ -2958,6 +3186,66 @@ class AgentsBackend(RuntimeBackend):
                 on_status("reply was long - still writing...")
             return text
 
+        def answer_from_gathered_results() -> str:
+            """After the tool-round budget, ask for a final answer without tools."""
+            check_cancel()
+            on_status("answering from the tool results...")
+            sys_text = P.system_prompt()
+            ctx = P.context_message(msgs, summary, ledger, tool_notes=prior_notes)
+            if study_text:
+                ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
+            if recovery_note:
+                ctx = {
+                    "role": "system",
+                    "content": ctx["content"] + "\n\n" + recovery_note,
+                }
+            limit_note = (
+                "[TOOL LIMIT] You have reached the tool-step limit for this turn. "
+                "Do not call any more tools. Answer the user's request now using "
+                "only the tool results and conversation above. If a needed detail "
+                "is missing, say so plainly instead of guessing."
+            )
+            ctx = {"role": "system", "content": ctx["content"] + "\n\n" + limit_note}
+            call_msgs = P.fit_for_call(msgs, sys_text, ctx["content"])
+            full_call = [{"role": "system", "content": sys_text}] + call_msgs + [ctx]
+            usage_tracker["last_messages"] = full_call
+            parts: list[str] = []
+            call_prompt = 0
+            call_eval = 0
+            try:
+                for chunk in P.chat_stream(
+                    think=False,
+                    model=P.state["model"],
+                    messages=full_call,
+                    tools=None,
+                    keep_alive=_parth_keep_alive(P),
+                    options={
+                        "num_ctx": P.state["ctx"],
+                        "temperature": P.TEMPERATURE,
+                        "num_predict": P.MAX_REPLY_TOKENS,
+                    },
+                ):
+                    check_cancel()
+                    m = chunk.message
+                    if m and getattr(m, "content", None):
+                        parts.append(m.content)
+                    if getattr(chunk, "prompt_eval_count", None):
+                        P.state["prompt_tokens"] = chunk.prompt_eval_count
+                        P.state["usage_estimated"] = False
+                        call_prompt = int(chunk.prompt_eval_count)
+                    if getattr(chunk, "eval_count", None):
+                        P.state["eval_tokens"] = chunk.eval_count
+                        call_eval = int(chunk.eval_count)
+            except TurnCancelled:
+                raise
+            except Exception:
+                return ""
+            record_call_usage(call_prompt, call_eval)
+            text = "".join(parts).strip()
+            return re.sub(
+                r"<tool_response>.*?(?:</tool_response>|$)", "", text, flags=re.DOTALL
+            ).strip()
+
         for round_no in range(P.MAX_TOOL_ROUNDS):
             check_cancel()
             if round_no and streamed[0]:
@@ -2966,6 +3254,11 @@ class AgentsBackend(RuntimeBackend):
             ctx = P.context_message(msgs, summary, ledger, tool_notes=prior_notes)
             if study_text:
                 ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
+            if recovery_note:
+                ctx = {
+                    "role": "system",
+                    "content": ctx["content"] + "\n\n" + recovery_note,
+                }
             if not tools_on:
                 ctx = {
                     "role": "system",
@@ -3071,25 +3364,86 @@ class AgentsBackend(RuntimeBackend):
                 check_cancel()
                 sig = (name, json.dumps(args, sort_keys=True, default=str))
                 seen[sig] = seen.get(sig, 0) + 1
+                resolved_path, file_stamp = "", ""
+                reused_note = ""
+                if (
+                    name == "read_file"
+                    and isinstance(args, dict)
+                    and args.get("path")
+                ):
+                    resolved_path, file_stamp = _read_file_stamp(P, args["path"])
+                    if file_stamp and prior_stamps.get(resolved_path) == file_stamp:
+                        reused_note = _prior_read_note(
+                            prior_notes or [], args.get("path"), resolved_path
+                        )
                 if seen[sig] >= 2:
                     result: Any = P.DUPLICATE_CALL
+                elif reused_note:
+                    result = P.label_result(
+                        name,
+                        args,
+                        "Already read earlier in this conversation and the file has "
+                        "not changed. Reuse the earlier [EARLIER TOOL RESULTS] note "
+                        "instead of re-reading it.",
+                    )
+                    result, turn_chars = P.trim_tool_output(result, turn_chars)
+                    P.note_tool_evidence(name, args, reused_note, ledger)
+                    policy.tool_ran(name, args)
+                    call_id = f"call-{uuid.uuid4().hex[:16]}"
+                    request.emit_tool_call(call_id, str(name), _safe_args(args))
+                    status = "error" if _is_tool_error(result) else "done"
+                    first = next(
+                        (ln for ln in str(result).splitlines() if ln.strip()), ""
+                    )
+                    request.emit_tool_result(
+                        call_id, str(name), status, _trace_line(first, 240)
+                    )
                 else:
                     result = P.label_result(name, args, run_tool(name, args))
                     result, turn_chars = P.trim_tool_output(result, turn_chars)
                     P.note_tool_evidence(name, args, result, ledger)
                     policy.tool_ran(name, args)
                     note_text = str(result).strip()
+                    note_trimmed = (
+                        len(note_text) > ConversationStore.MAX_TOOL_NOTE_CHARS
+                    )
+                    if note_trimmed:
+                        note_text = (
+                            note_text[: ConversationStore.MAX_TOOL_NOTE_CHARS]
+                            + "...[trimmed]"
+                        )
+                    if name == "read_file" and file_stamp and not note_trimmed:
+                        try:
+                            read_state = P.read_status(result)[0]
+                        except Exception:
+                            read_state = ""
+                        if read_state in ("full", "empty"):
+                            new_stamps[resolved_path] = file_stamp
                     if note_text:
-                        if len(note_text) > 700:
-                            note_text = note_text[:700] + "...[trimmed]"
-                        turn_notes.append(f"[{name}] {note_text}")
+                        turn_notes.append(note_text)
                 first = next((ln for ln in str(result).splitlines() if ln.strip()), "")
                 trace.append({"tool": name, "result": _trace_line(first)})
                 msgs.append({"role": "tool", "tool_name": name, "content": str(result)})
 
-        if turn_notes:
+        limit_answered = False
+        if trace and not answered:
+            limit_text = answer_from_gathered_results()
+            check_cancel()
+            if limit_text:
+                final_text = limit_text
+                final_truncated = False
+                limit_answered = True
+
+        if turn_notes or new_stamps:
             try:
-                self.store.append_tool_notes(request.conversation_id, turn_notes)
+                if turn_notes:
+                    self.store.append_tool_notes(
+                        getattr(request, "conversation_id", ""), turn_notes
+                    )
+                if new_stamps:
+                    self.store.record_read_stamps(
+                        getattr(request, "conversation_id", ""), new_stamps
+                    )
             except Exception:
                 pass
         check_cancel()
@@ -3099,6 +3453,8 @@ class AgentsBackend(RuntimeBackend):
                 msgs.append({"role": "assistant", "content": final_text})
                 if "repeat_stop" in settled:
                     on_status("stopped a repeated answer")
+            if limit_answered and final_text:
+                push(final_text)
         if (
             answered
             and final_truncated
@@ -3117,12 +3473,15 @@ class AgentsBackend(RuntimeBackend):
         else:
             reply = "(The model returned no answer. Try again, or switch thinking off and resend.)"
         if not usage_tracker["prompt_tokens"]:
-            usage_tracker["prompt_tokens"] = _estimate_prompt_tokens(
-                usage_tracker["last_messages"]
-            )
+            estimated_prompt = _estimate_prompt_tokens(usage_tracker["last_messages"])
+            usage_tracker["prompt_tokens"] = estimated_prompt
+            if not usage_tracker["prompt_tokens_total"]:
+                usage_tracker["prompt_tokens_total"] = estimated_prompt
             usage_tracker["estimated"] = True
+        P.state["usage_estimated"] = bool(usage_tracker["estimated"])
         usage = _build_usage(
             prompt_tokens=usage_tracker["prompt_tokens"],
+            prompt_tokens_total=usage_tracker["prompt_tokens_total"],
             completion_tokens=usage_tracker["completion_tokens"],
             context_limit=_effective_context_limit(P),
             estimated=bool(usage_tracker["estimated"]),
@@ -3373,8 +3732,13 @@ class AgentsBackend(RuntimeBackend):
                     + 600
                 )
                 usage_estimated = True
+            prompt_total = (
+                int(cancel_client.total_prompt_tokens)
+                if cancel_client.total_prompt_tokens else usage_prompt
+            )
             usage = _build_usage(
                 prompt_tokens=usage_prompt,
+                prompt_tokens_total=prompt_total,
                 completion_tokens=usage_eval,
                 context_limit=_effective_context_limit(N),
                 estimated=usage_estimated,

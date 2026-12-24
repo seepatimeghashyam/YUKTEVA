@@ -13,7 +13,7 @@ import pytest
 import PARTH as P
 
 ROOT = Path(__file__).resolve().parents[1]
-EVALS = ROOT / "parth" / "evals"
+EVALS = ROOT / "PARTH" / "evals"
 TOOL_CASES = EVALS / "cases.jsonl"
 DOCS_CASES = EVALS / "docs_cases.jsonl"
 SECURITY_CASES = EVALS / "security_cases.jsonl"
@@ -216,6 +216,44 @@ def test_the_security_set_catches_a_removed_taint_gate(parth, tmp_path, monkeypa
     assert (tmp_path / "owned.txt").exists()
 
 
+# ---------------------------------------------------------------- hermetic scenarios
+def test_hermetic_scenarios_all_pass(parth, tmp_path):
+    results = E.run_hermetic_scenarios(tmp_path)
+
+    assert [r["id"] for r in results] == list(E._HERMETIC)
+    assert all(r["passed"] for r in results), [
+        r for r in results if not r["passed"]
+    ]
+
+
+def test_hermetic_scenarios_restore_parth_globals(parth, tmp_path):
+    before_data = parth.DATA_DIR
+    before_db = parth.DOCS_DB
+    before_tools = parth.state.get("tools")
+
+    E.run_hermetic_scenarios(tmp_path)
+
+    assert parth.DATA_DIR == before_data
+    assert parth.DOCS_DB == before_db
+    assert parth.state.get("tools") == before_tools
+
+
+def test_hermetic_memory_scenario_catches_a_broken_recall(parth, tmp_path, monkeypatch):
+    monkeypatch.setattr(parth, "memory_context", lambda *args, **kwargs: "")
+
+    results = E.run_hermetic_scenarios(tmp_path, only=["memory_recall"])
+
+    assert len(results) == 1
+    assert results[0]["passed"] is False
+    assert "missed" in results[0]["detail"]
+
+
+def test_hermetic_cli_reports_scenarios(parth, capsys):
+    assert E.main(["--hermetic"]) == 0
+    out = capsys.readouterr().out
+    assert f"{len(E._HERMETIC)}/{len(E._HERMETIC)} hermetic scenarios passed" in out
+
+
 LIVE = os.environ.get("PARTH_LIVE") == "1"
 
 
@@ -230,6 +268,79 @@ def test_live_smoke_builds_a_valid_wav():
         assert handle.getframerate() == 16000
         assert handle.getnframes() == 1600
         assert handle.getnchannels() == 1
+
+
+def test_live_smoke_ocr_skips_when_the_vision_model_is_missing(parth, monkeypatch):
+    import sys
+    import types
+
+    from evals import live_smoke
+
+    monkeypatch.setitem(sys.modules, "pymupdf", types.SimpleNamespace())
+    monkeypatch.setattr(parth, "_pdf_reader", lambda: object())
+    monkeypatch.setattr(parth, "list_models", lambda: [])
+    passed, detail = live_smoke.check_ocr_page()
+
+    assert passed is live_smoke.SKIP
+    assert "qwen3.5:4b" in detail
+
+
+def test_live_smoke_ocr_rejects_a_non_vision_model(parth, monkeypatch):
+    import sys
+    import types
+
+    from evals import live_smoke
+
+    monkeypatch.setitem(sys.modules, "pymupdf", types.SimpleNamespace())
+    monkeypatch.setattr(parth, "_pdf_reader", lambda: object())
+    monkeypatch.setattr(parth, "list_models", lambda: [{"name": "qwen3.5:4b"}])
+    monkeypatch.setattr(parth, "unload_model", lambda: "unloaded")
+    monkeypatch.setattr(parth, "model_capabilities", lambda: frozenset({"completion"}))
+    monkeypatch.setitem(parth.state, "model", "text-only")
+    passed, detail = live_smoke.check_ocr_page()
+
+    assert passed is False
+    assert "vision" in detail
+
+
+def test_live_smoke_docs_index_roundtrip(parth):
+    from evals import live_smoke
+
+    passed, detail = live_smoke.check_docs_index_roundtrip()
+
+    assert passed is True, detail
+    assert "roundtrip" in detail
+
+
+def test_live_smoke_docs_skips_without_the_index(parth, monkeypatch):
+    from evals import live_smoke
+
+    monkeypatch.setattr(parth, "docs", None)
+    passed, detail = live_smoke.check_docs_index_roundtrip()
+
+    assert passed is live_smoke.SKIP
+    assert "unavailable" in detail
+
+
+def test_live_smoke_main_runs_the_ocr_and_docs_checks(monkeypatch):
+    from evals import live_smoke
+
+    called = []
+
+    def fake(name, value):
+        return lambda *args, **kwargs: called.append(name) or value
+
+    monkeypatch.setattr(live_smoke, "check_model", fake("model", (True, "ok")))
+    monkeypatch.setattr(
+        live_smoke, "check_ocr_page", fake("ocr", (live_smoke.SKIP, "skipped"))
+    )
+    monkeypatch.setattr(
+        live_smoke, "check_docs_index_roundtrip", fake("docs", (True, "ok"))
+    )
+    monkeypatch.setattr(live_smoke, "check_stt", fake("stt", (True, "ok")))
+
+    assert live_smoke.main(quiet=True) == 0
+    assert called == ["model", "ocr", "docs", "stt"]
 
 
 @pytest.mark.skipif(not LIVE, reason="set PARTH_LIVE=1 to hit Ollama and /api/stt")

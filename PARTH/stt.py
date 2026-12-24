@@ -4,6 +4,8 @@ Optional and lazy: nothing is imported or downloaded until the first request.
 Runs on CUDA when the CUDA/cuDNN libraries are present, otherwise on CPU with
 int8. Set PARTH_STT_DEVICE=cpu to skip the GPU attempt entirely, or =cuda to
 prefer it (with a CPU fallback). PARTH_STT_MODEL picks the Whisper model.
+The loaded model is unloaded after an idle period (PARTH_STT_IDLE_SECONDS,
+default 300; <=0 disables) so RAM-constrained machines get the memory back.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import ctypes.util
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
@@ -25,8 +28,77 @@ _model = None
 _model_device = ""
 _model_error = ""
 _cuda_failed = False
+_last_used = 0.0
+_idle_timer = None
 _load_lock = threading.Lock()
 _run_lock = threading.Lock()
+
+
+def idle_seconds():
+    """Idle seconds before the model is unloaded; 0 disables idle unload."""
+    raw = os.environ.get("PARTH_STT_IDLE_SECONDS")
+    if raw is None or not str(raw).strip():
+        return 300.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 300.0
+    return value if value > 0 else 0.0
+
+
+def _now():
+    return time.monotonic()
+
+
+def _mark_used(schedule=True):
+    global _last_used, _idle_timer
+    _last_used = _now()
+    if not schedule or _model is None:
+        return
+    timeout = idle_seconds()
+    if timeout <= 0:
+        return
+    if _idle_timer is not None:
+        try:
+            _idle_timer.cancel()
+        except Exception:
+            pass
+    timer = threading.Timer(timeout, _idle_tick)
+    timer.daemon = True
+    _idle_timer = timer
+    timer.start()
+
+
+def _idle_tick():
+    global _idle_timer
+    _idle_timer = None
+    try:
+        unload_if_idle()
+    except Exception:
+        pass
+
+
+def unload_if_idle(now=None):
+    """Drop the loaded Whisper model once it has been idle long enough.
+
+    Never unloads while a transcription is running: the run lock is held for
+    the whole check and unload, and a transcription that just finished updates
+    the last-used timestamp before releasing it. Returns True if it unloaded.
+    """
+    global _model, _model_device
+    timeout = idle_seconds()
+    if timeout <= 0:
+        return False
+    with _run_lock:
+        with _load_lock:
+            if _model is None:
+                return False
+            current = _now() if now is None else float(now)
+            if _last_used and (current - _last_used) < timeout:
+                return False
+            _model = None
+            _model_device = ""
+            return True
 
 
 def find_local_model(root=None):
@@ -116,9 +188,10 @@ def _device_plan():
 
 def _load():
     """Load the Whisper model once. Returns (model, device); raises on failure."""
-    global _model, _model_device, _model_error, _cuda_failed
+    global _model, _model_device, _model_error, _cuda_failed, _last_used
     with _load_lock:
         if _model is not None:
+            _last_used = _now()
             return _model, _model_device
         from faster_whisper import WhisperModel
 
@@ -128,6 +201,7 @@ def _load():
                 _model = WhisperModel(model_ref(), device=device, compute_type=compute)
                 _model_device = device
                 _model_error = ""
+                _last_used = _now()
                 return _model, _model_device
             except Exception as e:
                 errors.append(f"{device}: {e}")
@@ -187,10 +261,18 @@ def transcribe(path):
     for attempt in range(2):
         try:
             model, _device = _load()
-            with _run_lock:
-                segments, _info = model.transcribe(
-                    str(path), beam_size=1, language="en", vad_filter=True)
-                text = " ".join((s.text or "").strip() for s in segments).strip()
+            try:
+                with _run_lock:
+                    try:
+                        segments, _info = model.transcribe(
+                            str(path), beam_size=1, language="en", vad_filter=True)
+                        text = " ".join((s.text or "").strip() for s in segments).strip()
+                    finally:
+                        _mark_used(schedule=False)
+            finally:
+                # Reschedule even when inference failed: the loaded model must
+                # still be unloaded after an idle period.
+                _mark_used(schedule=True)
             break
         except Exception as e:
             last = str(e)

@@ -472,8 +472,11 @@ Persisted events always have `id:` and a non-null `event_id`; ephemeral
 `percent`, `estimated`, `model`), the NALA turn loop reports Ollama eval
 timing when the model provides it: `eval_duration_ms`,
 `prompt_eval_duration_ms` and `tokens_per_second` (completion tokens divided
-by eval duration across all calls in the turn). These fields are omitted
-when the model does not report durations, and imports preserve valid values.
+by eval duration across all calls in the turn). Multi-round turns also report
+`prompt_tokens_total`, the sum of real prompt token counts across every call in
+the turn (falling back to an estimate when a call lacks a count);
+`prompt_tokens` stays the latest call's context occupancy. These fields are
+omitted when the model does not report them, and imports preserve valid values.
 
 ### Mapping to the desktop `BackendAdapter`
 

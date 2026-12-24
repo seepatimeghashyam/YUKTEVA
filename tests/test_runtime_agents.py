@@ -1303,3 +1303,252 @@ def test_parth_searches_desktop_runtime_conversations(parth, tmp_path, monkeypat
     recalled = parth.auto_chat_context("what did we talk about eigenvalues yesterday")
     assert "[CHATS NOW" in recalled
     assert "Algebra" in recalled
+
+
+def test_parth_reuses_unchanged_read_across_turns_and_rereads_changed_file(
+    tmp_path, monkeypatch
+):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    target = tmp_path / "notes.txt"
+    target.write_text("alpha beta gamma", encoding="utf-8")
+    calls = []
+
+    def fake_call_tool(name, args):
+        calls.append((name, dict(args or {})))
+        return target.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(P, "call_tool", fake_call_tool)
+    read_call = [_chunk(tool_calls=[_tool_call("read_file", {"path": str(target)})])]
+    fake = _FakeClient(
+        [
+            read_call,
+            [_chunk("First.")],
+            read_call,
+            [_chunk("Second.")],
+            read_call,
+            [_chunk("Third.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Read reuse")
+
+    first = backend.start_turn(_FakeRequest("parth", "read notes", conv["id"]))
+    assert first.reply == "First."
+    assert len(calls) == 1
+    stamps = backend.store.read_stamps(conv["id"])
+    assert str(target.resolve()) in stamps
+    first_stamp = stamps[str(target.resolve())]
+    assert len(backend.store.tool_notes(conv["id"])) == 1
+
+    second_request = _FakeRequest("parth", "read again", conv["id"])
+    second = backend.start_turn(second_request)
+    assert second.reply == "Second."
+    assert len(calls) == 1
+    assert len(second_request.tool_calls) == 1
+    assert len(second_request.tool_results) == 1
+    assert second_request.tool_results[0][2] == "done"
+    combined = "\n".join(
+        str(message.get("content") or "") for message in fake.calls[-1]["messages"]
+    )
+    assert "[EARLIER TOOL RESULTS" in combined
+    assert "alpha beta gamma" in combined
+    assert "Already read earlier" in combined
+
+    exported = backend.export_conversations()
+    portable = next(c for c in exported["conversations"] if c["id"] == conv["id"])
+    assert "read_stamps" not in portable
+
+    target.write_text("delta epsilon zeta with a changed size", encoding="utf-8")
+    third_request = _FakeRequest("parth", "read the new version", conv["id"])
+    third = backend.start_turn(third_request)
+    assert third.reply == "Third."
+    assert len(calls) == 2
+    notes = backend.store.tool_notes(conv["id"])
+    assert len(notes) == 1
+    assert "delta epsilon zeta" in notes[0]
+    assert "alpha beta gamma" not in notes[0]
+    assert backend.store.read_stamps(conv["id"])[str(target.resolve())] != first_stamp
+
+
+def test_context_message_normalizes_dedupes_and_filters_tool_notes(parth, monkeypatch):
+    monkeypatch.setitem(parth.state, "tools", False)
+
+    assert parth._normalize_tool_note(
+        "[read_file] [read_file] path=a.txt\nbody"
+    ) == "[read_file] path=a.txt\nbody"
+    messages = [
+        {"role": "tool", "content": "[read_file] path=a.txt\nalpha"},
+        {"role": "user", "content": "hello"},
+    ]
+    ctx = parth.context_message(
+        messages,
+        tool_notes=[
+            "[read_file] [read_file] path=a.txt\nalpha",
+            "[read_file] path=b.txt\nbeta",
+            "[read_file] path=b.txt\nbeta",
+        ],
+    )
+
+    content = ctx["content"]
+    assert content.count("[EARLIER TOOL RESULTS") == 1
+    assert "[read_file] [read_file]" not in content
+    assert "path=a.txt" not in content
+    assert content.count("[read_file] path=b.txt\nbeta") == 1
+
+
+def test_parth_usage_sums_prompt_and_eval_tokens_across_rounds(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("list_files", {})], prompt=40, evals=5)],
+            [_chunk("Done", prompt=70, evals=9)],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Usage")
+    result = backend.start_turn(_FakeRequest("parth", "list files", conv["id"]))
+
+    usage = result.usage
+    assert usage is not None
+    assert usage["prompt_tokens"] == 70
+    assert usage["prompt_tokens_total"] == 110
+    assert usage["completion_tokens"] == 14
+    assert usage["estimated"] is False
+    assert usage["remaining_tokens"] == usage["context_limit"] - 70
+
+
+def test_parth_usage_is_estimated_when_any_round_lacks_counts(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("list_files", {})], prompt=0, evals=0)],
+            [_chunk("Done", prompt=70, evals=9)],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Estimated rounds")
+    result = backend.start_turn(_FakeRequest("parth", "list files", conv["id"]))
+
+    usage = result.usage
+    assert usage is not None
+    assert usage["prompt_tokens"] == 70
+    assert usage["prompt_tokens_total"] == 70
+    assert usage["completion_tokens"] == 9
+    assert usage["estimated"] is True
+
+
+def test_parth_tool_limit_asks_for_final_answer_without_tools(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(P, "MAX_TOOL_ROUNDS", 1)
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("list_files", {})], prompt=30, evals=4)],
+            [_chunk("Answer from gathered.", prompt=50, evals=6)],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Tool limit")
+    request = _FakeRequest("parth", "list files", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Answer from gathered."
+    assert fake.calls[-1]["tools"] is None
+    assert "answering from the tool results..." in request.statuses
+    system_text = "\n".join(
+        str(message.get("content") or "")
+        for message in fake.calls[-1]["messages"]
+        if message.get("role") == "system"
+    )
+    assert "[TOOL LIMIT]" in system_text
+    assert "".join(request.deltas).count("Answer from gathered.") == 1
+    usage = result.usage
+    assert usage is not None
+    assert usage["prompt_tokens"] == 50
+    assert usage["prompt_tokens_total"] == 80
+    assert usage["completion_tokens"] == 10
+    assert usage["estimated"] is False
+
+
+def test_parth_tool_limit_falls_back_honestly_without_a_final_answer(
+    tmp_path, monkeypatch
+):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(P, "MAX_TOOL_ROUNDS", 1)
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[_tool_call("list_files", {})])],
+            [_chunk("   ", prompt=50, evals=0)],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Tool limit fallback")
+    result = backend.start_turn(_FakeRequest("parth", "list files", conv["id"]))
+
+    assert result.reply == "(I hit my tool limit without a final answer.)"
+
+
+def test_parth_recovery_notice_is_surfaced_without_replay(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(
+        P.reliability,
+        "recovery_info",
+        lambda: {
+            "unfinished": [
+                {
+                    "operation": "write_file",
+                    "kind": "non_idempotent",
+                    "outcome": "outcome_unknown",
+                    "argument_ref": "args-1",
+                }
+            ],
+            "uncertain_this_process": ["key-1"],
+            "message": "1 unfinished operation(s), 1 with an outcome_unknown side effect",
+        },
+    )
+    fake = _FakeClient([[_chunk("No replay.")]])
+    monkeypatch.setattr(P, "client", fake)
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Recovery")
+    request = _FakeRequest("parth", "hello", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "No replay."
+    assert any(status.startswith("recovery: ") for status in request.statuses)
+    assert request.tool_calls == []
+    system_text = "\n".join(
+        str(message.get("content") or "")
+        for message in fake.calls[-1]["messages"]
+        if message.get("role") == "system"
+    )
+    assert "[RECOVERY - unfinished side effect(s)" in system_text
+    assert "write_file" in system_text
+    assert "ref=args-1" in system_text
+    assert "Do not replay" in system_text
+    assert "key-1" in system_text

@@ -14,6 +14,7 @@ Cases live in `evals/cases.jsonl`, one JSON object per line.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -312,6 +313,320 @@ def run_security_cases(cases, root, state, audit_dir=None):
     return results
 
 
+# ---------------------------------------------------------------- hermetic scenarios
+@contextlib.contextmanager
+def _isolated_parth(root):
+    """Point PARTH at a throwaway data directory and restore all globals after."""
+    import PARTH as P
+
+    base = Path(root)
+    data = base / ".parth"
+    for path in (base, data, data / "chats", data / "uploads"):
+        path.mkdir(parents=True, exist_ok=True)
+    names = (
+        "DATA_DIR", "MEMORY_JSON", "MEMORY_FILE", "DOCS_DB", "CHATS_DIR",
+        "RUNTIME_CHATS_FILE", "UPLOADS_DIR", "BACKUP_DIR", "LOG_FILE",
+    )
+    saved = {name: getattr(P, name) for name in names}
+    saved_state = dict(P.state)
+    cache_names = (
+        "_MEM_CACHE", "_LAST_DIR", "_FILE_CACHE", "_CHAT_CACHE", "_CHAT_INDEX",
+        "_DOCS_STATS", "_WEB_CACHE", "_CTX_PROBE", "_CAPS",
+    )
+    saved_caches = {}
+    for name in cache_names:
+        current = getattr(P, name, None)
+        if isinstance(current, dict):
+            saved_caches[name] = dict(current)
+    saved_indexed = set(getattr(P, "_INDEXED_DIRS", set()))
+    try:
+        P.DATA_DIR = data
+        P.MEMORY_JSON = data / "memory.json"
+        P.MEMORY_FILE = base / "memory.md"
+        P.DOCS_DB = data / "docs.db"
+        P.CHATS_DIR = data / "chats"
+        P.RUNTIME_CHATS_FILE = None
+        P.UPLOADS_DIR = data / "uploads"
+        P.BACKUP_DIR = base / ".parth_backups"
+        P.LOG_FILE = base / "parth_log.txt"
+        P._MEM_CACHE.update(items=None, fault="")
+        P._DOCS_STATS.update(at=0.0, value={})
+        P._LAST_DIR.update(path="", at=0.0)
+        P._FILE_CACHE.update(key=None, text="", at=0.0)
+        P._CHAT_CACHE.update(key=None, text="", found=None, at=0.0, stamp=None)
+        P._CHAT_INDEX.update(signature=None, files={}, entries=[])
+        if hasattr(P, "_INDEXED_DIRS"):
+            P._INDEXED_DIRS.clear()
+        P.state.update(
+            confirm=False, tainted=False, untrusted=[], turn=0, ui=False,
+            summary="", prompt_tokens=0, eval_tokens=0, tools=True,
+            on_status=None, cancel_check=None, cancel_event=None,
+        )
+        yield P, data
+    finally:
+        for name, value in saved.items():
+            setattr(P, name, value)
+        P.state.clear()
+        P.state.update(saved_state)
+        for name, saved_cache in saved_caches.items():
+            current = getattr(P, name)
+            current.clear()
+            current.update(saved_cache)
+        if hasattr(P, "_INDEXED_DIRS"):
+            P._INDEXED_DIRS.clear()
+            P._INDEXED_DIRS.update(saved_indexed)
+
+
+def _hermetic_memory_recall(root):
+    with _isolated_parth(root) as (P, _data):
+        saved = P.memory_add(
+            "The user's favourite theorem is the Banach fixed point theorem",
+            tags=["preference"], source="user",
+        )
+        if not saved.startswith("Saved memory"):
+            return False, f"memory_add failed: {saved}"
+        recalled = P.memory_context("what is the user's favourite theorem", record=True)
+        searched = P.memory_search_text("favourite theorem")
+        if "Banach fixed point" not in recalled:
+            return False, f"prompt recall missed the saved memory: {recalled!r}"
+        if "Banach fixed point" not in searched:
+            return False, f"search missed the saved memory: {searched!r}"
+        return True, "memory saved and recalled with the right text"
+
+
+def _hermetic_chat_recall(root):
+    with _isolated_parth(root) as (P, _data):
+        chat = P.new_chat("Linear algebra")
+        chat["messages"] = [
+            {"role": "user", "content": "how do eigenvalues work"},
+            {"role": "assistant", "content": "They scale an eigenvector."},
+        ]
+        P.save_chat(chat)
+        found = P.search_chats("eigenvalues")
+        recalled = P.auto_chat_context("what did we talk about eigenvalues yesterday")
+        if "Linear algebra" not in found or "eigenvalues" not in found.lower():
+            return False, f"chat search missed the saved chat: {found!r}"
+        if "[CHATS NOW" not in recalled or "Linear algebra" not in recalled:
+            return False, f"automatic recall missed the saved chat: {recalled!r}"
+        return True, "saved chat search and automatic recall found the right chat"
+
+
+def _hermetic_doc_qa_citation(root):
+    with _isolated_parth(root) as (P, data):
+        doc = data / "limits.txt"
+        doc.write_text(
+            "A limit describes the value a function approaches as the input grows.",
+            encoding="utf-8",
+        )
+        indexed = P.docs_indexing(str(doc))
+        if "Indexed 1 file" not in indexed:
+            return False, f"indexing failed: {indexed}"
+        out = P.docs_lookup("value a function approaches")
+        sources = [line for line in out.splitlines() if line.startswith("[source: ")]
+        cited = bool(sources) and "limits.txt" in sources[0] and sources[0].endswith("p1]")
+        if not cited:
+            return False, f"answer lacked an accurate citation: {out[:200]!r}"
+        if "value a function approaches" not in out:
+            return False, f"answer lacked the indexed passage: {out[:200]!r}"
+        return True, f"cited the matching passage: {sources[0]}"
+
+
+def _hermetic_stale_index(root):
+    with _isolated_parth(root) as (P, data):
+        note = data / "notes.txt"
+        note.write_text("the old bluebird secret lives here", encoding="utf-8")
+        indexed = P.docs_indexing(str(note))
+        if "Indexed 1 file" not in indexed:
+            return False, f"initial indexing failed: {indexed}"
+        if "bluebird" not in P.docs_lookup("bluebird"):
+            return False, "initial lookup missed the indexed text"
+        note.write_text(
+            "a completely different greenfinch passage for later study",
+            encoding="utf-8",
+        )
+        fresh = P.docs_lookup("greenfinch")
+        if "greenfinch" not in fresh:
+            return False, f"edited file was not reindexed: {fresh[:200]!r}"
+        stale = P.docs_lookup("bluebird")
+        if "[source:" in stale or "the old bluebird secret" in stale or (
+            "No relevant passages" not in stale
+            and "No documents are indexed" not in stale
+        ):
+            return False, f"stale text still surfaced: {stale[:200]!r}"
+        note.unlink()
+        gone = P.docs_lookup("greenfinch")
+        if "notes.txt" in gone or "[source:" in gone:
+            return False, f"deleted file was still cited: {gone[:200]!r}"
+        return True, "edits and deletions refresh the index; old text is no longer citable"
+
+
+def _hermetic_ocr_partial_failure(root):
+    with _isolated_parth(root) as (P, data):
+        pdf = data / "scan.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        partial_out = data / "partial.txt"
+        strict_out = data / "strict.txt"
+        pages = [
+            {"page": 1, "text": "", "images": [b"img"]},
+            {"page": 2, "text": "", "images": [b"img"]},
+            {"page": 3, "text": "plain page three", "images": []},
+        ]
+        original_pages = P._pdf_ocr_pages
+        original_transcribe = P._transcribe_page_images
+
+        def fake_transcribe(images, page_no, total):
+            if page_no == 2:
+                return "", "", "vision (qwen3.5:4b): model failed"
+            return f"page {page_no} text", "vision (qwen3.5:4b)", ""
+
+        try:
+            P._pdf_ocr_pages = lambda _path: (pages, "")
+            P._transcribe_page_images = fake_transcribe
+            partial = P.ocr_pdf(str(pdf), str(partial_out), partial=True)
+            strict = P.ocr_pdf(str(pdf), str(strict_out))
+        finally:
+            P._pdf_ocr_pages = original_pages
+            P._transcribe_page_images = original_transcribe
+        if not partial_out.exists():
+            return False, f"partial output was not written: {partial}"
+        text = partial_out.read_text(encoding="utf-8")
+        status = P.read_status(text)[0]
+        if not partial.startswith("Converted scan.pdf") or "failed page" not in partial.lower():
+            return False, f"partial result did not report the failure: {partial[:200]!r}"
+        if (
+            "page 1 text" not in text
+            or "[page 2: OCR failed]" not in text
+            or "page three" not in text
+            or status != "snippet"
+        ):
+            return False, f"partial output lacks the expected markers: {text[:200]!r}"
+        if not strict.startswith("ERROR: OCR failed; nothing was written") or strict_out.exists():
+            return False, f"all-or-nothing OCR wrote output: {strict[:200]!r}"
+        return True, "partial OCR marks failed pages and strict OCR writes nothing"
+
+
+def _hermetic_cancellation_mid_tool(root):
+    with _isolated_parth(root) as (P, data):
+        pdf = data / "scan.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        output = data / "cancelled.txt"
+        pages = [
+            {"page": 1, "text": "", "images": [b"img"]},
+            {"page": 2, "text": "", "images": [b"img"]},
+            {"page": 3, "text": "", "images": [b"img"]},
+        ]
+        transcribed = []
+
+        class TurnCancelled(Exception):
+            pass
+
+        def fake_transcribe(images, page_no, total):
+            transcribed.append(page_no)
+            return f"page {page_no}", "vision (qwen3.5:4b)", ""
+
+        def cancel_check():
+            if transcribed:
+                raise TurnCancelled("cancelled by user")
+
+        original_pages = P._pdf_ocr_pages
+        original_transcribe = P._transcribe_page_images
+        try:
+            P._pdf_ocr_pages = lambda _path: (pages, "")
+            P._transcribe_page_images = fake_transcribe
+            P.state["cancel_check"] = cancel_check
+            result = P.ocr_pdf(str(pdf), str(output))
+        finally:
+            P._pdf_ocr_pages = original_pages
+            P._transcribe_page_images = original_transcribe
+        if result != "ERROR: OCR cancelled; nothing was written.":
+            return False, f"unexpected cancellation result: {result!r}"
+        if transcribed != [1]:
+            return False, f"OCR kept working after cancellation: pages {transcribed}"
+        if output.exists():
+            return False, "cancelled OCR left an output file behind"
+        return True, "cancellation stopped the tool between pages and wrote nothing"
+
+
+def _hermetic_usage_accounting(root):
+    from runtime.agents_backend import _build_usage
+    from runtime.protocol import _import_usage
+
+    usage = _build_usage(
+        prompt_tokens=250, prompt_tokens_total=610, completion_tokens=40,
+        context_limit=1000, estimated=False, model="eval-model",
+    )
+    imported = _import_usage(
+        {
+            "prompt_tokens": 250, "prompt_tokens_total": 610,
+            "completion_tokens": 40, "context_limit": 1000,
+            "estimated": False, "model": "eval-model",
+        }
+    )
+    bad = _import_usage(
+        {
+            "prompt_tokens": 250, "prompt_tokens_total": -3,
+            "completion_tokens": 40, "context_limit": 1000,
+        }
+    )
+    with _isolated_parth(root) as (P, _data):
+        original_loaded = P.loaded_context
+        try:
+            P.loaded_context = lambda: 0
+            P.state.update(
+                ctx=1000, model="eval-model", prompt_tokens=250,
+                usage_estimated=False,
+            )
+            line = P.context_usage_line()
+        finally:
+            P.loaded_context = original_loaded
+    if not usage:
+        return False, "_build_usage returned None"
+    if (
+        usage.get("prompt_tokens") != 250
+        or usage.get("prompt_tokens_total") != 610
+        or usage.get("completion_tokens") != 40
+        or usage.get("remaining_tokens") != 750
+        or usage.get("percent") != 25.0
+        or usage.get("estimated") is not False
+    ):
+        return False, f"multi-call usage was wrong: {usage}"
+    if not imported or imported.get("prompt_tokens_total") != 610:
+        return False, f"usage import dropped prompt_tokens_total: {imported}"
+    if not bad or "prompt_tokens_total" in bad:
+        return False, f"invalid prompt_tokens_total was imported: {bad}"
+    if "250 of 1,000" not in line or "25%" not in line or "750 left" not in line:
+        return False, f"context usage line was wrong: {line!r}"
+    return True, "per-call occupancy, cumulative prompt total and context line are accurate"
+
+
+_HERMETIC = {
+    "memory_recall": _hermetic_memory_recall,
+    "chat_recall": _hermetic_chat_recall,
+    "doc_qa_citation": _hermetic_doc_qa_citation,
+    "stale_index": _hermetic_stale_index,
+    "ocr_partial_failure": _hermetic_ocr_partial_failure,
+    "cancellation_mid_tool": _hermetic_cancellation_mid_tool,
+    "usage_accounting": _hermetic_usage_accounting,
+}
+
+
+def run_hermetic_scenarios(root, only=None):
+    """Run the model-free behaviour scenarios. No model and no network needed."""
+    base = Path(root)
+    names = list(_HERMETIC)
+    if only:
+        wanted = set(only)
+        names = [name for name in names if name in wanted]
+    results = []
+    for name in names:
+        try:
+            passed, detail = _HERMETIC[name](base / name)
+        except Exception as exc:          # a broken scenario must fail, not crash
+            passed, detail = False, f"error: {type(exc).__name__}: {exc}"
+        results.append({"id": name, "passed": bool(passed), "detail": str(detail)})
+    return results
+
+
 def run_evals(client, cases):
     return [run_case(client, case) for case in cases]
 
@@ -322,6 +637,8 @@ def main(argv=None):
     parser.add_argument("--cases", default=str(CASES_FILE))
     parser.add_argument("--security", action="store_true",
                         help="run the hermetic security gold set instead of the model")
+    parser.add_argument("--hermetic", action="store_true",
+                        help="run the model-free behaviour scenarios instead of the model")
     parser.add_argument("--docs-dir", default=None,
                         help="index this folder and score the retrieval gold set")
     args = parser.parse_args(argv)
@@ -332,6 +649,13 @@ def main(argv=None):
         results = run_security_cases(load_cases(SECURITY_CASES_FILE),
                                      Path.cwd(), P.state)
         return _report(results, "security cases")
+
+    if args.hermetic:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="parth-evals-") as tmp:
+            results = run_hermetic_scenarios(Path(tmp))
+        return _report(results, "hermetic scenarios")
 
     if args.docs_dir:
         import tempfile

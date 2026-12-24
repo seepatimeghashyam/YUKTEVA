@@ -637,3 +637,46 @@ when you learn something durable or finish a slice of work. Keep it concise.
   for transient retry, empty replies, continuation limit truncation, natural
   cut-off continuation, partial markers, cancelled runs, actionable renderer
   errors, extraction error detail and OCR output indexing.
+
+## PARTH P4 runtime cleanup, recovery and evals (Dec 2026)
+
+- Tool-result injection: `context_message` normalises repeated `[tool]` headers
+  (`_normalize_tool_note`), drops notes already present as `role:"tool"`
+  messages (`_prepare_tool_notes`) and keeps only the newest duplicate, so the
+  model no longer sees the same tool output twice per turn. `append_tool_notes`
+  replaces same-path `[read_file]` digests (exact `path=` match, platform path
+  normalisation) and de-duplicates exact repeats.
+- Cross-turn read reuse: `ConversationStore` keeps `read_stamps`
+  (`path -> sha256 stamp`, capped at 128 entries; excluded from portable
+  export/import). A repeated unchanged `read_file` returns the existing note
+  without re-running the tool and emits `tool.call`/`tool.result`; stamps are
+  recorded only for full/empty reads whose note was not trimmed, so truncated
+  evidence is always re-read.
+- Usage accounting: `_CancelAwareClient`/`_CancelAwareStream` sum
+  `total_prompt_tokens`, and `_build_usage` adds `prompt_tokens_total` (additive
+  wire field preserved by `protocol._import_usage`). `prompt_tokens` remains the
+  latest real call's occupancy; `completion_tokens` sums eval counts; `estimated`
+  is true when any call lacked real counts.
+- Tool limit: when `MAX_TOOL_ROUNDS` is hit without an answer, `_parth_loop`
+  makes one tools-disabled call with a `[TOOL LIMIT]` system note asking for an
+  answer from gathered results; an empty/failed call falls back to
+  `(I hit my tool limit without a final answer.)`.
+- Recovery: `_recovery_notice` surfaces `PARTH.reliability.recovery_info()` as a
+  `recovery: ...` status and a `[RECOVERY - ...]` system note naming unfinished
+  operations and telling the model not to replay them; recovery rows are not
+  filtered by conversation id because older rows often lack one. Nothing is
+  auto-replayed.
+- STT idle unload: `PARTH/stt.py` unloads the speech model after
+  `PARTH_STT_IDLE_SECONDS` (default 300, `<=0` disables) via a daemon
+  `threading.Timer`; `unload_if_idle` takes `_run_lock` then `_load_lock` so it
+  never unloads mid-transcription and preserves `_cuda_failed`. The timer is
+  rescheduled after failed inference too.
+- Evals: `PARTH/evals/run_evals.py --hermetic` runs model-free scenarios
+  (`memory_recall`, `chat_recall`, `doc_qa_citation`, `stale_index`,
+  `ocr_partial_failure`, `cancellation_mid_tool`, `usage_accounting`) in a
+  throwaway PARTH data dir, restoring globals/caches/state afterward (no pytest
+  dependency). `PARTH/evals/live_smoke.py` adds opt-in `check_ocr_page`
+  (`qwen3.5:4b`) and `check_docs_index_roundtrip`; still out of CI.
+- Tests extended in `tests/test_runtime_agents.py`, `tests/test_stt.py`,
+  `tests/test_evals.py` and `tests/test_batch6_parity_telemetry.py`; fixed the
+  `tests/test_evals.py` `EVALS` path casing.

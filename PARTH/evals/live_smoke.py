@@ -1,14 +1,16 @@
-"""Opt-in live smoke: the real model, and a synthesized WAV through /api/stt.
+"""Opt-in live smoke: the real model, OCR page, docs index, and /api/stt.
 
-CI never runs this. Run it on the machine that has Ollama and the speech model:
+CI never runs this. Run it on the machine that has Ollama, the vision model
+(qwen3.5:4b for OCR), and the speech model:
 
-    python friday/evals/live_smoke.py            # from the repo root
-    python -m evals.live_smoke                   # from friday/
+    python PARTH/evals/live_smoke.py             # from the repo root
+    python -m evals.live_smoke                   # from PARTH/
 
-It answers one question with the installed model and posts a one-second tone to
-the real /api/stt route over loopback, so the token check, the JSON shape and
-the transcription path are all exercised. Exit code 0 only when every check
-passes; a missing optional package is reported as SKIP, not a failure.
+It answers one question with the installed model, transcribes a generated
+image-only PDF page with the active vision model, round-trips a temp file
+through the docs index, and posts one-second tone to /api/stt over loopback.
+Exit code 0 only when every check passes; a missing optional package or model
+is reported as SKIP, not a failure.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import io
 import json
 import socket
 import sys
+import tempfile
 import threading
 import wave
 from pathlib import Path
@@ -75,6 +78,128 @@ def check_model(model=None):
             "expect_text_contains": "4"}
     result = run_evals.run_case(ollama.Client(host="http://localhost:11434"), case)
     return result["passed"], result["detail"]
+
+
+def check_ocr_page(model="qwen3.5:4b"):
+    """Transcribe a generated image-only PDF page with the active vision model."""
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            return SKIP, "PyMuPDF is not installed"
+
+    import PARTH as P
+
+    if P._pdf_reader() is None:
+        return SKIP, "pypdf is not installed"
+    names = [m.get("name", "") for m in P.list_models()]
+    tag = model or "qwen3.5:4b"
+    if not names:
+        return SKIP, f"Ollama is not reachable at localhost:11434 (needs {tag})"
+    if not any(n == tag or n.split(":")[0] == tag.split(":")[0] for n in names):
+        return SKIP, f"{tag} is not installed (ollama pull {tag})"
+
+    previous = P.state.get("model")
+    caps = getattr(P, "_CAPS", None)
+    saved_caps = dict(caps) if isinstance(caps, dict) else None
+    result = ""
+    try:
+        if previous and previous != tag:
+            try:
+                P.unload_model()
+            except Exception:
+                pass
+        P.state["model"] = tag
+        if isinstance(caps, dict):
+            caps.update(model="", caps=frozenset())
+        capabilities = P.model_capabilities()
+        if capabilities and "vision" not in capabilities:
+            return False, f"{tag} does not report vision capability"
+        with tempfile.TemporaryDirectory(prefix="yukteva-ocr-") as tmp:
+            pdf = Path(tmp) / "scan.pdf"
+            source = pymupdf.open()
+            page = source.new_page(width=595, height=842)
+            page.insert_text((72, 120), "OCR SMOKE 4721", fontsize=36)
+            image = page.get_pixmap(dpi=150).tobytes("png")
+            source.close()
+            scan = pymupdf.open()
+            scan_page = scan.new_page(width=595, height=842)
+            scan_page.insert_image(scan_page.rect, stream=image)
+            scan.save(str(pdf))
+            scan.close()
+            result = P.ocr_pdf(str(pdf))
+    except Exception as exc:
+        return False, f"OCR raised {type(exc).__name__}: {exc}"
+    finally:
+        try:
+            if P.state.get("model") == tag:
+                P.unload_model()
+        except Exception:
+            pass
+        P.state["model"] = previous
+        if saved_caps is not None and isinstance(caps, dict):
+            caps.clear()
+            caps.update(saved_caps)
+    if not isinstance(result, str) or result.startswith("ERROR:"):
+        return False, f"OCR failed: {result}"
+    low = result.lower()
+    if "ocr smoke" not in low or "4721" not in low:
+        return False, f"OCR transcript did not match the page: {result[:200]!r}"
+    return True, f"transcribed an image-only page with {tag}"
+
+
+def check_docs_index_roundtrip():
+    """Index a temp file through /docs, cite it, edit it, and drop the stale text."""
+    import PARTH as P
+
+    if getattr(P, "docs", None) is None:
+        return SKIP, "docs index is unavailable"
+    with tempfile.TemporaryDirectory(prefix="yukteva-docs-") as tmp:
+        base = Path(tmp)
+        doc = base / "smoke.txt"
+        doc.write_text(
+            "The YUKTEVA smoke test codename is bluebird.", encoding="utf-8"
+        )
+        saved_db = P.DOCS_DB
+        stats = getattr(P, "_DOCS_STATS", None)
+        saved_stats = dict(stats) if isinstance(stats, dict) else None
+        try:
+            P.DOCS_DB = base / "docs.db"
+            if isinstance(stats, dict):
+                stats.update(at=0.0, value={})
+            indexed = P.docs_command(f"add {doc}")
+            if "Indexed 1 file" not in indexed:
+                return False, f"/docs add failed: {indexed}"
+            hit = P.docs_lookup("bluebird")
+            if (
+                "smoke.txt" not in hit
+                or "bluebird" not in hit
+                or "[source: " not in hit
+            ):
+                return False, f"docs lookup missed the file: {hit[:200]!r}"
+            doc.write_text(
+                "The YUKTEVA smoke test codename is now greenfinch for the roundtrip.",
+                encoding="utf-8",
+            )
+            fresh = P.docs_lookup("greenfinch")
+            if "greenfinch" not in fresh or "smoke.txt" not in fresh:
+                return False, f"docs lookup missed the edited text: {fresh[:200]!r}"
+            stale = P.docs_lookup("bluebird")
+            if "[source:" in stale or (
+                "No relevant passages" not in stale
+                and "No documents are indexed" not in stale
+            ):
+                return False, f"docs lookup returned stale text: {stale[:200]!r}"
+        except Exception as exc:
+            return False, f"docs roundtrip raised {type(exc).__name__}: {exc}"
+        finally:
+            P.DOCS_DB = saved_db
+            if saved_stats is not None and isinstance(stats, dict):
+                stats.clear()
+                stats.update(saved_stats)
+    return True, "docs add, cited lookup and edit refresh roundtrip passed"
 
 
 def _speech_wav():
@@ -157,7 +282,12 @@ def main(argv=None, quiet=False):
     model = None
     if "--model" in argv:
         model = argv[argv.index("--model") + 1]
-    checks = [("model", lambda: check_model(model)), ("stt", check_stt)]
+    checks = [
+        ("model", lambda: check_model(model)),
+        ("ocr", check_ocr_page),
+        ("docs", check_docs_index_roundtrip),
+        ("stt", check_stt),
+    ]
     failed = 0
     for name, run in checks:
         passed, detail = run()
