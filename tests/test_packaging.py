@@ -72,6 +72,29 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
         assert f'"{excluded}"' in spec, f"spec must exclude {excluded}"
 
 
+def test_python_docx_and_pptx_are_declared_and_bundled_as_optional_deps():
+    # N1: both document parsers are declared dependencies and the PyInstaller
+    # spec bundles their modules, data templates and metadata whenever they
+    # are installed. They stay optional probes, never required at build time.
+    requirements = _read(ROOT / "requirements.txt")
+    assert "python-docx" in requirements
+    assert "python-pptx" in requirements
+    spec = _read(SPEC)
+    assert 'find_spec("docx")' in spec
+    assert 'find_spec("pptx")' in spec
+    assert 'hiddenimports += collect_submodules("docx")' in spec
+    assert 'hiddenimports += collect_submodules("pptx")' in spec
+    assert 'collect_data_files("docx")' in spec
+    assert 'collect_data_files("pptx")' in spec
+    assert 'copy_metadata("python-docx")' in spec
+    assert 'copy_metadata("python-pptx")' in spec
+    hooks_import = next(
+        (line for line in spec.splitlines()
+         if line.startswith("from PyInstaller.utils.hooks import")), "")
+    for name in ("collect_submodules", "collect_data_files", "copy_metadata"):
+        assert name in hooks_import, f"spec must import {name}"
+
+
 def test_runtime_entry_delegates_to_server_main():
     entry = _read(ENTRY)
     assert "from runtime.server import main" in entry

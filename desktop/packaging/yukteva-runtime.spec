@@ -5,7 +5,7 @@ Collects the runtime package, the shared reliability/journal modules and the
 real PARTH/NALA agents (plus their read-only persona/memory resources) so the
 bundled sidecar can run real turns. PARTH also loads the staged
 ``NALA/process_runner.py`` by file path for tree-aware command cancellation. Lightweight core dependencies (ollama,
-psutil, optional ddgs) are probed; heavy extras (pyttsx3, faster-whisper, PyAV,
+psutil, optional ddgs, pypdf, Pillow, python-docx, python-pptx) are probed; heavy extras (pyttsx3, faster-whisper, PyAV,
 torch, ...) are excluded from the base installer. The lightweight local voice
 engine (``sherpa_onnx`` and its native libraries, without ``numpy``) is bundled
 and imported lazily by ``runtime/voice.py``; voice models themselves are never
@@ -16,7 +16,7 @@ configured providers at run time.
 from importlib.util import find_spec
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 SPEC_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SPEC_DIR.parents[1]
@@ -47,6 +47,13 @@ try:
         # pypdf's page.images needs Pillow to extract scanned page images for
         # PARTH's ocr_pdf tool. Pillow's PyInstaller hook collects its plugins.
         hiddenimports += ["PIL", "PIL.Image"]
+    # N1: DOCX/PPTX extraction uses python-docx (module ``docx``) and
+    # python-pptx (module ``pptx``). Both stay optional: when missing, PARTH
+    # returns a clean "pip install ..." error instead of failing to build.
+    if find_spec("docx") is not None:
+        hiddenimports += collect_submodules("docx")
+    if find_spec("pptx") is not None:
+        hiddenimports += collect_submodules("pptx")
 except Exception:  # pragma: no cover - optional package probing
     pass
 
@@ -95,6 +102,17 @@ excludes = [
 ]
 
 datas = []
+# N1: python-docx and python-pptx carry template parts as package data and
+# read their distribution metadata at run time; ship both when installed.
+try:
+    if find_spec("docx") is not None:
+        datas += collect_data_files("docx")
+        datas += copy_metadata("python-docx")
+    if find_spec("pptx") is not None:
+        datas += collect_data_files("pptx")
+        datas += copy_metadata("python-pptx")
+except Exception:  # pragma: no cover - optional package probing
+    pass
 for source, dest in (
     # Stage the agent sources beside their resources. The runtime hook loads
     # PARTH/NALA from these copies so ``Path(__file__).parent`` resolves to
