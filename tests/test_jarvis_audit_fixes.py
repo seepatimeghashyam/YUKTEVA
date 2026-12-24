@@ -358,6 +358,37 @@ def test_symlink_outside_project_is_denied_for_write(nala, tmp_path, monkeypatch
     assert real.read_text(encoding="utf-8") == "real\n"
 
 
+def test_windows_junction_outside_project_is_denied_for_write(
+    nala, tmp_path, monkeypatch
+):
+    """Directory junctions do not need elevation and must not bypass containment."""
+    import subprocess
+
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("Windows junction regression")
+    real = tmp_path.parent / f"{tmp_path.name}-junction-real"
+    real.mkdir()
+    link = tmp_path / "outside-link"
+    proc = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(real)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        pytest.skip("cannot create Windows directory junction")
+
+    monkeypatch.setitem(nala.state, "confirm", False)
+    nala.state["root"] = tmp_path
+    out = nala.call_tool(
+        "write_file", {"path": str(link / "evil.txt"), "content": "evil"}
+    )
+
+    assert out.startswith("ERROR: denied"), out
+    assert not (real / "evil.txt").exists()
+
+
 # --------------------------------------------------------------------------- #
 # write_file append validation.
 # --------------------------------------------------------------------------- #
