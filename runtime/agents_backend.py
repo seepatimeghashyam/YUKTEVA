@@ -3583,10 +3583,16 @@ class AgentsBackend(RuntimeBackend):
                         call_id, str(name), status, _trace_line(first, 240)
                     )
                 else:
-                    result = P.label_result(name, args, run_tool(name, args))
+                    raw_result = run_tool(name, args)
+                    result = P.label_result(name, args, raw_result)
                     result, turn_chars = P.trim_tool_output(result, turn_chars)
                     P.note_tool_evidence(name, args, result, ledger)
                     policy.tool_ran(name, args)
+                    if (name in P.STATE_MUTATING_TOOLS
+                            and not P.reliability.result_is_error(raw_result)):
+                        # N5: the world changed, so an identical later call is
+                        # a legitimate repeat; identical reads stay deduped.
+                        seen.clear()
                     note_text = str(result).strip()
                     note_trimmed = (
                         len(note_text) > ConversationStore.MAX_TOOL_NOTE_CHARS

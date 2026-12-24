@@ -250,6 +250,50 @@ def test_main_refuses_the_same_tool_call_twice(parth, monkeypatch, tmp_path, cap
     assert "You already ran that exact call" in capsys.readouterr().out
 
 
+def test_main_runs_a_repeated_write_after_the_first_one_succeeded(
+        parth, monkeypatch, tmp_path, capsys):
+    # N5: a successful write changes the world, so the identical call later in
+    # the turn is a legitimate repeat, not a duplicate.
+    _neutral(monkeypatch, tmp_path)
+    write = _Call("write_file", {"path": "notes.txt", "content": "one"})
+    _scripted(monkeypatch, ("", [write]), ("", [write]), ("done", []))
+    ran = []
+
+    def fake_call(name, args):
+        ran.append(name)
+        return "RESULT: ok"
+
+    monkeypatch.setattr(P, "call_tool", fake_call)
+    _feed(monkeypatch, "write the note", "exit")
+
+    P.main()
+
+    assert ran == ["write_file", "write_file"]
+    assert "You already ran that exact call" not in capsys.readouterr().out
+
+
+def test_main_keeps_deduping_a_write_that_never_succeeded(
+        parth, monkeypatch, tmp_path, capsys):
+    # The world did not change when the write failed, so the identical repeat
+    # is still refused.
+    _neutral(monkeypatch, tmp_path)
+    write = _Call("write_file", {"path": "notes.txt", "content": "one"})
+    _scripted(monkeypatch, ("", [write]), ("", [write]), ("done", []))
+    ran = []
+
+    def fake_call(name, args):
+        ran.append(name)
+        return "Tool error: denied - no"
+
+    monkeypatch.setattr(P, "call_tool", fake_call)
+    _feed(monkeypatch, "write the note", "exit")
+
+    P.main()
+
+    assert ran == ["write_file"]
+    assert "You already ran that exact call" in capsys.readouterr().out
+
+
 def test_main_stops_at_the_tool_round_limit(parth, monkeypatch, tmp_path, capsys):
     _neutral(monkeypatch, tmp_path)
     monkeypatch.setattr(P, "MAX_TOOL_ROUNDS", 2)

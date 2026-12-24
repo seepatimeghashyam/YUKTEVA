@@ -532,11 +532,30 @@ def _ledger_key(record):
     return f"{record['operation']}:{record['argument_ref']}"
 
 
+# N5: the in-turn ledger stamps every completed key with how many successful
+# state mutations had happened by then. When a later mutation completes, the
+# counter moves past the stamp and the identical call becomes a legitimate
+# repeat instead of a replay of an unchanged side effect.
+_MUTATION_COUNTER = "__mutations__"
+_MUTATION_STAMP = "__completed_after__"
+
+
 def previously_completed(record):
     if record["kind"] == OPERATION_READ_ONLY:
         return False
     ledger = _ledger().setdefault("_operations", {})
-    return ledger.get(_ledger_key(record)) in ("completed", "outcome_unknown")
+    key = _ledger_key(record)
+    value = ledger.get(key)
+    if value == "outcome_unknown":
+        # An uncertain side effect is never replayed, mutation or not.
+        return True
+    if value != "completed":
+        return False
+    # N5: a successful mutation after this key completed means the world
+    # changed; the identical call may run again as a legitimate repeat.
+    mutations = int(ledger.get(_MUTATION_COUNTER, 0))
+    stamp = int(ledger.get(_MUTATION_STAMP + key, mutations))
+    return mutations <= stamp
 
 
 def mark_blocked(operation, args, kind, outcome, approval=None, detail=None):
@@ -738,6 +757,12 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
             if protected:
                 ledger = _ledger().setdefault("_operations", {})
                 ledger[key] = outcome
+                if outcome == "completed":
+                    # N5: every successful mutation advances the world; keys
+                    # completed before it may legitimately run again.
+                    mutations = int(ledger.get(_MUTATION_COUNTER, 0)) + 1
+                    ledger[_MUTATION_COUNTER] = mutations
+                    ledger[_MUTATION_STAMP + key] = mutations
             return result
     finally:
         if protected:

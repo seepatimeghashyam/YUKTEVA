@@ -3157,6 +3157,12 @@ DISPATCH = {
 }
 EDIT_TOOLS = {"write_file", "edit_file", "edit_many", "replace_all", "replace_lines",
               "insert_after", "replace_symbol", "edit_symbol"}
+# N5: a successful state mutation changes the world, so the turn's
+# duplicate-call tracking is cleared and an identical later call may run
+# again. Reads and failed calls keep their dedup.
+STATE_MUTATING_TOOLS = EDIT_TOOLS | {
+    "run_command", "run_tests", "save_memory", "memory_forget",
+}
 # F5: a blocked tool is only useful to the model if it names a different way to
 # do the job. The alternative is another mechanism, never a rewording.
 _TOOL_FALLBACK = {
@@ -5070,6 +5076,10 @@ def _run_turn(user_text, messages):
                               + (_next_tool_hint(name) or "Tell the user what is wrong."))
                 else:
                     result = call_tool(name, args)
+                    if (name in STATE_MUTATING_TOOLS and not is_error(result)):
+                        # N5: the world changed, so an identical later call is
+                        # a legitimate repeat; identical reads stay deduped.
+                        seen.clear()
                 errs[name] = errs[name] + 1 if is_error(result) else 0
                 if name in EDIT_TOOLS:
                     fpath = str((args or {}).get("path") or "")

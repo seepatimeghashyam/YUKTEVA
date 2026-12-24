@@ -5511,6 +5511,13 @@ REPEAT_STOP_REPLY = (
 DUPLICATE_CALL = (
     "You already ran that exact call. Use the result above and try something different.")
 
+# N5: a successful state mutation changes the world, so the turn's
+# duplicate-call tracking is cleared and an identical later call may run
+# again. Reads and failed calls keep their dedup.
+STATE_MUTATING_TOOLS = frozenset({
+    "write_file", "run_command", "save_memory", "memory_forget",
+})
+
 
 class TurnPolicy:
     """Retry rules for one turn, shared by both front ends.
@@ -5980,10 +5987,16 @@ def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None):
         if seen[sig] >= 2:
             result = DUPLICATE_CALL
         else:
-            result = label_result(name, args, call_tool(name, args))
+            out = call_tool(name, args)
+            result = label_result(name, args, out)
             result, turn_chars = trim_tool_output(result, turn_chars)
             note_tool_evidence(name, args, result, ledger)
             policy.tool_ran(name, args)
+            if (name in STATE_MUTATING_TOOLS
+                    and not reliability.result_is_error(out)):
+                # N5: the world changed, so an identical later call is a
+                # legitimate repeat; identical reads stay deduplicated.
+                seen.clear()
         first = next((ln for ln in result.splitlines() if ln.strip()), "")
         print(f"  -> {first[:160]}", flush=True)
         messages.append({"role": "tool", "tool_name": name, "content": result})

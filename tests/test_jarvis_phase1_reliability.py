@@ -327,3 +327,43 @@ def test_load_turn_state_accepts_valid_payload_and_forces_unverified(
     assert nala.state["task_criteria"] == "loaded criteria"
     assert nala.state["edited"] == ["a.py"]
     assert nala.state["task_verified"] is False
+
+
+# --------------------------------------------------------------------------- #
+# N5: a successful state-mutating call is a legitimate repeat, not a duplicate.
+# --------------------------------------------------------------------------- #
+
+def test_identical_writes_run_every_time_but_identical_reads_still_dedup(
+        nala, monkeypatch, tmp_path):
+    """Pre-fix: the third identical write was refused although the file changed
+    between every write; identical reads must keep the same guard."""
+    target = tmp_path / "note.txt"
+    _configure(monkeypatch, nala, root=tmp_path, confirm=False, headless=True,
+               auto_approve=True, read_only=False, auto_commit=False, test_on=False,
+               edited=[], undo=[], log=[], task="", task_criteria="",
+               task_verified=False, edit_mode=False, speak=False, best_of_n=1,
+               dirty_before=set())
+    ran = []
+    real_call = nala.call_tool
+
+    def spy(name, args):
+        ran.append(name)
+        return real_call(name, args)
+
+    monkeypatch.setattr(nala, "call_tool", spy)
+    write = nala._native_calls(
+        [("write_file", {"path": str(target), "content": "one"})])
+    read = nala._native_calls([("read_file", {"path": str(target)})])
+    script = [write, write, write, read, read, read, ("done", [])]
+    queue = list(script)
+
+    def fake_best(_messages):
+        item = queue.pop(0)
+        return item if isinstance(item, tuple) else ("working", item)
+
+    monkeypatch.setattr(nala, "MAX_TOOL_ROUNDS", 7)
+    monkeypatch.setattr(nala, "best_reply", fake_best)
+
+    nala.run_turn("save this note", [])
+
+    assert ran == ["write_file"] * 3 + ["read_file"] * 2

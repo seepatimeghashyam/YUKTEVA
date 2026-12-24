@@ -9,6 +9,8 @@ Covered:
 - persistence failure does not break callers (journal still works on valid path)
 - sensitive/large arguments are not stored verbatim in the journal
 - outcome_unknown records are distinguishable from confirmed failures
+- the in-turn replay guard (N5): an exact completed key repeats only after
+  another successful mutation changed the state it acted on
 """
 
 from __future__ import annotations
@@ -612,6 +614,75 @@ def test_configure_journal_file_repoints_cached_agent_journals(tmp_path):
         after_parth.begin(_base_record("op-1", agent="PARTH"))
         assert target.is_file()
         assert "op-1" in target.read_text(encoding="utf-8")
+    finally:
+        oj.configure_journal_file(original)
+
+
+# --------------------------------------------------------------------------- #
+# N5: in-turn replay guard - a completed key repeats only after the state
+# changed underneath it.
+# --------------------------------------------------------------------------- #
+
+def test_completed_operation_repeats_only_after_the_state_changed(
+        parth, tmp_path):
+    """Pre-fix: an exact key that completed was refused for the rest of the
+    turn even after a later mutation changed the state it acted on."""
+    import shared.operation_journal as oj
+
+    original = oj._JOURNAL_FILE
+    try:
+        oj.configure_journal_file(tmp_path / "parth_op_journal.jsonl")
+        parth.new_turn()               # a turn starts with an empty ledger
+        rel = parth.reliability
+
+        def write(path, content):
+            return rel.run_operation(
+                "write_file", {"path": path, "content": content},
+                lambda: f"Wrote {path}",
+                result_is_error=rel.result_is_error)
+
+        try:
+            write("a.txt", "one")
+            # Nothing changed in between: an exact repeat is still a replay.
+            with pytest.raises(rel.OperationBlocked):
+                write("a.txt", "one")
+
+            # A different successful mutation changed the world; the identical
+            # call is now a legitimate repeat, not a replay.
+            write("b.txt", "two")
+            assert write("a.txt", "one") == "Wrote a.txt"
+        finally:
+            parth.state["_operations"] = {}
+    finally:
+        oj.configure_journal_file(original)
+
+
+def test_nala_completed_operation_repeats_only_after_the_state_changed(
+        nala, tmp_path):
+    """NALA keeps its own copy of the replay guard; the rule must match."""
+    import shared.operation_journal as oj
+
+    original = oj._JOURNAL_FILE
+    try:
+        oj.configure_journal_file(tmp_path / "nala_op_journal.jsonl")
+        nala.new_turn()
+        rel = nala.reliability
+
+        def write(path, content):
+            return rel.run_operation(
+                "write_file", {"path": path, "content": content},
+                lambda: f"Wrote {path}",
+                result_is_error=nala.is_error)
+
+        try:
+            write("a.txt", "one")
+            with pytest.raises(rel.OperationBlocked):
+                write("a.txt", "one")
+
+            write("b.txt", "two")
+            assert write("a.txt", "one") == "Wrote a.txt"
+        finally:
+            nala.state["_operations"] = {}
     finally:
         oj.configure_journal_file(original)
 

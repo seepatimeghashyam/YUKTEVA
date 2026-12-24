@@ -1574,6 +1574,58 @@ def test_study_turn_rejects_escapes_and_regular_turns_stay_open(tmp_path, monkey
     outside.unlink()
 
 
+def test_identical_write_runs_again_after_a_mutation_and_reads_stay_deduped(
+        tmp_path, monkeypatch):
+    # N5 end to end: once another mutation succeeded, repeating an earlier
+    # write is legitimate - the loop tracking is cleared and the operation
+    # journal's replay guard sees that the world changed. Identical reads with
+    # no change between them stay deduplicated.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setitem(P.state, "confirm", False)
+    data_dir = tmp_path / "data"
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal, data_dir=data_dir)
+    conversation = backend.create_conversation("parth", "N5")
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    ran = []
+    real_call = P.call_tool
+
+    def spy(name, args):
+        ran.append(name)
+        return real_call(name, args)
+
+    monkeypatch.setattr(P, "call_tool", spy)
+    write_first = _tool_call("write_file", {"path": str(first), "content": "one"})
+    write_second = _tool_call("write_file", {"path": str(second), "content": "two"})
+    read_first = _tool_call("read_file", {"path": str(first)})
+    fake = _FakeClient(
+        [
+            [_chunk(tool_calls=[write_first])],
+            [_chunk(tool_calls=[write_second])],
+            [_chunk(tool_calls=[write_first])],   # identical to round 1
+            [_chunk(tool_calls=[read_first])],
+            [_chunk(tool_calls=[read_first])],    # identical, nothing changed
+            [_chunk("Done.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    request = _FakeRequest(
+        "parth", "write both files, rewrite the first, read it", conversation["id"]
+    )
+    backend.start_turn(request)
+
+    # The repeated first write really ran: it overwrote an existing file, so
+    # the old version was backed up by the runtime's per-backend backup dir.
+    # A refused repeat leaves no backup behind.
+    assert ran == ["write_file"] * 3 + ["read_file"]
+    assert first.exists() and second.exists()
+    backups = data_dir / "parth" / ".jarvis_backups"
+    assert backups.exists() and any(backups.iterdir())
+
+
 def test_model_and_settings_persist_and_apply_to_parth_turn(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
