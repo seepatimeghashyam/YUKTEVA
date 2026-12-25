@@ -3816,16 +3816,59 @@ def _pdf_reader():
     return PdfReader
 
 
-def _render_missing_pdf_pages(p, pages):
-    """Render pages that have neither text nor embedded images, if PyMuPDF exists.
+# N15: a page with no extractable text and no embedded image needs a renderer to
+# turn the page into an image before OCR. PyMuPDF/pypdfium2 are not bundled; a
+# pluggable hook lets a future approved backend supply page images instead.
+PDF_PAGE_RENDERER = None
 
-    PyMuPDF is optional: the packaged runtime relies on pypdf's embedded-image
-    extraction and reports an actionable reason per page when it is absent or
-    cannot render instead of inventing text.
+
+def set_pdf_page_renderer(renderer):
+    """Register a callable (pdf_path, page_number) -> image bytes, or None."""
+    global PDF_PAGE_RENDERER
+    if renderer is not None and not callable(renderer):
+        raise TypeError("PDF page renderer must be callable or None")
+    PDF_PAGE_RENDERER = renderer
+
+
+def _render_missing_pdf_pages(p, pages):
+    """Render pages that have neither text nor embedded images.
+
+    A registered ``PDF_PAGE_RENDERER`` hook takes priority. Otherwise PyMuPDF is
+    used only when already installed (it is not bundled); when no renderer is
+    available each unrenderable page gets a clear, actionable message instead of
+    inventing text.
     """
     missing = [pg for pg in pages
                if not str(pg.get("text") or "").strip() and not pg.get("images")]
     if not missing:
+        return
+    renderer = PDF_PAGE_RENDERER
+    if renderer is not None:
+        for pg in missing:
+            page_no = int(pg["page"])
+            try:
+                data = renderer(p, page_no)
+            except Exception as exc:
+                pg["render_error"] = (
+                    f"page {page_no}: PDF page renderer failed: {exc}")
+                continue
+            if not data:
+                pg["render_error"] = (
+                    f"page {page_no} has no extractable text or embedded page "
+                    "image and the PDF page renderer returned no image")
+                continue
+            data = bytes(data)
+            if len(data) > OCR_MAX_IMAGE_BYTES:
+                pg["render_error"] = (
+                    f"page {page_no}: rendered page image is {len(data)} bytes "
+                    f"(limit {OCR_MAX_IMAGE_BYTES})")
+                continue
+            if not _image_suffix(data):
+                pg["render_error"] = (
+                    f"page {page_no}: PDF page renderer returned an unsupported "
+                    "image format")
+                continue
+            pg["images"] = [data]
         return
     try:
         import pymupdf
@@ -3834,9 +3877,11 @@ def _render_missing_pdf_pages(p, pages):
             import fitz as pymupdf
         except ImportError:
             for pg in missing:
+                page_no = int(pg["page"])
                 pg["render_error"] = (
-                    "PyMuPDF is not installed and the page has no embedded image; "
-                    "install it with 'pip install pymupdf' or use a PDF with page images")
+                    f"page {page_no} has no extractable text or embedded page "
+                    "image; no PDF page renderer is configured (register one with "
+                    "set_pdf_page_renderer)")
             return
     try:
         doc = pymupdf.open(str(p))
@@ -4187,8 +4232,9 @@ def ocr_pdf(path, output="", partial=False):
                         reasons.append(str(item[key]))
                 if not reasons:
                     reasons.append(
-                        "no embedded image and PyMuPDF is not available to render it "
-                        "(install it with 'pip install pymupdf')")
+                        "no extractable text or embedded page image; no PDF page "
+                        "renderer is configured (register one with "
+                        "set_pdf_page_renderer)")
                 errors.append(f"page {number}: " + "; ".join(reasons))
                 continue
             cached_text, cached_method = _ocr_cache_hit(

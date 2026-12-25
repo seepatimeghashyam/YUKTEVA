@@ -757,3 +757,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
   OCR, partial-output markers and no concurrent models are unchanged.
   Covered by `tests/test_ocr_cache.py` (resume after failure and cancellation,
   file/model/settings invalidation, corrupt cache recovery).
+
+## Review remediation N15 — PDF renderer hook and honest messages (Dec 2026)
+
+- `PARTH.PDF_PAGE_RENDERER` / `set_pdf_page_renderer(renderer)` provide a
+  pluggable `(pdf_path, page_number) -> image bytes` hook for pages with no
+  extractable text and no embedded image. A registered hook takes priority;
+  hook failures (exception, empty result, oversize image, unsupported image
+  bytes) are reported per page. PyMuPDF remains an optional fallback only when
+  already installed; nothing new is bundled.
+- When no renderer is available, `_render_missing_pdf_pages` and the
+  `ocr_pdf` no-image fallback report that the page has no extractable text or
+  embedded page image and point to `set_pdf_page_renderer` instead of telling
+  the user to `pip install pymupdf`. Covered by
+  `tests/test_pdf_page_renderer.py`; the existing missing-page test in
+  `tests/test_parth_ocr_pdf.py` was updated to the new message.

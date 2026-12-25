@@ -432,14 +432,14 @@ def test_ocr_pdf_renders_missing_page_messages_with_actionable_detail(
     monkeypatch.setitem(sys.modules, "fitz", None)
     parth._render_missing_pdf_pages(pdf, pages)
 
-    assert "PyMuPDF" in pages[0]["render_error"]
-    assert "pip install pymupdf" in pages[0]["render_error"]
+    assert "no extractable text" in pages[0]["render_error"].lower()
+    assert "set_pdf_page_renderer" in pages[0]["render_error"]
 
     monkeypatch.setattr(parth, "_pdf_ocr_pages", lambda _p: (pages, ""))
     out = parth.ocr_pdf(str(pdf))
 
     assert out.startswith("ERROR: OCR failed; nothing was written")
-    assert "pip install pymupdf" in out
+    assert "set_pdf_page_renderer" in out
     assert "page 1" in out
 
 
