@@ -33,7 +33,8 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     assert "shared.turn_journal" in spec
     assert 'collect_submodules("shared")' in spec
     # Phase 4: real agents and their import-time modules are bundled.
-    for marker in ('"PARTH"', '"NALA"', '"docs"', '"process_runner"', '"reliability"', '"guard"'):
+    for marker in ('"PARTH"', '"NALA"', '"docs"', '"process_runner"', '"reliability"',
+                   '"guard"', '"windows_actions"'):
         assert marker in spec, f"spec must bundle {marker}"
     # Read-only agent resources must be packaged where frozen __file__ paths
     # expect them (PARTH loads reliability.py via importlib from its own dir).

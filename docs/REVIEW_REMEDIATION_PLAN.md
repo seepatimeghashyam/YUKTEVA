@@ -187,7 +187,7 @@ Separate commits after the correctness phases, each with tests/evals:
 4. **Shorter prompt/code enforcement** — measure with evals and tighten output
    policy without breaking prompt caching. (done)
 5. **Fixed Windows helper actions** — validated helper actions for common
-   operations instead of free-form shell patterns.
+   operations instead of free-form shell patterns. (done)
 6. **Per-turn telemetry** — timing, token usage, tool rounds and cache hits
    without logging file contents.
 7. **20–30 regression tasks** — add reviewed-bug scenarios to the scorecard and

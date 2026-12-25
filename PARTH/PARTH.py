@@ -77,6 +77,7 @@ _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 import model_config  # noqa: E402  (E3 measured per-model context defaults)
+import windows_actions  # noqa: E402  (P4-5 fixed validated Windows helper actions)
 from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
 from tool_validation import (  # noqa: E402  (Phase 4.1 structured argument validation)
     argument_retry_blocked,
@@ -737,6 +738,13 @@ def run_command(command, force=False, cancel_event=None):
         return f"Command failed: {e}"
 
 
+def windows_action(action, **fields):
+    """Run one fixed, validated Windows helper action instead of shell text."""
+    args = {"action": action}
+    args.update({key: value for key, value in fields.items() if value is not None})
+    return windows_actions.perform(action, args, cwd=state.get("cwd"))
+
+
 def save_memory(note):
     if not ask_ok(f"Save to memory?\n{note}"):
         return "Cancelled by user."
@@ -1348,6 +1356,17 @@ TOOLS = [
           ["path", "content"]),
     _tool("run_command", "Run a PowerShell command on this PC: install software, launch apps, git, "
           "python, processes, settings, anything.", {"command": "PowerShell command"}, ["command"]),
+    _tool("windows_action", "Open a folder/file, an http(s) link, a Windows settings page, "
+          "or one of the common apps using a fixed validated action instead of free-form "
+          "PowerShell. Actions: open_path (path), open_url (url), open_settings (page), "
+          "open_app (app), lock_screen.",
+          {"action": "One of: open_path, open_url, open_settings, open_app, lock_screen",
+           "path": "Existing file or folder path (open_path)",
+           "url": "http(s) URL (open_url)",
+           "page": "Settings page (open_settings): display, sound, bluetooth, network, wifi, "
+                   "notifications, power, storage, about, apps, privacy, taskbar, update",
+           "app": "Common app (open_app): notepad, calculator, paint, explorer, task_manager"},
+          ["action"]),
     _tool("system_info", "Get RAM, CPU, GPU, battery and OS info.", {}, []),
     _tool("web_search", "Search the live web. Use it whenever the answer may be newer than your "
           "training data: news, prices, releases, versions, schedules, sports, weather, people.",
@@ -1379,6 +1398,9 @@ DISPATCH = {
         a.get("partial", a.get("allow_partial", False))),
     "write_file": lambda a: write_file(a["path"], a["content"], a.get("expect_sha")),
     "run_command": lambda a: run_command(a["command"]),
+    "windows_action": lambda a: windows_action(
+        a.get("action", ""), path=a.get("path"), url=a.get("url"),
+        page=a.get("page"), app=a.get("app")),
     "system_info": lambda a: system_info(),
     "web_search": lambda a: web_search(a["query"]),
     "read_webpage": lambda a: read_webpage(a["url"]),
@@ -1392,7 +1414,8 @@ DISPATCH = {
 _REQUIRED = {
     "list_files": ["path"], "read_file": ["path"], "ocr_pdf": ["path"],
     "write_file": ["path", "content"],
-    "run_command": ["command"], "web_search": ["query"], "read_webpage": ["url"],
+    "run_command": ["command"], "windows_action": ["action"],
+    "web_search": ["query"], "read_webpage": ["url"],
     "save_memory": ["note"], "memory_search": ["query"], "memory_forget": ["target"],
     "search_chats": ["query"], "search_docs": ["query"],
 }
@@ -1404,7 +1427,7 @@ _TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOL
 # not oscillate and Ollama's cached prefix survives within a session.
 _CORE_TOOL_NAMES = frozenset({
     "list_files", "read_file", "ocr_pdf", "write_file", "run_command",
-    "system_info",
+    "windows_action", "system_info",
 })
 _TOOL_GROUPS = {
     "web": ("web_search", "read_webpage"),
@@ -1492,7 +1515,7 @@ def _real_arg(val, key=None):
 # in the conversation each one asks first, so an injected document cannot make
 # PARTH run a command, write a file, or put a file's contents into a search
 # query or a URL that leaves the machine.
-DANGEROUS_TOOLS = {"run_command", "write_file", "web_search", "read_webpage"}
+DANGEROUS_TOOLS = {"run_command", "windows_action", "write_file", "web_search", "read_webpage"}
 WEB_TOOLS = {"web_search", "read_webpage"}
 DOC_TOOLS = {"search_docs"}
 FILE_READ_TOOLS = {"read_file", "ocr_pdf"}
@@ -5937,6 +5960,9 @@ HOW TO ACT ON THIS PC:
   create and write files anywhere, run PowerShell commands, launch apps, change settings,
   inspect system info, and use the web. When asked for something on the PC, use the tools
   to actually do it, then report the result in plain words. If it fails, read the error and fix it.
+- For opening a folder/file, an http(s) link, a Windows settings page, or a common app
+  (notepad, calculator, paint, explorer, task manager), use windows_action instead of
+  free-form PowerShell Start-Process/explorer patterns. Use action=lock_screen to lock the PC.
 {vision_rule()}
 - For a scanned or image-only PDF (read_file returns no extractable text), call ocr_pdf with
   its path and pass output=<file>.txt to write the complete transcription. This uses the

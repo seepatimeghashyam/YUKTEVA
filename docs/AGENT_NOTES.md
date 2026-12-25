@@ -36,7 +36,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
   - `src/components/` — `ChatView`, `Composer`, `MessageItem`, `SettingsView`,
     `StudyView`, `ContextMeter`, `MarkdownRenderer`, `NavRail`,
     `ConversationSidebar`.
-- `shared/` — guard, reliability, turn/operation journals.
+- `shared/` — guard, reliability, Windows helper actions, turn/operation journals.
 - `docs/RUNTIME_PROTOCOL.md` — frozen v1 contract + additive routes.
 - `docs/DESKTOP_INTEGRATION_PLAN.md` — parity checklist and measurements.
 - `tests/` — pytest suite (`python -m pytest -q tests`).
@@ -829,7 +829,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
 ## Phase 4.3 - relevant tools and capped context (Dec 2026)
 
 - PARTH `select_tools(user_text)` sends core tools (`list_files`, `read_file`,
-  `ocr_pdf`, `write_file`, `run_command`, `system_info`) always and adds the
+  `ocr_pdf`, `write_file`, `run_command`, `windows_action`, `system_info`) always and adds the
   optional `web`, `memory`, `chats` and `docs` groups when the turn's text (or
   `needs_web`) asks for them. Activated groups stay sticky per
   `state["conversation_id"]` (bounded to 32 conversations; `forget_tool_groups`
@@ -858,3 +858,20 @@ when you learn something durable or finish a slice of work. Keep it concise.
   sentences. Covered by `tests/test_output_policy.py`,
   `tests/test_evals.py` and `tests/test_jarvis_scorecard.py`. Live eval
   measurement remains pending while Ollama is unavailable.
+
+## Phase 4.5 - fixed Windows helper actions (Dec 2026)
+
+- New `shared/windows_actions.py` provides the strict action registry used by
+  PARTH's `windows_action` tool: `open_path`, `open_url`, `open_settings`,
+  `open_app`, and `lock_screen`. Validation enforces required/exclusive
+  arguments, rejects control characters, only allows http/https URLs, and
+  uses fixed allowlists for settings pages and common apps. Handlers call the
+  OS default handler / `webbrowser` / fixed executables and never build shell
+  command text.
+- `shared/guard.py` validates `windows_action` before deciding (invalid helper
+  actions are denied), checks its path for protected/sandbox rules, and PARTH
+  marks it dangerous so tainted content still needs confirmation. The tool is
+  in PARTH's core set and the system prompt tells the model to prefer it over
+  free-form `Start-Process`/`explorer` shell patterns. Eval cases cover opening
+  a folder, URL and settings page. Covered by `tests/test_windows_actions.py`;
+  packaging spec hidden imports include `windows_actions`.

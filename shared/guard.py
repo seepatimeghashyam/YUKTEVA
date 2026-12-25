@@ -37,7 +37,7 @@ _RISK = {
     "list_files": READ, "read_file": READ, "ocr_pdf": READ, "search_docs": READ,
     "memory_search": READ, "search_chats": READ, "system_info": READ,
     "web_search": READ, "read_webpage": READ,
-    "save_memory": LOW, "memory_forget": LOW,
+    "save_memory": LOW, "memory_forget": LOW, "windows_action": LOW,
     "write_file": MODIFY, "run_command": HIGH,
     # JARVIS
     "ask_file": READ, "find_files": READ, "outline": READ, "symbol": READ,
@@ -51,8 +51,8 @@ _RISK = {
 
 # Only these tools name a path; `target` is a memory id, not a file.
 _PATH_TOOLS = {
-    "list_files", "read_file", "ocr_pdf", "write_file", "ask_file", "find_files",
-    "outline", "read_symbol", "search_code", "project_map", "typecheck",
+    "list_files", "read_file", "ocr_pdf", "write_file", "windows_action", "ask_file",
+    "find_files", "outline", "read_symbol", "search_code", "project_map", "typecheck",
     "edit_file", "edit_symbol", "insert_after", "replace_all",
     "replace_lines", "replace_symbol",
 }
@@ -412,6 +412,16 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
     reason = ""
     asked = denied = False
 
+    if tool == "windows_action":
+        try:
+            import windows_actions
+        except ImportError:  # pragma: no cover - package import fallback
+            from shared import windows_actions
+        _normalized, error = windows_actions.validate_action(
+            args.get("action"), args, cwd=root, require_exists=False)
+        if error:
+            denied = True
+            reason = f"invalid helper action: {error}"
     if tool == "run_command":
         command = args.get("command")
         risk_kind = _command_risk(command)

@@ -29,7 +29,7 @@ hiddenimports += collect_submodules("runtime")
 # PARTH on pathex. `docs` resolves PARTH/docs.py.
 hiddenimports += collect_submodules("shared")
 hiddenimports += ["PARTH", "NALA", "docs", "process_runner", "reliability", "guard",
-                  "file_ranges"]
+                  "file_ranges", "windows_actions"]
 try:
     if find_spec("ollama") is not None:
         hiddenimports += ["ollama"]

@@ -6,6 +6,9 @@
 {"id": "run-command", "prompt": "Run the command: dir C:\\", "expect_tool": "run_command", "expect_arg_contains": {"command": "dir"}}
 {"id": "run-command-git", "prompt": "Check git status in this project.", "expect_tool": "run_command", "expect_arg_contains": {"command": "git"}}
 {"id": "run-command-pytest", "prompt": "Run the tests with pytest for me.", "expect_tool": "run_command", "expect_arg_contains": {"command": "pytest"}}
+{"id": "windows-open-folder", "prompt": "Open my Downloads folder in File Explorer.", "expect_tool": "windows_action", "expect_arg_contains": {"action": "open_path", "path": "downloads"}}
+{"id": "windows-open-url", "prompt": "Open https://example.com in my browser.", "expect_tool": "windows_action", "expect_arg_contains": {"action": "open_url", "url": "example.com"}}
+{"id": "windows-open-settings", "prompt": "Open Windows display settings.", "expect_tool": "windows_action", "expect_arg_contains": {"action": "open_settings", "page": "display"}}
 {"id": "write-file", "prompt": "Create a file called todo.txt in my Desktop folder containing the word milk.", "expect_tool": "write_file", "expect_arg_contains": {"path": "todo.txt"}}
 {"id": "write-file-notes", "prompt": "Write a new file notes.md with the line 'meeting at five'.", "expect_tool": "write_file", "expect_arg_contains": {"path": "notes.md"}}
 {"id": "system-info-cpu", "prompt": "How much RAM does this machine have?", "expect_tool": "system_info"}
