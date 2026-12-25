@@ -148,6 +148,42 @@ def test_docs_cases_are_well_formed():
         assert case.get("expect_no_hits") or case.get("expect_path_contains"), case
 
 
+def test_web_cases_are_well_formed():
+    cases = E.load_cases(E.WEB_CASES_FILE)
+
+    assert len(cases) >= 20
+    assert len({c["id"] for c in cases}) == len(cases)
+    for case in cases:
+        assert case["prompt"].strip()
+        assert isinstance(case.get("expect_search"), bool), case
+    decisions = {case["expect_search"] for case in cases}
+    assert decisions == {True, False}
+
+
+def test_the_web_routing_gold_set_passes_with_the_real_router(parth):
+    results = E.run_web_cases(E.load_cases(E.WEB_CASES_FILE))
+
+    assert all(r["passed"] for r in results), [
+        r for r in results if not r["passed"]
+    ]
+
+
+def test_web_gold_set_catches_a_search_everything_router(parth, monkeypatch):
+    monkeypatch.setattr(parth, "needs_web", lambda _text: True)
+    cases = [{"id": "study", "prompt": "physics", "expect_search": False}]
+
+    results = E.run_web_cases(cases)
+
+    assert results and not results[0]["passed"]
+    assert "stay local" in results[0]["detail"]
+
+
+def test_web_cli_reports_the_gold_set(parth, capsys):
+    assert E.main(["--web"]) == 0
+    out = capsys.readouterr().out
+    assert "web routing cases passed" in out
+
+
 def test_security_cases_are_well_formed():
     cases = E.load_cases(SECURITY_CASES)
 

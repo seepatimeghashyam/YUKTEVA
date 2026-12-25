@@ -4427,21 +4427,42 @@ AUTO_WEB = os.environ.get("PARTH_AUTO_WEB", "1").strip().lower() not in ("0", "o
 WEB_BUDGET = float(os.environ.get("PARTH_WEB_BUDGET", "20"))
 WEB_CACHE_TTL = float(os.environ.get("PARTH_WEB_TTL", "300"))
 _WEB_CACHE = {"key": None, "text": "", "at": 0.0}
-_STRONG_WEB = re.compile(
+# B4: genuinely time-sensitive triggers win even in a study question.
+_HARD_WEB = re.compile(
     r"\b(?:latest|today|tonight|breaking|weather|forecast|price|prices|"
-    r"stock|stocks|who won|release date|net worth|population|right now|"
+    r"stock|stocks|who won|release date|net worth|right now|"
     r"at the moment|as of|this (?:week|month|year)|yesterday|tomorrow|election|"
     r"out yet|available yet)\b"
     r"|\b(?:latest|breaking|today'?s) news\b|\bnews (?:today|headlines)\b"
     r"|\bwho (?:is|'s) the (?:ceo|president|prime minister|head|leader|owner)\b"
     r"|\b(?:ceo|prime minister|president) of\b"
-    r"|\bhow much (?:is|are|does|do)\b(?!\s*(?:\d+\s*[-+*/]\s*\d+|left|time|long|far|many)\b)"
     r"|\b(?:what does|how much does)\b.*\bcost\b"
     r"|\b(?:what(?:'s| is) the score|score of the (?:game|match))\b", re.I)
+_STRONG_WEB = re.compile(
+    r"\bhow much (?:is|are|does|do)\b(?!\s*(?:\d+\s*[-+*/]\s*\d+|left|time|long|far|many)\b)",
+    re.I)
 _WEAK_WEB = re.compile(
     r"\b(?:current|currently|recent|recently|live|released|update|updates|newest|"
-    r"new version|changed|still\s+(?:available|works?|working|alive|supported|"
+    r"new version|changed|population|still\s+(?:available|works?|working|alive|supported|"
     r"running|current|valid|in stock|for sale|around|active|online))\b", re.I)
+# Physics, maths, biology and CS study questions use words like "current" (in a
+# circuit) or "population" (growth) without asking for current facts.
+_STUDY_LOCAL_RX = re.compile(
+    r"\b(?:circuit|circuits|resistor|resistors|resistance|voltage|ohm|ohms|"
+    r"ampere|amperes|amp|amps|capacitor|capacitors|inductor|inductors|"
+    r"electric|electrical|magnetic|wire|wires|"
+    r"current\s+(?:through|in|across|flowing|density|of)|current density|"
+    r"kinetic|potential energy|photon|photons|wavelength|frequency|momentum|"
+    r"velocity|acceleration|friction|gravity|newton|joule|watt|thermodynamics|"
+    r"entropy|stoichiometry|derivative|integral|equation|theorem|matrix|vector|"
+    r"eigenvalue|eigenvalues|probability|algebra|calculus|geometry|triangle|"
+    r"logarithm|solve for|simplify|prove that|algorithm|algorithms|complexity|"
+    r"big-o|data structure|data structures|recursion|binary tree|linked list|"
+    r"function|functions|variable|variables|array|loop|syntax|compile|compiler|"
+    r"bytecode|textbook|homework|biology|photosynthesis|mitosis|exponential growth|"
+    r"population size|population growth|natural selection|force of|work is done|"
+    r"ball moving)\b", re.I)
+_URL_RX = re.compile(r"https?://\S+", re.I)
 _EXPLICIT_WEB = re.compile(
     r"\b(?:search (?:the )?(?:web|internet)|look (?:it |this )?up|google|"
     r"browse the web|check online|web search)\b"
@@ -4489,10 +4510,14 @@ def needs_web(text):
     s = " ".join(str(text or "").split())
     if not s:
         return False
-    if _EXPLICIT_WEB.search(s):
+    if _EXPLICIT_WEB.search(s) or _URL_RX.search(s):
         return True
     # "what did we talk about yesterday" is about this conversation, not the web.
     if _CHAT_RECALL_RX.search(s):
+        return False
+    if _HARD_WEB.search(s):
+        return True
+    if _STUDY_LOCAL_RX.search(s):
         return False
     if _STRONG_WEB.search(s):
         return True

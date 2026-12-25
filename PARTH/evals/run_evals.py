@@ -28,6 +28,7 @@ for _p in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents
 CASES_FILE = Path(__file__).with_name("cases.jsonl")
 DOCS_CASES_FILE = Path(__file__).with_name("docs_cases.jsonl")
 SECURITY_CASES_FILE = Path(__file__).with_name("security_cases.jsonl")
+WEB_CASES_FILE = Path(__file__).with_name("web_cases.jsonl")
 
 
 class _Fn:
@@ -166,6 +167,27 @@ def run_retrieval(conn, cases):
     for case in cases:
         hits = docs.search(conn, case["query"], k=case.get("k", 6))
         passed, detail = score_retrieval(case, hits)
+        results.append({"id": case["id"], "passed": passed, "detail": detail})
+    return results
+
+
+# ---------------------------------------------------------------- web routing gold set
+def score_web_case(case, actual):
+    """Score whether PARTH's local router decided to search the web."""
+    expected = bool(case.get("expect_search"))
+    if bool(actual) == expected:
+        return True, "searches the web" if expected else "stays local"
+    return False, ("should search the web" if expected
+                   else "should stay local without the web")
+
+
+def run_web_cases(cases):
+    """Run the model-free needs_web gold set (no model and no network)."""
+    import PARTH as P
+
+    results = []
+    for case in cases:
+        passed, detail = score_web_case(case, P.needs_web(case["prompt"]))
         results.append({"id": case["id"], "passed": passed, "detail": detail})
     return results
 
@@ -641,7 +663,13 @@ def main(argv=None):
                         help="run the model-free behaviour scenarios instead of the model")
     parser.add_argument("--docs-dir", default=None,
                         help="index this folder and score the retrieval gold set")
+    parser.add_argument("--web", action="store_true",
+                        help="run the model-free web-search routing gold set")
     args = parser.parse_args(argv)
+
+    if args.web:
+        results = run_web_cases(load_cases(WEB_CASES_FILE))
+        return _report(results, "web routing cases")
 
     if args.security:
         import PARTH as P

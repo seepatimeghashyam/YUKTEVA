@@ -105,11 +105,37 @@ def test_needs_web_ignores_bare_cost_score_news_and_years(text):
     "any breaking news",
     "today's news headlines",
     "is Python 3.14 still supported",
+    "what's the population of Tokyo",
+    "what is the current version of Python",
+    "what is the newest iPhone",
+    "summarise https://example.com/article",
+    "what does https://docs.python.org/3/library/sqlite3.html cover",
 ])
 def test_needs_web_keeps_time_sensitive_phrasings(text):
     import PARTH as P
 
     assert P.needs_web(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "what is the current in this circuit",
+    "what is the current through the 5 ohm resistor",
+    "what is the current density of a wire carrying 2 A",
+    "solve for the current when voltage is 12 V and resistance is 4 ohm",
+    "how much is the kinetic energy of a 2 kg ball moving at 3 m/s",
+    "how much work is done by a force of 10 N over 5 m",
+    "how much is the potential energy of a 2 kg mass at 5 m",
+    "explain how population size changes in exponential growth",
+    "what is the population growth rate in this biology problem",
+    "how has the sorting algorithm changed in this textbook question",
+    "what changed in this function",
+    "what is the newest sorting algorithm in the chapter",
+    "what is the derivative of x^2",
+])
+def test_needs_web_does_not_search_textbook_and_study_questions(text):
+    import PARTH as P
+
+    assert P.needs_web(text) is False
 
 
 def test_web_search_uses_yahoo_first(monkeypatch):
