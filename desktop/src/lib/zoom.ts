@@ -1,3 +1,5 @@
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+
 export const ZOOM_STORAGE_KEY = 'yukteva.zoom';
 export const DEFAULT_ZOOM = 1;
 export const MIN_ZOOM = 0.8;
@@ -53,5 +55,24 @@ export function storeZoom(scale: number): void {
 
 export function applyZoom(scale: number): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.style.setProperty('zoom', String(clampZoom(scale)));
+  const clamped = clampZoom(scale);
+  const isTauri =
+    typeof window !== 'undefined' &&
+    ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+  if (isTauri) {
+    // Scale the real WebView zoom level so the layout viewport (and background)
+    // always fills the window. CSS zoom on the document root shrinks the page
+    // inside the viewport and leaves blank gutters at the edges.
+    document.documentElement.style.removeProperty('zoom');
+    try {
+      void getCurrentWebview().setZoom(clamped).catch(() => {
+        // Older WebView2 builds may reject zoom requests; keep current scale.
+      });
+    } catch {
+      // Ignore an unavailable webview bridge; keyboard zoom stays stored.
+    }
+    return;
+  }
+  // Browser preview fallback only.
+  document.documentElement.style.setProperty('zoom', String(clamped));
 }

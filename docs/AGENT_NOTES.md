@@ -925,11 +925,13 @@ when you learn something durable or finish a slice of work. Keep it concise.
 
 - `desktop/src/lib/zoom.ts` owns the zoom scale (`0.8`-`1.6`, step `0.1`,
   default `1`), keyboard mapping (`Ctrl`/`Meta` + `+`/`=`, `-`/`_`, `0` reset),
-  clamping, localStorage persistence (`yukteva.zoom`) and applying CSS `zoom` to
-  the document root. `App` initialises from storage, persists changes and maps
-  the shortcuts in its global keydown handler (preventDefault so WebView zoom
-  does not also fire). No on-screen control or settings entry was added.
-  Covered by `desktop/src/lib/zoom.test.ts`.
+  clamping and localStorage persistence (`yukteva.zoom`). In the desktop app it
+  applies the native WebView zoom level (`getCurrentWebview().setZoom`, guarded
+  by `core:webview:allow-set-webview-zoom`); CSS root zoom is only a browser
+  preview fallback because it left blank gutters around the app. `App`
+  initialises from storage, persists changes and maps the shortcuts in its
+  global keydown handler. No on-screen control or settings entry was added.
+  Covered by `desktop/src/lib/zoom.test.ts` and `tests/test_packaging.py`.
 
 ## Phase 5 U2 - collapsible Study sidebar (Dec 2026)
 

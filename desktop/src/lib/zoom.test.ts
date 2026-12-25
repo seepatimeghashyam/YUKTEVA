@@ -1,4 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { setZoom } = vi.hoisted(() => ({
+  setZoom: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('@tauri-apps/api/webview', () => ({
+  getCurrentWebview: () => ({ setZoom }),
+}));
+
 import {
   applyZoom,
   clampZoom,
@@ -40,6 +49,12 @@ describe('zoom scale and persistence', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.style.removeProperty('zoom');
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    setZoom.mockClear();
+  });
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
   it('steps the scale and clamps at the limits', () => {
@@ -66,10 +81,22 @@ describe('zoom scale and persistence', () => {
     expect(readStoredZoom()).toBe(DEFAULT_ZOOM);
   });
 
-  it('applies the clamped scale to the document root', () => {
+  it('uses CSS zoom only in the browser preview fallback', () => {
     applyZoom(1.2);
     expect(document.documentElement.style.getPropertyValue('zoom')).toBe('1.2');
     applyZoom(99);
     expect(document.documentElement.style.getPropertyValue('zoom')).toBe(String(MAX_ZOOM));
+  });
+
+  it('uses native WebView zoom in the desktop app without CSS root zoom', () => {
+    document.documentElement.style.setProperty('zoom', '0.8');
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    applyZoom(1.3);
+    expect(setZoom).toHaveBeenLastCalledWith(1.3);
+    expect(document.documentElement.style.getPropertyValue('zoom')).toBe('');
+    applyZoom(99);
+    expect(setZoom).toHaveBeenLastCalledWith(MAX_ZOOM);
+    applyZoom(0.1);
+    expect(setZoom).toHaveBeenLastCalledWith(MIN_ZOOM);
   });
 });

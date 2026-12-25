@@ -145,6 +145,15 @@ def test_tauri_csp_blocks_remote_images():
         assert allowed in sources
 
 
+def test_capabilities_allow_native_webview_zoom():
+    # Keyboard zoom uses the real WebView zoom level (layout + background stay
+    # full-window) instead of CSS root zoom; the Tauri command needs permission.
+    capabilities = json.loads(
+        _read(DESKTOP / "src-tauri" / "capabilities" / "default.json")
+    )
+    assert "core:webview:allow-set-webview-zoom" in capabilities["permissions"]
+
+
 def test_tauri_conf_bundles_staged_runtime_and_builds_it_first():
     conf = json.loads(_read(TAURI_CONF))
     assert conf["bundle"]["targets"] == ["nsis"]
