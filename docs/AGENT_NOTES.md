@@ -741,3 +741,19 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `auto_chat_context` again. Covered by `tests/test_context_once.py` (bundle
   reuse, one retrieval per multi-round turn, live ledger update, history
   settlement no re-lookup).
+
+## Review remediation N14 — per-page OCR cache/resume (Dec 2026)
+
+- `ocr_pdf` caches successful vision transcriptions per page in
+  `DATA_DIR/ocr_cache.json` under the resolved file path and a
+  `size:mtime_ns` stamp, keyed also by the active vision model and OCR
+  settings (`OCR_NUM_CTX`, `OCR_MAX_TOKENS`, `OCR_MAX_CONTINUATIONS`,
+  image limits and the OCR prompt hash). Plain text pages are re-extracted
+  from the PDF each run and not cached.
+- Each successful page is written immediately (atomic temp-file replace), so
+  a later page failure, cancellation or process exit leaves earlier pages
+  resumable. File changes, model switches and settings changes invalidate the
+  entry; a corrupt cache file is ignored and rebuilt. Active-vision-model-only
+  OCR, partial-output markers and no concurrent models are unchanged.
+  Covered by `tests/test_ocr_cache.py` (resume after failure and cancellation,
+  file/model/settings invalidation, corrupt cache recovery).

@@ -4031,6 +4031,102 @@ def _transcribe_page_images(images, page_no, total):
     return text, f"vision ({model})", ""
 
 
+# N14: per-page OCR results are cached under the file's identity so a failed or
+# cancelled run can resume later without re-transcribing pages that already
+# succeeded. Entries are invalidated when the file changes or when the active
+# vision model / OCR settings change.
+OCR_CACHE_VERSION = 1
+
+
+def _ocr_cache_path():
+    return DATA_DIR / "ocr_cache.json"
+
+
+def _ocr_file_stamp(p):
+    try:
+        st = p.stat()
+        return f"{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return ""
+
+
+def _ocr_cache_settings():
+    return {
+        "num_ctx": str(OCR_NUM_CTX),
+        "max_tokens": str(OCR_MAX_TOKENS),
+        "max_continuations": str(OCR_MAX_CONTINUATIONS),
+        "max_images_per_page": str(OCR_MAX_IMAGES_PER_PAGE),
+        "max_image_bytes": str(OCR_MAX_IMAGE_BYTES),
+        "prompt_sha1": hashlib.sha1(OCR_PROMPT.encode("utf-8")).hexdigest()[:16],
+    }
+
+
+def _ocr_cache_load():
+    empty = {"version": OCR_CACHE_VERSION, "files": {}}
+    try:
+        data = json.loads(_ocr_cache_path().read_text(encoding="utf-8"))
+    except Exception:
+        return empty
+    if not isinstance(data, dict) or data.get("version") != OCR_CACHE_VERSION:
+        return empty
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return empty
+    return {"version": OCR_CACHE_VERSION, "files": files}
+
+
+def _ocr_cache_write(cache):
+    try:
+        path = _ocr_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _ocr_cache_pages(cache, p, model, settings):
+    """Return cached {page: {text, method}} for this file identity, or {}."""
+    key = str(p.resolve())
+    stamp = _ocr_file_stamp(p)
+    entry = cache["files"].get(key)
+    if (isinstance(entry, dict) and stamp
+            and entry.get("stamp") == stamp
+            and entry.get("model") == model
+            and entry.get("settings") == settings):
+        pages = entry.get("pages")
+        if isinstance(pages, dict):
+            return pages
+    if key in cache["files"]:
+        cache["files"].pop(key, None)
+        _ocr_cache_write(cache)
+    return {}
+
+
+def _ocr_cache_hit(cache_pages, number, model):
+    saved = cache_pages.get(str(number))
+    if not isinstance(saved, dict):
+        return "", ""
+    text = str(saved.get("text") or "").strip()
+    if not text:
+        return "", ""
+    method = str(saved.get("method") or f"vision ({model})")
+    return text, method
+
+
+def _ocr_cache_store_page(cache, p, pages, model, settings, number, text,
+                          method):
+    pages[str(number)] = {"text": str(text), "method": str(method or "")}
+    cache["files"][str(p.resolve())] = {
+        "stamp": _ocr_file_stamp(p),
+        "model": model,
+        "settings": settings,
+        "pages": pages,
+    }
+    _ocr_cache_write(cache)
+
+
 def ocr_pdf(path, output="", partial=False):
     """Transcribe a scanned/image-only PDF, optionally writing every page to a file.
 
@@ -4061,6 +4157,10 @@ def ocr_pdf(path, output="", partial=False):
     methods = set()
     errors = []
     total_pages = len(pages)
+    cache_model = state.get("model") or ""
+    cache_settings = _ocr_cache_settings()
+    cache = _ocr_cache_load()
+    cache_pages = _ocr_cache_pages(cache, p, cache_model, cache_settings)
     try:
         for item in pages:
             _ocr_check_cancel()
@@ -4091,6 +4191,12 @@ def ocr_pdf(path, output="", partial=False):
                         "(install it with 'pip install pymupdf')")
                 errors.append(f"page {number}: " + "; ".join(reasons))
                 continue
+            cached_text, cached_method = _ocr_cache_hit(
+                cache_pages, number, cache_model)
+            if cached_text:
+                texts[number] = cached_text
+                methods.add(cached_method)
+                continue
             _ocr_check_cancel()
             text, method, why = _transcribe_page_images(images, number, total_pages)
             if why or not str(text or "").strip():
@@ -4098,6 +4204,9 @@ def ocr_pdf(path, output="", partial=False):
                 continue
             texts[number] = text.strip()
             methods.add(method)
+            _ocr_cache_store_page(
+                cache, p, cache_pages, cache_model, cache_settings,
+                number, texts[number], method)
     except Exception as exc:
         if _ocr_cancelled_error(exc):
             return "ERROR: OCR cancelled; nothing was written."
