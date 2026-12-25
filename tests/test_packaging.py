@@ -26,6 +26,29 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def test_release_version_is_consistent_across_packages_and_runtime():
+    # The desktop shell, installer, runtime sidecar and UI badge ship as one
+    # versioned release; keep every metadata source in sync.
+    package = json.loads(_read(PACKAGE_JSON))
+    lock = json.loads(_read(DESKTOP / "package-lock.json"))
+    tauri = json.loads(_read(TAURI_CONF))
+    cargo = _read(DESKTOP / "src-tauri" / "Cargo.toml")
+    cargo_lock = _read(DESKTOP / "src-tauri" / "Cargo.lock")
+    nsis = _read(DESKTOP / "packaging" / "installer.nsi")
+    protocol = _read(ROOT / "runtime" / "protocol.py")
+    settings = _read(DESKTOP / "src" / "components" / "SettingsView.tsx")
+
+    assert package["version"] == "2.0.0"
+    assert lock["version"] == package["version"]
+    assert lock["packages"][""]["version"] == package["version"]
+    assert tauri["version"] == package["version"]
+    assert 'version = "2.0.0"' in cargo.split("[dependencies]", 1)[0]
+    assert 'name = "yukteva"\nversion = "2.0.0"' in cargo_lock
+    assert '!define PRODUCT_VERSION "2.0.0"' in nsis
+    assert 'RUNTIME_VERSION = "2.0.0"' in protocol
+    assert "v2.0.0" in settings
+
+
 def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
     spec = _read(SPEC)
     assert "runtime_entry.py" in spec

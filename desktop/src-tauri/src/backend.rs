@@ -136,7 +136,7 @@ cargo tauri build
 
 The output lands in `src-tauri/target/release/bundle/`:
 
-- `nsis/YUKTEVA_1.0.0_x64-setup.exe` — per-user installer, no admin prompt
+- `nsis/YUKTEVA_2.0.0_x64-setup.exe` — per-user installer, no admin prompt
 - `yukteva.exe` — the standalone binary
 
 Before tagging a release, build with `--debug` first to confirm the frontend is embedded and the app boots with no dev server running."#.to_string(),

@@ -3,7 +3,7 @@
 **Status:** Frozen v1 contract; Phase 4 wires the real PARTH/NALA backend
 (implemented in `runtime/protocol.py`, `runtime/service.py`,
 `runtime/server.py`, `runtime/agents_backend.py`).
-**Protocol version:** `1` (`protocol_version`; runtime version `0.4.0`)
+**Protocol version:** `1` (`protocol_version`; runtime version `2.0.0`)
 
 The desktop shell talks only to this loopback HTTP/SSE runtime. The runtime
 owns transport, durable turn events, approvals, cancellation and replay; the
@@ -24,7 +24,7 @@ nothing is faked in either mode.
 - Parent handshake: the runtime prints one line on stdout when listening:
 
   ```
-  YUKTEVA_RUNTIME_READY {"event":"ready","host":"127.0.0.1","port":51234,"pid":1234,"service":"yukteva-runtime","version":"0.4.0","protocol_version":1}
+  YUKTEVA_RUNTIME_READY {"event":"ready","host":"127.0.0.1","port":51234,"pid":1234,"service":"yukteva-runtime","version":"2.0.0","protocol_version":1}
   ```
 
   A parent-supplied token (`--token` or `YUKTEVA_RUNTIME_TOKEN`) is never
@@ -75,7 +75,7 @@ local service probes). All routes require auth unless noted.
 {
   "status": "ok",
   "service": "yukteva-runtime",
-  "version": "0.4.0",
+  "version": "2.0.0",
   "protocol_version": 1,
   "phase": 4,
   "mock": false,

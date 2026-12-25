@@ -16,7 +16,7 @@ import time
 from typing import Any, Optional
 
 PROTOCOL_VERSION = 1
-RUNTIME_VERSION = "0.4.0"
+RUNTIME_VERSION = "2.0.0"
 RUNTIME_PHASE = 4
 
 # API agent ids are lowercase (matching the desktop UI); turn-journal agent

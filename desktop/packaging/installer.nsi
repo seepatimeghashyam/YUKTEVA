@@ -14,7 +14,7 @@ ManifestDPIAware true
 !include "x64.nsh"
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.0.0"
+  !define PRODUCT_VERSION "2.0.0"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "..\runtime-build\installer\YUKTEVA_${PRODUCT_VERSION}_x64-setup.exe"

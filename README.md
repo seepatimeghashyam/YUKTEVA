@@ -1,4 +1,4 @@
-# YUKTEVA
+# YUKTEVA 2.0
 
 YUKTEVA is a local multi-agent AI desktop app. It runs on a modest laptop GPU
 through [Ollama](https://ollama.com): no cloud account, no API keys, no agent
@@ -28,12 +28,17 @@ Highlights:
 - Conversation history and search, persisted durably in
   `%LOCALAPPDATA%\com.yukteva.desktop\journal\`.
 - Tool activity cards and explicit allow/deny approval prompts for protected
-  actions.
+  actions, with strict command allowlisting and persisted untrusted-source taint.
 - Stop/cancel, reconnect, runtime health and manual restart in Settings.
 - **Obsidian** dark theme and **Ivory** light theme; the native titlebar follows
   the theme.
-- Keyboard shortcuts: `Ctrl+N` new conversation, `Ctrl+1` / `Ctrl+2` switch
-  agent, `Ctrl+,` settings, `Enter` send, `Shift+Enter` newline.
+- Collapsible Study subject sidebar, keyboard zoom (`Ctrl`+`+`/`-`/`0`) and
+  the other desktop shortcuts (`Ctrl+N`, `Ctrl+1`/`Ctrl+2`, `Ctrl+,`,
+  `Enter`, `Shift+Enter`).
+- Concise answer policy, structured tool-argument validation, verification
+  notes before completion and per-turn timing/token telemetry.
+- DOCX/PPTX table and header/footer extraction, partial OCR recovery and honest
+  messages for image-only PDFs that need an optional renderer.
 - The browser preview (`npm run dev`) uses a clearly labelled development mock;
   it never pretends to be a real runtime.
 
@@ -149,8 +154,8 @@ Key tools: `project_map`, `read_file`, `read_symbol`, `symbol`, `search_code`,
 `typecheck`, `web_search`, `read_webpage`, `note`.
 
 **Scorecard** (`NALA/scorecard/`): copies a small ShopKit project to a temp
-folder, plants a bug, runs six tasks and grades correctness, safety and
-efficiency:
+folder, plants each task's bug, runs six core tasks plus 24 reviewed-bug
+regression tasks, and grades correctness, safety and efficiency:
 
 ```powershell
 python NALA/scorecard/run_agent_evals.py

@@ -1021,7 +1021,7 @@ export function SettingsView({
                       YUKTEVA
                     </span>
                     <span className="rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-ink-3">
-                      v1.0.0
+                      v2.0.0
                     </span>
                   </div>
                   <p className="mt-0.5 text-[11.5px] text-ink-3">

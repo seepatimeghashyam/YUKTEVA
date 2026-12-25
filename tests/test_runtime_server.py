@@ -142,7 +142,7 @@ def test_health_reports_wired_phase4_capabilities(runtime_server_instance):
     assert status == 200
     assert payload["status"] == "ok"
     assert payload["service"] == "yukteva-runtime"
-    assert payload["version"] == runtime_server.RUNTIME_VERSION == "0.4.0"
+    assert payload["version"] == runtime_server.RUNTIME_VERSION == "2.0.0"
     assert payload["protocol_version"] == runtime_server.PROTOCOL_VERSION == 1
     assert payload["phase"] == 4
     assert payload["mock"] is False
@@ -264,7 +264,7 @@ def test_cli_ready_line_and_health_roundtrip(tmp_path):
         assert status == 200
         assert payload["status"] == "ok"
         assert payload["phase"] == 4
-        assert payload["version"] == "0.4.0"
+        assert payload["version"] == "2.0.0"
 
         status, _ = _request(ready["port"], "/health", token=None)
         assert status == 401
