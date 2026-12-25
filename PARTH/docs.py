@@ -280,7 +280,27 @@ def _fts_query(query, mode="OR"):
     return joiner.join(f'"{w}"' for w in words)
 
 
-def _match_rows(conn, match, k):
+def _under_path(candidate, root):
+    """True when candidate is root itself or sits under it (case-insensitive)."""
+    try:
+        cand = os.path.normcase(str(Path(candidate)))
+        base = os.path.normcase(str(Path(root).expanduser().resolve()))
+    except (OSError, TypeError, ValueError):
+        return False
+    if cand == base:
+        return True
+    if not base.endswith(os.sep):
+        base += os.sep
+    return cand.startswith(base)
+
+
+def _match_rows(conn, match, k, path=None):
+    if path:
+        rows = conn.execute(
+            "SELECT path, page, text, bm25(chunks) AS score "
+            "FROM chunks WHERE chunks MATCH ? ORDER BY score",
+            (match,)).fetchall()
+        return [row for row in rows if _under_path(row["path"], path)]
     return conn.execute(
         "SELECT path, page, text, bm25(chunks) AS score "
         "FROM chunks WHERE chunks MATCH ? ORDER BY score LIMIT ?",
@@ -321,7 +341,7 @@ def _diverse_rows(rows, k, max_per_file=2):
     return picked
 
 
-def search(conn, query, k=6, max_per_file=2):
+def search(conn, query, k=6, max_per_file=2, path=None):
     words = _fts_words(query)
     if not words:
         return []
@@ -346,10 +366,10 @@ def search(conn, query, k=6, max_per_file=2):
             candidates.append(row)
 
     for match in tiers:
-        add(_match_rows(conn, match, limit))
+        add(_match_rows(conn, match, limit, path=path))
     rows = _diverse_rows(candidates, k, max_per_file=max_per_file)
     if len(rows) < k:
-        add(_match_rows(conn, _fts_query(query), limit))
+        add(_match_rows(conn, _fts_query(query), limit, path=path))
         rows = _diverse_rows(candidates, k, max_per_file=max_per_file)
     return [{"path": r["path"], "page": r["page"], "text": r["text"],
              "score": r["score"]} for r in rows]

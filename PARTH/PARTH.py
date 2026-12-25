@@ -1280,8 +1280,10 @@ TOOLS = [
     _tool("search_chats", "Search your saved past conversations for something the user said or decided.",
           {"query": "Words to find"}, ["query"]),
     _tool("search_docs", "Search the user's indexed documents (files and folders added to the "
-          "document brain). Use it for questions about their own materials; cite the source path.",
-          {"query": "What to find in the documents"}, ["query"]),
+          "document brain). Use it for questions about their own materials; cite the source path. "
+          "Pass path to limit the search to one indexed folder or file.",
+          {"query": "What to find in the documents",
+           "path": "Optional folder or file path to limit the search"}, ["query"]),
 ]
 
 DISPATCH = {
@@ -1301,7 +1303,7 @@ DISPATCH = {
     "memory_search": lambda a: memory_search_text(a["query"]),
     "memory_forget": lambda a: memory_forget(a["target"]),
     "search_chats": lambda a: search_chats(a["query"]),
-    "search_docs": lambda a: search_docs(a["query"]),
+    "search_docs": lambda a: search_docs(a["query"], a.get("path")),
 }
 
 _REQUIRED = {
@@ -4115,7 +4117,7 @@ def _docs_char_budget(default=6000):
         return default
 
 
-def docs_lookup(query, k=6):
+def docs_lookup(query, k=6, path=None):
     """Search the indexed documents. Returns citable text or a clear no-answer."""
     if docs is None:
         return "Document index unavailable (docs.py is missing)."
@@ -4123,7 +4125,7 @@ def docs_lookup(query, k=6):
         conn = _docs_connect()
         try:
             _docs_refresh(conn)
-            rows = docs.search(conn, query, k=k)
+            rows = docs.search(conn, query, k=k, path=path)
             total = docs.stats(conn)["chunks"]
         finally:
             conn.close()
@@ -4158,9 +4160,9 @@ def docs_indexing(target, force=False):
     return msg
 
 
-def search_docs(query):
+def search_docs(query, path=None):
     """Tool entry point: document text is untrusted, so call_tool wraps it."""
-    return docs_lookup(query)
+    return docs_lookup(query, path=path)
 
 
 def docs_stats():
@@ -5003,7 +5005,16 @@ def _retrieve_block(folder, text, on_status=None, ledger=None):
     """
     if docs is None:
         return ""
-    query = _retrieval_query(text)
+    target = _path_here(text)
+    filter_path = str(target) if target is not None else (
+        str(folder) if folder is not None else None)
+    query_text = text
+    if target is not None:
+        # A request naming a path should filter by it, not search for the
+        # path's own folder names as keywords.
+        query_text = query_text.replace(str(target), " ").replace(
+            target.as_posix(), " ")
+    query = _retrieval_query(query_text)
     if not query:
         return ""
     if folder is not None:
@@ -5011,14 +5022,11 @@ def _retrieve_block(folder, text, on_status=None, ledger=None):
     try:
         conn = _docs_connect()
         try:
-            rows = docs.search(conn, query, k=6)
+            rows = docs.search(conn, query, k=6, path=filter_path)
         finally:
             conn.close()
     except Exception:
         return ""
-    if folder is not None:
-        prefix = str(folder).lower().rstrip("\\/") + os.sep.lower()
-        rows = [r for r in rows if str(r["path"]).lower().startswith(prefix)]
     if not rows:
         return ""
     body = docs.format_context(rows, budget=_docs_char_budget())
