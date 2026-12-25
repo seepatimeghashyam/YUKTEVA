@@ -800,3 +800,27 @@ when you learn something durable or finish a slice of work. Keep it concise.
   marks the payload `retry_exhausted` and blocks further attempts for that tool
   in the turn. Invalid calls never reach dispatch, guard or the operation
   journal. Covered by `tests/test_tool_argument_validation.py`.
+
+## Phase 4.2 - done requires verification (Dec 2026)
+
+- `PARTH/reliability.py` and `NALA/reliability.py` now expose
+  `turn_outcome(operation, args)` and record `outcome_unknown` / `failed` in
+  the per-turn `_operations` ledger when a protected side effect raises (the
+  empty-result path already did). Note the ledger key shapes differ: PARTH keys
+  are `operation:argument_digest`, NALA keys are `argument_digest` alone.
+- `PARTH._call_tool_impl` and `NALA._call_tool_impl` turn an `outcome_unknown`
+  result (empty return or exception) into an explicit
+  `Tool error: outcome_unknown - ...` / `ERROR: outcome_unknown - ...` message
+  stating that the side effect may or may not have happened and to verify
+  before retrying (`/recovery`).
+- `PARTH.TurnPolicy.note_action` tracks `write_file` and `run_command`
+  outcomes (`completed`, `failed`, `outcome_unknown`; run_command also checks
+  `[exit code N]`). Both PARTH console `_console_tools` and runtime
+  `_parth_loop` feed raw tool results before label/trim. `TurnPolicy.settle`
+  appends `[verification] UNVERIFIED` notes for uncertain outcomes, failed
+  actions paired with a success/`Done` claim, or edit/command claims with no
+  matching successful action. Honest failure wording (couldn't/failed/denied)
+  is left alone, and `Done.` after a successful action stays unchanged.
+- The runtime streams only the appended suffix; console/desktop history keeps
+  the settled text. Covered by `tests/test_parth_verification.py`; the existing
+  sandbox-denied write runtime test now expects the verification note.

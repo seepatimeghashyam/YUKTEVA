@@ -558,6 +558,14 @@ def previously_completed(record):
     return mutations <= stamp
 
 
+def turn_outcome(operation, args):
+    """Return how this turn recorded an operation, or None when not run."""
+    key = f"{operation}:{argument_digest(args)}"
+    ledger = _ledger().get("_operations") or {}
+    value = ledger.get(key)
+    return value if isinstance(value, str) else None
+
+
 def mark_blocked(operation, args, kind, outcome, approval=None, detail=None):
     """Record an operation that never reached execution (denied/cancelled).
 
@@ -718,8 +726,9 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
         try:
             result = fn()
         except BaseException as exc:  # noqa: BLE001 - journal then re-raise
+            uncertain = kind == OPERATION_NON_IDEMPOTENT
             if handle is not None:
-                if kind == OPERATION_NON_IDEMPOTENT:
+                if uncertain:
                     # A cancellation or unexpected exception can happen after a
                     # partial side effect.  Never claim failure when uncertain,
                     # and remember it here in case the terminal write also fails.
@@ -733,6 +742,9 @@ def run_operation(operation, args, fn, approval=None, result_is_error=None):
                                 detail=f"{type(exc).__name__}: {exc}",
                                 finished_at=_now())
                     _record_terminal(backend, handle, "fail", done)
+            if protected:
+                ledger = _ledger().setdefault("_operations", {})
+                ledger[key] = "outcome_unknown" if uncertain else "failed"
             raise
         else:
             failed = bool(result_is_error and result_is_error(result))
@@ -837,6 +849,7 @@ __all__ = [
     "result_is_error",
     "run_in_context",
     "run_operation",
+    "turn_outcome",
     "turn_scope",
     "uncertain_operation",
     "unfinished_operations",

@@ -178,9 +178,9 @@ Open execution order:
 Separate commits after the correctness phases, each with tests/evals:
 
 1. **Validation/retry exact errors** — return structured tool-argument errors
-   and retry once where safe.
+   and retry once where safe. (done)
 2. **Done requires verification** — prevent unverified “done” claims for edits
-   and commands; mark uncertain outcomes explicitly.
+   and commands; mark uncertain outcomes explicitly. (done)
 3. **Relevant tools/text** — reduce per-turn prompt/tool text while keeping the
    system prompt byte-identical inside a session; keep changing content at the
    end.

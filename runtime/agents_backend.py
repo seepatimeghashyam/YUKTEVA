@@ -3693,6 +3693,7 @@ class AgentsBackend(RuntimeBackend):
                     raw_result = track_argument_retry(
                         name, raw_result, arg_retries, arg_stopped
                     )
+                    policy.note_action(name, args, raw_result)
                     result = P.label_result(name, args, raw_result)
                     result, turn_chars = P.trim_tool_output(result, turn_chars)
                     P.note_tool_evidence(name, args, result, ledger)

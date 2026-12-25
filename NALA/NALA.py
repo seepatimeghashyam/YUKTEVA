@@ -3617,9 +3617,19 @@ def _call_tool_impl(name, args, cancel_event=None, force_event=None):
     except reliability.OperationBlocked as e:
         return f"ERROR: {e}"
     except KeyError as e:
+        if reliability.turn_outcome(name, args) == "outcome_unknown":
+            return (f"ERROR: outcome_unknown - {name}: missing argument {e}; the "
+                    "side effect may or may not have happened. Verify before "
+                    "retrying (see /recovery).")
         return f"ERROR: missing argument {e}"
     except Exception as e:
+        if reliability.turn_outcome(name, args) == "outcome_unknown":
+            return (f"ERROR: outcome_unknown - {name}: {e}; the side effect may or "
+                    "may not have happened. Verify before retrying (see /recovery).")
         return f"ERROR: {type(e).__name__}: {e}"
+    if reliability.turn_outcome(name, args) == "outcome_unknown":
+        return (f"ERROR: outcome_unknown - tool {name} returned no result; the side "
+                "effect may or may not have happened. Verify before retrying (see /recovery).")
     if raw is None or not str(raw).strip():
         return f"ERROR: tool {name} returned no result; the operation is not confirmed."
     result = str(raw)

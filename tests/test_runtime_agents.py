@@ -1809,7 +1809,9 @@ def test_study_turn_rejects_escapes_and_regular_turns_stay_open(tmp_path, monkey
     request = _FakeRequest("parth", "Save this outside the folder", conversation_id)
     result = backend.start_turn(request)
 
-    assert result.reply == "Done."
+    assert result.reply.startswith("Done.")
+    assert "[verification] UNVERIFIED" in result.reply
+    assert "write_file" in result.reply
     assert P.state["sandbox"] is True
     assert not escape.exists()
     summary = request.tool_results[0][3].lower()

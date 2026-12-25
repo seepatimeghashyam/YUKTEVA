@@ -2079,15 +2079,26 @@ def _call_tool_impl(name, args):
     try:
         # Identity and approval are persisted before the side effect runs, and
         # an uncertain outcome is never reported as a clean failure.
-        out = str(reliability.run_operation(
+        raw = reliability.run_operation(
             name, args, lambda: fn(args), approval=approval,
-            result_is_error=reliability.result_is_error))
+            result_is_error=reliability.result_is_error)
     except reliability.OperationBlocked as e:
         return f"Tool error: {e}"
     except KeyError as e:
+        if reliability.turn_outcome(name, args) == "outcome_unknown":
+            return (f"Tool error: outcome_unknown - {name}: missing argument {e}; "
+                    "the side effect may or may not have happened. Verify before "
+                    "retrying (see /recovery).")
         return f"Tool error: missing argument {e}"
     except Exception as e:
+        if reliability.turn_outcome(name, args) == "outcome_unknown":
+            return (f"Tool error: outcome_unknown - {name}: {e}; the side effect "
+                    "may or may not have happened. Verify before retrying (see /recovery).")
         return f"Tool error: {e}"
+    if reliability.turn_outcome(name, args) == "outcome_unknown":
+        return (f"Tool error: outcome_unknown - {name} returned no result; the side "
+                "effect may or may not have happened. Verify before retrying (see /recovery).")
+    out = str(raw)
     if len(out) > MAX_TOOL_CHARS:
         out = out[:MAX_TOOL_CHARS] + f"\n...[truncated, {len(out)} chars total]"
     if name in WEB_TOOLS:
@@ -6242,6 +6253,45 @@ DUPLICATE_CALL = (
 STATE_MUTATING_TOOLS = frozenset({
     "write_file", "run_command", "save_memory", "memory_forget",
 })
+_TRACKED_ACTIONS = frozenset({"write_file", "run_command"})
+_EXIT_CODE_RX = re.compile(r"\[exit(?: code)? (-?\d+)\]")
+_FAILURE_ACK_RX = re.compile(
+    r"\b(?:can['\u2019]t|cannot|couldn['\u2019]t|could not|didn['\u2019]t|did not|"
+    r"failed|failure|error|denied|unable|not (?:saved|written|run|ran|created|"
+    r"updated|modified|executed|done)|wasn['\u2019]t|was not|never)\b",
+    re.IGNORECASE,
+)
+_DONE_CLAIM_RX = re.compile(r"\bdone\b", re.IGNORECASE)
+_EDIT_CLAIM_RX = re.compile(
+    r"^\s*(?:saved|wrote|written|created|updated|edited|modified|fixed|changed|"
+    r"patched|rewrote|overwrote|deleted|removed|renamed|appended|replaced)\b|"
+    r"\bi(?:\s+(?:have|just|already))?\s+(?:saved|wrote|written|created|updated|"
+    r"edited|modified|fixed|changed|patched|rewrote|overwrote|deleted|removed|"
+    r"renamed|appended|replaced)\b",
+    re.IGNORECASE,
+)
+_COMMAND_CLAIM_RX = re.compile(
+    r"\bi(?:\s+(?:have|just|already))?\s+(?:ran|run|executed|started|installed|"
+    r"built|tested)\b|"
+    r"\b(?:tests?|build|command|suite)\b[^.\n]{0,30}\b(?:pass(?:ed|es)?|"
+    r"succeed(?:ed)?|green|clean|ok|completed)\b",
+    re.IGNORECASE,
+)
+_EDIT_VERB_RX = re.compile(
+    r"\b(?:write|save|create|edit|update|modify|change|fix|patch|add|delete|"
+    r"remove|append|replace|rename|rewrite|implement)\b",
+    re.IGNORECASE,
+)
+_FILE_INTENT_RX = re.compile(
+    r"(?:\b(?:file|files|folder|directory|code|script|project|repo|repository|"
+    r"function|class|module|readme|config|notes?|tests?)\b|[\\/]|\.\w{1,6}\b)",
+    re.IGNORECASE,
+)
+_COMMAND_INTENT_RX = re.compile(
+    r"\b(?:run|execute|test|tests|build|install|compile|lint|start|launch|"
+    r"git|pytest|npm|pip|command|shell|terminal)\b",
+    re.IGNORECASE,
+)
 
 
 class TurnPolicy:
@@ -6274,6 +6324,8 @@ class TurnPolicy:
         self.history_checked = False
         # E4: reuse the turn's automatic chat lookup instead of searching again.
         self.chat_found = chat_found
+        # P4-2: observable edit/command outcomes, used to verify done claims.
+        self.actions = []
 
     @property
     def read_happened(self):
@@ -6377,7 +6429,90 @@ class TurnPolicy:
             # invent a scene.
             text = NO_HISTORY_REPLY
             replaced.append("no_history")
+        text, verified = self._verify_claims(text)
+        if not verified:
+            replaced.append("unverified")
         return text, replaced
+
+    def note_action(self, name, args, result):
+        """Record what an edit or command tool actually proved this turn."""
+        if name not in _TRACKED_ACTIONS:
+            return
+        text = "" if result is None else str(result)
+        low = text.strip().lower()
+        detail = ""
+        if not low or "outcome_unknown" in low:
+            outcome = "outcome_unknown"
+        elif name == "run_command":
+            match = _EXIT_CODE_RX.search(text)
+            if match and int(match.group(1)) != 0:
+                outcome = "failed"
+                detail = f"exit code {match.group(1)}"
+            elif reliability.result_is_error(text):
+                outcome = "failed"
+            else:
+                outcome = "completed"
+        elif reliability.result_is_error(text):
+            outcome = "failed"
+        else:
+            outcome = "completed"
+        if outcome == "failed" and not detail:
+            detail = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:160]
+        self.actions.append({
+            "tool": name,
+            "args": dict(args or {}) if isinstance(args, dict) else {},
+            "outcome": outcome,
+            "detail": detail,
+        })
+
+    def _verify_claims(self, text):
+        """Name edits/commands that were not verified instead of accepting Done."""
+        failed = [a for a in self.actions if a["outcome"] == "failed"]
+        uncertain = [a for a in self.actions if a["outcome"] == "outcome_unknown"]
+        tracked = {a["tool"] for a in self.actions}
+        completed = {a["tool"] for a in self.actions if a["outcome"] == "completed"}
+        low = str(text or "").lower()
+        user_low = str(self.user_text or "").lower()
+        notes = []
+        if uncertain:
+            already_named = "outcome_unknown" in low and "uncertain" in low
+            if not already_named:
+                for action in uncertain:
+                    notes.append(
+                        f"[verification] UNVERIFIED (uncertain outcome): {action['tool']} "
+                        "returned outcome_unknown; the side effect may or may not have "
+                        "happened. Verify before retrying (see /recovery)."
+                    )
+        if not _FAILURE_ACK_RX.search(low):
+            claims_command = bool(_COMMAND_CLAIM_RX.search(low))
+            claims_edit = bool(_EDIT_CLAIM_RX.search(low))
+            done_claim = bool(_DONE_CLAIM_RX.search(low))
+            wants_command = bool(_COMMAND_INTENT_RX.search(user_low))
+            wants_edit = bool(_EDIT_VERB_RX.search(user_low)
+                              and _FILE_INTENT_RX.search(user_low))
+            command_claim = claims_command or (done_claim and wants_command)
+            edit_claim = claims_edit or (done_claim and wants_edit)
+            if command_claim or edit_claim or (done_claim and (failed or uncertain)):
+                for action in failed:
+                    detail = f" ({action['detail']})" if action["detail"] else ""
+                    notes.append(
+                        f"[verification] UNVERIFIED: {action['tool']} failed{detail}; "
+                        "do not claim it succeeded."
+                    )
+                if command_claim and "run_command" not in completed and "run_command" not in tracked:
+                    notes.append(
+                        "[verification] UNVERIFIED: no successful run_command action was "
+                        "recorded this turn, so the command claim is not verified."
+                    )
+                if edit_claim and "write_file" not in completed and "write_file" not in tracked:
+                    notes.append(
+                        "[verification] UNVERIFIED: no successful write_file action was "
+                        "recorded this turn, so the edit claim is not verified."
+                    )
+        if not notes:
+            return str(text or ""), True
+        base = str(text or "").rstrip()
+        return (base + "\n\n" + "\n".join(notes)).strip(), False
 
     def tool_ran(self, name, args):
         """Record what a completed call proves about this turn.
@@ -6736,6 +6871,7 @@ def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None,
                 out = track_argument_retry(
                     name, out, arg_retries, arg_stopped if arg_stopped is not None else set()
                 )
+            policy.note_action(name, args, out)
             result = label_result(name, args, out)
             result, turn_chars = trim_tool_output(result, turn_chars)
             note_tool_evidence(name, args, result, ledger)
