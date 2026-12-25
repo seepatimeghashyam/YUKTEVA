@@ -2,15 +2,22 @@ import type { VoiceStatus } from './backend';
 
 export const AUTO_READ_STORAGE_KEY = 'yukteva.voice.autoRead';
 
+export interface SpeechText {
+  text: string;
+  truncated: boolean;
+}
+
 /**
- * Convert a Markdown reply into something worth speaking aloud.
+ * Convert a Markdown reply into something worth speaking aloud and report
+ * whether the runtime text limit cut it short.
  *
  * Code fences, tables, link targets and formatting markers are removed so the
  * local text-to-speech model reads prose instead of punctuation. The result is
  * capped at the runtime's text limit; when a reply is truncated we end on a
- * word boundary and add an ASCII ellipsis.
+ * word boundary and add an ASCII ellipsis. Text at or below the limit is
+ * returned unchanged with truncated=false.
  */
-export function plainTextForSpeech(markdown: string, maxChars = 4000): string {
+export function speechTextForSpeech(markdown: string, maxChars = 4000): SpeechText {
   let text = markdown.replace(/\r\n?/g, '\n');
   text = text.replace(/```[\s\S]*?```/g, ' ');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');
@@ -31,11 +38,21 @@ export function plainTextForSpeech(markdown: string, maxChars = 4000): string {
   text = text.trim();
 
   const chars = Array.from(text);
-  if (chars.length <= maxChars) return text;
+  if (chars.length <= maxChars) return { text, truncated: false };
   const clipped = chars.slice(0, maxChars).join('');
   const lastSpace = clipped.search(/\s+\S*$/);
   const body = (lastSpace > 0 ? clipped.slice(0, lastSpace) : clipped).trimEnd();
-  return `${body} ...`;
+  return { text: `${body} ...`, truncated: true };
+}
+
+/** Plain speech text (kept for callers that only need the spoken string). */
+export function plainTextForSpeech(markdown: string, maxChars = 4000): string {
+  return speechTextForSpeech(markdown, maxChars).text;
+}
+
+/** User-facing notice when a reply was cut off by the speech text limit. */
+export function speechTruncatedNotice(maxChars: number): string {
+  return `This reply is longer than the ${maxChars}-character speech limit; only the beginning was read aloud.`;
 }
 
 export function formatVoiceBytes(bytes: number): string {

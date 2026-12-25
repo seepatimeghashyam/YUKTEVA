@@ -8,8 +8,9 @@ import {
 } from './backend';
 import { toErrorMessage } from './format';
 import {
-  plainTextForSpeech,
   readAutoReadPreference,
+  speechTextForSpeech,
+  speechTruncatedNotice,
   voiceUnavailableMessage,
   writeAutoReadPreference,
 } from './voice';
@@ -43,7 +44,9 @@ export interface VoiceController {
   stopSpeaking: () => void;
   speech: VoiceSpeechState | null;
   speechError: string | null;
+  speechNotice: string | null;
   clearSpeechError: () => void;
+  clearSpeechNotice: () => void;
   canTranscribe: boolean;
   canSpeak: boolean;
 }
@@ -61,6 +64,7 @@ export function useVoice({ enabled, resetKey }: UseVoiceOptions): VoiceControlle
   const [error, setError] = useState<string | null>(null);
   const [speech, setSpeech] = useState<VoiceSpeechState | null>(null);
   const [speechError, setSpeechError] = useState<string | null>(null);
+  const [speechNotice, setSpeechNotice] = useState<string | null>(null);
   const [autoRead, setAutoReadState] = useState(() => readAutoReadPreference());
 
   const requestRef = useRef(0);
@@ -163,7 +167,9 @@ export function useVoice({ enabled, resetKey }: UseVoiceOptions): VoiceControlle
 
   const speakMessage = useCallback(
     async (messageId: string, markdown: string) => {
-      const text = plainTextForSpeech(markdown);
+      const limit = status?.limits.max_text_chars ?? 4000;
+      const { text, truncated } = speechTextForSpeech(markdown, limit);
+      setSpeechNotice(null);
       if (!text) {
         setSpeechError('There is nothing to read aloud in this reply.');
         return;
@@ -175,6 +181,7 @@ export function useVoice({ enabled, resetKey }: UseVoiceOptions): VoiceControlle
 
       stopSpeaking();
       setSpeechError(null);
+      if (truncated) setSpeechNotice(speechTruncatedNotice(limit));
       const requestId = ++speechRequestRef.current;
       setSpeech({ messageId, phase: 'loading' });
 
@@ -238,6 +245,7 @@ export function useVoice({ enabled, resetKey }: UseVoiceOptions): VoiceControlle
   }, []);
 
   const clearSpeechError = useCallback(() => setSpeechError(null), []);
+  const clearSpeechNotice = useCallback(() => setSpeechNotice(null), []);
 
   return {
     status,
@@ -254,7 +262,9 @@ export function useVoice({ enabled, resetKey }: UseVoiceOptions): VoiceControlle
     stopSpeaking,
     speech,
     speechError,
+    speechNotice,
     clearSpeechError,
+    clearSpeechNotice,
     canTranscribe: status?.stt.available === true,
     canSpeak: status?.tts.available === true,
   };

@@ -46,10 +46,12 @@ interface ChatViewProps {
   voiceStatus: VoiceStatus | null;
   voiceSpeech: VoiceSpeechState | null;
   speechError: string | null;
+  speechNotice: string | null;
   onTranscribe: (pcm: ArrayBuffer) => Promise<VoiceTranscription>;
   onSpeak: (messageId: string, content: string) => void;
   onStopSpeaking: () => void;
   onDismissSpeechError: () => void;
+  onDismissSpeechNotice: () => void;
 }
 
 export function ChatView({
@@ -74,10 +76,12 @@ export function ChatView({
   voiceStatus,
   voiceSpeech,
   speechError,
+  speechNotice,
   onTranscribe,
   onSpeak,
   onStopSpeaking,
   onDismissSpeechError,
+  onDismissSpeechNotice,
 }: ChatViewProps) {
   const meta = AGENTS[agent];
   const isParth = agent === 'parth';
@@ -216,6 +220,28 @@ export function ChatView({
               onClick={onDismissSpeechError}
               aria-label="Dismiss speech error"
               className="rounded-md p-1 transition-colors hover:bg-danger/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {speechNotice && (
+        <div
+          role="status"
+          className="shrink-0 border-b border-gold/15 bg-gold/[0.06] px-5 py-1.5"
+        >
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2.5 text-[11.5px] text-ink-2">
+            <Info className="h-3.5 w-3.5 shrink-0 text-gold" />
+            <span className="min-w-0 flex-1 truncate" title={speechNotice}>
+              {speechNotice}
+            </span>
+            <button
+              type="button"
+              onClick={onDismissSpeechNotice}
+              aria-label="Dismiss speech notice"
+              className="rounded-md p-1 transition-colors hover:bg-gold/10"
             >
               <X className="h-3.5 w-3.5" />
             </button>

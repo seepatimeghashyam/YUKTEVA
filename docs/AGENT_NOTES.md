@@ -772,3 +772,16 @@ when you learn something durable or finish a slice of work. Keep it concise.
   the user to `pip install pymupdf`. Covered by
   `tests/test_pdf_page_renderer.py`; the existing missing-page test in
   `tests/test_parth_ocr_pdf.py` was updated to the new message.
+
+## Review remediation N16 — voice truncation notice (Dec 2026)
+
+- `desktop/src/lib/voice.ts` adds `speechTextForSpeech(markdown, maxChars)`
+  returning `{ text, truncated }`; `plainTextForSpeech` remains a string
+  wrapper. Text at or below the limit is unchanged with `truncated: false`;
+  over-limit text ends on a word boundary with ` ...` as before.
+- `useVoice.speakMessage` uses the runtime `max_text_chars` limit (default
+  4000) and exposes `speechNotice` / `clearSpeechNotice` via
+  `speechTruncatedNotice(limit)` when a reply was cut short. `ChatView` renders
+  it as a dismissible gold notice banner (`role="status"`, "Dismiss speech
+  notice"); `App` wires it through. Covered by `voice.test.ts` (exact-limit and
+  over-limit detection) and `ui.test.tsx` (notice rendering/dismissal).

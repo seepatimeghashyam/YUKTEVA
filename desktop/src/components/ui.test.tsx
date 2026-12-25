@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NavRail } from './NavRail';
+import { ChatView } from './ChatView';
 import { Composer } from './Composer';
 import { ContextMeter, latestContextUsage } from './ContextMeter';
 import { ConversationSidebar } from './ConversationSidebar';
@@ -298,6 +299,47 @@ describe('MessageItem read aloud', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Stop reading aloud' }));
     expect(onStopSpeaking).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ChatView speech notice', () => {
+  it('shows a dismissible notice when a spoken reply was truncated', () => {
+    const onDismissSpeechNotice = vi.fn();
+    render(
+      <ChatView
+        agent="parth"
+        conversation={null}
+        status="ready"
+        connectionError={null}
+        sendError={null}
+        notice={null}
+        speechNotice="This reply is longer than the 4000-character speech limit; only the beginning was read aloud."
+        hydrating={false}
+        isMock={false}
+        health={null}
+        stoppingMessageIds={new Set()}
+        onDismissSendError={() => {}}
+        onDismissNotice={() => {}}
+        onDismissSpeechNotice={onDismissSpeechNotice}
+        onSend={() => {}}
+        onStop={() => {}}
+        onResolveApproval={() => {}}
+        onRetryConnection={() => {}}
+        onOpenSettings={() => {}}
+        voiceStatus={null}
+        voiceSpeech={null}
+        speechError={null}
+        onTranscribe={async () => ({ text: '' })}
+        onSpeak={() => {}}
+        onStopSpeaking={() => {}}
+        onDismissSpeechError={() => {}}
+      />,
+    );
+
+    const status = screen.getByRole('status');
+    expect(status.textContent).toMatch(/4000-character speech limit/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss speech notice' }));
+    expect(onDismissSpeechNotice).toHaveBeenCalledTimes(1);
   });
 });
 

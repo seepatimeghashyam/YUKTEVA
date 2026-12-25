@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceStatus } from './backend';
-import { formatVoiceBytes, plainTextForSpeech, voiceUnavailableMessage } from './voice';
+import {
+  formatVoiceBytes,
+  plainTextForSpeech,
+  speechTextForSpeech,
+  voiceUnavailableMessage,
+} from './voice';
 import {
   downsampleTo16k,
   floatToPcm16,
@@ -67,6 +72,24 @@ describe('plainTextForSpeech', () => {
     const text = plainTextForSpeech('one two three four five', 12);
     expect(text).toBe('one two ...');
     expect(plainTextForSpeech('short reply', 100)).toBe('short reply');
+  });
+
+  it('reports truncation at the exact limit and above it', () => {
+    const exact = 'a'.repeat(40);
+    expect(speechTextForSpeech(exact, 40)).toEqual({ text: exact, truncated: false });
+    expect(speechTextForSpeech('short reply', 100)).toEqual({
+      text: 'short reply',
+      truncated: false,
+    });
+
+    const over = speechTextForSpeech('a'.repeat(41), 40);
+    expect(over.truncated).toBe(true);
+    expect(over.text).toBe(`${'a'.repeat(40)} ...`);
+    expect(plainTextForSpeech('a'.repeat(41), 40)).toBe(over.text);
+
+    const markdown = speechTextForSpeech('**bold** ' + 'b'.repeat(30), 20);
+    expect(markdown.truncated).toBe(true);
+    expect(markdown.text.endsWith(' ...')).toBe(true);
   });
 });
 

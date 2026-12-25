@@ -1306,10 +1306,12 @@ export default function App() {
       voiceStatus={voice.status}
       voiceSpeech={voice.speech}
       speechError={voice.speechError}
+      speechNotice={voice.speechNotice}
       onTranscribe={voice.transcribe}
       onSpeak={handleSpeakMessage}
       onStopSpeaking={voice.stopSpeaking}
       onDismissSpeechError={voice.clearSpeechError}
+      onDismissSpeechNotice={voice.clearSpeechNotice}
     />
   );
 
