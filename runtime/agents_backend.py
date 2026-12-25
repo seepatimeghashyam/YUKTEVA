@@ -1085,6 +1085,42 @@ class ConversationStore:
                 return []
             return [str(item) for item in notes if isinstance(item, str) and item.strip()]
 
+    def conversation_summary(self, conversation_id: str) -> dict[str, Any]:
+        """Persisted rolling summary and how many leading history messages it covers."""
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return {"text": "", "upto": 0}
+            text = conv.get("summary")
+            if not isinstance(text, str):
+                text = ""
+            try:
+                upto = max(0, int(conv.get("summary_upto") or 0))
+            except (TypeError, ValueError):
+                upto = 0
+            return {"text": text, "upto": upto}
+
+    def save_conversation_summary(
+        self, conversation_id: str, text: str, upto: int
+    ) -> None:
+        clean_text = str(text or "")
+        try:
+            clean_upto = max(0, int(upto or 0))
+        except (TypeError, ValueError):
+            clean_upto = 0
+        with self._lock:
+            conv = self._data["conversations"].get(conversation_id)
+            if not isinstance(conv, dict):
+                return
+            if (
+                conv.get("summary") == clean_text
+                and conv.get("summary_upto") == clean_upto
+            ):
+                return
+            conv["summary"] = clean_text
+            conv["summary_upto"] = clean_upto
+            self._save_locked()
+
     def record_read_stamps(
         self, conversation_id: str, stamps: dict[str, str]
     ) -> None:
@@ -3182,7 +3218,24 @@ class AgentsBackend(RuntimeBackend):
                 f"read images. Say so plainly, and ask for a description or its text."
             )
             image = ""
-        msgs, summary = P.compact_with(list(history), "")
+        store = getattr(self, "store", None)
+        if store is not None:
+            stored_summary = store.conversation_summary(request.conversation_id)
+        else:
+            stored_summary = {"text": "", "upto": 0}
+        msgs, summary, summary_upto = P.compact_incremental(
+            list(history), stored_summary["text"], stored_summary["upto"]
+        )
+        if store is not None and (
+            summary != stored_summary["text"]
+            or summary_upto != stored_summary["upto"]
+        ):
+            try:
+                store.save_conversation_summary(
+                    request.conversation_id, summary, summary_upto
+                )
+            except BackendUnavailable:
+                pass
         prior_answer = P.last_assistant_text(msgs)
         user_entry: dict[str, Any] = {"role": "user", "content": request.text}
         if image:

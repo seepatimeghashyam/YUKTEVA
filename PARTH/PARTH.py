@@ -5754,10 +5754,12 @@ def summarize(old, previous=""):
                   "file paths and unfinished tasks.\n\nPrevious summary:\n" + (previous or "") +
                   "\n\nNew messages:\n" + "\n".join(lines))
         # A summary is a side call: keep it small and cheap, and never let a thinking
-        # model burn the whole budget before it writes a bullet.
+        # model burn the whole budget before it writes a bullet. Use the
+        # conversation's num_ctx so Ollama does not reload the model with a
+        # different context window just to summarize.
         r = chat_once(model=state["model"], messages=[{"role": "user", "content": prompt}],
-                        options={"num_ctx": min(int(state["ctx"]), 8192), "temperature": 0.2,
-                                 "num_predict": 320},
+                        options={"num_ctx": int(state.get("ctx") or NUM_CTX),
+                                 "temperature": 0.2, "num_predict": 320},
                         keep_alive=KEEP_ALIVE, think=False)
         return (r.message.content or previous).strip()
     except Exception:
@@ -5771,6 +5773,32 @@ def compact_with(messages, summary=""):
         return messages, summary
     cut = users[-MAX_TURNS_KEPT]
     return messages[cut:], summarize(messages[:cut], summary)
+
+
+def compact_incremental(messages, summary="", covered=0):
+    """Compact a persisted conversation history without re-summarizing it all.
+
+    ``covered`` is the number of leading history messages the persisted
+    ``summary`` already represents. Returns ``(kept_messages, summary,
+    covered)``; only messages that newly fall outside the kept window are sent
+    to the summarizer, extending the previous summary.
+    """
+    users = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    if len(users) <= MAX_TURNS_KEPT:
+        return messages, summary, covered
+    cut = users[-MAX_TURNS_KEPT]
+    text = str(summary or "")
+    try:
+        upto = max(0, int(covered or 0))
+    except (TypeError, ValueError):
+        upto = 0
+    if upto > cut or (text and upto == 0):
+        text, upto = "", 0
+    if cut > upto:
+        extended = summarize(messages[upto:cut], text)
+        if extended != text:
+            text, upto = extended, cut
+    return messages[cut:], text, upto
 
 
 def compact(messages):

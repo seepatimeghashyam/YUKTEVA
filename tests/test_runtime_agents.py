@@ -894,6 +894,60 @@ def test_real_parth_guard_and_tool_prompts_share_one_runtime_approval(
     assert len(request.approvals) == 1
 
 
+def test_parth_summary_is_incremental_and_survives_reload(tmp_path, monkeypatch):
+    # E1: the persisted per-conversation summary is extended with only the
+    # newly old messages, not rebuilt from the whole history every turn.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([[_chunk("ok one")], [_chunk("ok two")]])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    summary_calls: list[tuple[list[str], str]] = []
+
+    def fake_summarize(old, previous=""):
+        summary_calls.append(([m["content"] for m in old], previous))
+        return (previous + " | " if previous else "") + f"S{len(summary_calls)}"
+
+    monkeypatch.setattr(P, "summarize", fake_summarize)
+    journal = tmp_path / "journal" / "turn_events.jsonl"
+    backend = AgentsBackend(journal_file=journal)
+    conv = backend.create_conversation("parth", "Summary")
+    other = backend.create_conversation("parth", "Other")
+    for i in range(P.MAX_TURNS_KEPT + 2):
+        backend.store.append_user_message(
+            conv["id"], f"pre-u-{i}", f"old user {i}"
+        )
+        backend.store.finish_assistant_done(
+            conv["id"], f"pre-a-{i}", f"old answer {i}"
+        )
+
+    first = _FakeRequest("parth", "first new", conv["id"])
+    assert backend.start_turn(first).reply == "ok one"
+    assert len(summary_calls) == 1
+    first_old, first_previous = summary_calls[0]
+    # Only the two oldest pairs fall outside the kept window on the first turn.
+    assert first_previous == ""
+    assert sum(1 for line in first_old if line.startswith("old user")) == 2
+    saved = backend.store.conversation_summary(conv["id"])
+    assert saved["text"] == "S1" and saved["upto"] == 4
+    assert backend.store.conversation_summary(other["id"]) == {"text": "", "upto": 0}
+
+    reloaded = AgentsBackend(journal_file=journal)
+    second = _FakeRequest("parth", "second new", conv["id"])
+    assert reloaded.start_turn(second).reply == "ok two"
+    assert len(summary_calls) == 2
+    second_old, second_previous = summary_calls[1]
+    assert second_previous == "S1"
+    # Only the pair that newly aged out is summarized, not the whole history.
+    assert second_old == ["old user 2", "old answer 2"]
+    saved2 = reloaded.store.conversation_summary(conv["id"])
+    assert saved2["text"] == "S1 | S2" and saved2["upto"] == 6
+    # The summary survives another reload from disk.
+    again = ConversationStore(journal.parent / "conversations.json")
+    assert again.conversation_summary(conv["id"]) == saved2
+
+
 def test_untrusted_taint_persists_across_runtime_restart(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
