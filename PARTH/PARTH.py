@@ -492,6 +492,13 @@ def is_binary_file(p):
         return False
 
 
+def _sha_of(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
 # Remember encoding and newline style so a later write goes back the same way.
 _FILE_META = {}
 
@@ -510,9 +517,15 @@ def read_text_preserve(p):
     return text
 
 
-def write_text_preserve(p, text):
-    """Write text back with the encoding and newlines the file was read with."""
+def write_text_preserve(p, text, expect_sha=None):
+    """Write text back with the encoding and newlines the file was read with.
+
+    ``expect_sha`` pins the file's current bytes. When the file changed on disk
+    since it was read, nothing is written and False is returned.
+    """
     path = Path(p)
+    if expect_sha is not None and _sha_of(path) != expect_sha:
+        return False
     enc, nl = _FILE_META.get(str(path.resolve()), ("utf-8", "\n"))
     out = str(text).replace("\r\n", "\n").replace("\r", "\n")
     if nl != "\n":
@@ -534,6 +547,7 @@ def write_text_preserve(p, text):
                 tmp.unlink()
             except OSError:
                 pass
+    return True
 
 
 def list_files(path="."):
@@ -640,17 +654,35 @@ def _backup_to(folder, name, source):
     raise OSError(f"could not reserve a unique backup name in {folder}")
 
 
-def write_file(path, content):
+def write_file(path, content, expect_sha=None):
     p = resolve(path)
+    existing = p.exists() and p.is_file()
+    stale = ("ERROR: refused: the file changed on disk since it was read. "
+             "Re-read it and try again.")
+    if existing:
+        if is_binary_file(p):
+            return f"ERROR: {p.name} looks binary; refusing to overwrite it as text."
+        if expect_sha is not None and _sha_of(p) != expect_sha:
+            return stale
+        # N6: inspect/decode through the format-preserving reader before asking,
+        # so an overwrite keeps the original encoding and newlines even when the
+        # file was not read first.
+        try:
+            read_text_preserve(p)
+        except (OSError, UnicodeError) as e:
+            return f"ERROR: could not inspect {p.name}: {e}"
+    elif expect_sha is not None:
+        return stale
     if not ask_ok(f"Write file?\n{p}  ({len(content)} chars)"):
         return "Cancelled by user."
     backup = ""
-    if p.exists() and p.is_file():
+    if existing:
         b = _backup_to(
             BACKUP_DIR, f"{datetime.now():%Y%m%d_%H%M%S}_{p.name}", p
         )
         backup = f" (old version backed up to {b.name})"
-    write_text_preserve(p, content)
+    if not write_text_preserve(p, content, expect_sha=expect_sha):
+        return stale
     log(f"WRITE {p} ({len(content)} chars)")
     return f"Wrote {len(content)} characters to {p}{backup}"
 
@@ -1305,7 +1337,10 @@ TOOLS = [
                       "[page N: OCR failed] markers when a page fails"},
           ["path"]),
     _tool("write_file", "Create or overwrite a file anywhere on this PC.",
-          {"path": "File path", "content": "Full file content"}, ["path", "content"]),
+          {"path": "File path", "content": "Full file content",
+           "expect_sha": "Optional sha256 of the file's current contents; the write is "
+                         "refused if the file changed since it was read"},
+          ["path", "content"]),
     _tool("run_command", "Run a PowerShell command on this PC: install software, launch apps, git, "
           "python, processes, settings, anything.", {"command": "PowerShell command"}, ["command"]),
     _tool("system_info", "Get RAM, CPU, GPU, battery and OS info.", {}, []),
@@ -1337,7 +1372,7 @@ DISPATCH = {
     "ocr_pdf": lambda a: ocr_pdf(
         a["path"], a.get("output", ""),
         a.get("partial", a.get("allow_partial", False))),
-    "write_file": lambda a: write_file(a["path"], a["content"]),
+    "write_file": lambda a: write_file(a["path"], a["content"], a.get("expect_sha")),
     "run_command": lambda a: run_command(a["command"]),
     "system_info": lambda a: system_info(),
     "web_search": lambda a: web_search(a["query"]),

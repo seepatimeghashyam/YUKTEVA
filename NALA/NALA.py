@@ -1726,6 +1726,8 @@ def commit_write(p, new, verb, validate=True):
     denied = _authorize_test_changes([p], verb)
     if denied:
         return denied
+    if p.exists() and p.is_file() and is_binary_file(p):
+        return f"ERROR: {rel(p)} looks binary; refusing to overwrite it as text."
     # Capture the bytes before asking: a person answering the prompt can take a
     # minute, and another editor may save the file in the meantime.
     expect = _sha_of(p)
@@ -1778,6 +1780,8 @@ def write_file(path, content, append="false"):
     p = resolve(path)
     if p.is_dir():
         return f"ERROR: {p} is a folder"
+    if p.exists() and p.is_file() and is_binary_file(p):
+        return f"ERROR: {rel(p)} looks binary; refusing to overwrite it as text."
     content = str(content)
     if len(content) > 12000:
         return "ERROR: content too large for one call. Split into smaller files or use append=true in pieces."
