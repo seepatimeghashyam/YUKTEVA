@@ -19,12 +19,14 @@ import { clearAttachmentUrlCache } from '../lib/attachmentCache';
 import type { RuntimeStatus } from '../lib/runtime';
 import type { RuntimeSettingsController } from '../lib/useRuntimeSettings';
 import type { StudyController } from '../lib/useStudy';
+import { STUDY_SIDEBAR_STORAGE_KEY } from '../lib/studySidebar';
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   clearAttachmentUrlCache();
   window.localStorage.removeItem('yukteva:downscale-large-images');
+  window.localStorage.removeItem(STUDY_SIDEBAR_STORAGE_KEY);
 });
 
 describe('NavRail', () => {
@@ -880,6 +882,59 @@ describe('StudyView', () => {
     expect(screen.getByText('Linked folder is missing on disk.')).toBeTruthy();
     expect(screen.getByText('No unit subchats yet.')).toBeTruthy();
     expect(screen.getByText('Choose a unit subchat')).toBeTruthy();
+  });
+
+  it('collapses the subject sidebar, keeps the unit pane full width, and persists state', () => {
+    const study = makeStudyController();
+    const renderView = () =>
+      render(
+        <StudyView
+          study={study}
+          selectedConversationId="conv-cells"
+          onSelectUnit={() => {}}
+          onConversationCreated={() => {}}
+          onConversationsRemoved={() => {}}
+        >
+          <div>unit chat slot</div>
+        </StudyView>,
+      );
+
+    const first = renderView();
+    expect(screen.getByRole('complementary', { name: 'Study subjects' })).toBeTruthy();
+    const collapse = screen.getByRole('button', { name: 'Collapse study subjects' });
+    expect(collapse.tagName).toBe('BUTTON');
+    fireEvent.click(collapse);
+
+    expect(screen.queryByRole('complementary', { name: 'Study subjects' })).toBeNull();
+    expect(screen.queryByLabelText('Subject name')).toBeNull();
+    expect(screen.getByText('unit chat slot')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show study subjects' }).tagName).toBe('BUTTON');
+    expect(window.localStorage.getItem(STUDY_SIDEBAR_STORAGE_KEY)).toBe('1');
+    first.unmount();
+
+    renderView();
+    expect(screen.queryByRole('complementary', { name: 'Study subjects' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show study subjects' }));
+    expect(screen.getByRole('complementary', { name: 'Study subjects' })).toBeTruthy();
+    expect(window.localStorage.getItem(STUDY_SIDEBAR_STORAGE_KEY)).toBe('0');
+  });
+
+  it('keeps the restore control available when no unit is selected', () => {
+    window.localStorage.setItem(STUDY_SIDEBAR_STORAGE_KEY, '1');
+    const study = makeStudyController();
+    render(
+      <StudyView
+        study={study}
+        selectedConversationId={null}
+        onSelectUnit={() => {}}
+        onConversationCreated={() => {}}
+        onConversationsRemoved={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('complementary', { name: 'Study subjects' })).toBeNull();
+    expect(screen.getByText('Choose a unit subchat')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show study subjects' }));
+    expect(screen.getByRole('complementary', { name: 'Study subjects' })).toBeTruthy();
   });
 
   it('is honest and disabled in the browser preview', () => {

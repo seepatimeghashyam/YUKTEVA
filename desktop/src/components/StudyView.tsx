@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -7,11 +7,17 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
 import type { Conversation, StudySubject, StudyUnit } from '../lib/backend';
+import {
+  readStudySidebarCollapsed,
+  storeStudySidebarCollapsed,
+} from '../lib/studySidebar';
 import type { StudyController } from '../lib/useStudy';
 
 interface StudyViewProps {
@@ -33,9 +39,11 @@ function baseName(path: string): string {
 function StudyContextBar({
   subject,
   unit,
+  leading,
 }: {
   subject: StudySubject;
   unit: StudyUnit;
+  leading?: ReactNode;
 }) {
   const folderMissing = subject.folder_exists === false;
   const fileMissing = Boolean(unit.file) && unit.file_exists === false;
@@ -45,6 +53,7 @@ function StudyContextBar({
       aria-label="Study workspace context"
       className="flex h-9 shrink-0 items-center gap-2 border-b border-line/80 bg-surface/70 px-5 text-[11px] text-ink-3"
     >
+      {leading}
       <BookOpen className="h-3.5 w-3.5 shrink-0 text-gold" />
       <span
         className="min-w-0 truncate font-medium text-ink-2"
@@ -271,9 +280,18 @@ export function StudyView({
 }: StudyViewProps) {
   const [name, setName] = useState('');
   const [folder, setFolder] = useState('');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readStudySidebarCollapsed(),
+  );
   const state = study.state;
   const subjects = state?.subjects ?? [];
   const disabled = study.busy || isMock;
+  const toggleSidebar = () => setSidebarCollapsed((previous) => !previous);
+
+  useEffect(() => {
+    storeStudySidebarCollapsed(sidebarCollapsed);
+  }, [sidebarCollapsed]);
+
   const activeUnit = selectedConversationId
     ? subjects
         .flatMap((subject) =>
@@ -328,9 +346,24 @@ export function StudyView({
     }
   };
 
+  const restoreSidebarButton = (
+    <button
+      type="button"
+      onClick={toggleSidebar}
+      aria-label="Show study subjects"
+      aria-controls="study-subjects-sidebar"
+      title="Show study subjects"
+      className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink active:scale-95"
+    >
+      <PanelLeftOpen className="h-3.5 w-3.5" />
+    </button>
+  );
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1">
+      {!sidebarCollapsed && (
       <aside
+        id="study-subjects-sidebar"
         aria-label="Study subjects"
         className="flex w-[292px] max-w-[42vw] shrink-0 flex-col border-r border-line bg-surface"
       >
@@ -344,6 +377,16 @@ export function StudyView({
               Folder-linked subjects and unit subchats.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label="Collapse study subjects"
+            aria-controls="study-subjects-sidebar"
+            title="Hide study subjects"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink active:scale-95"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => void study.refresh()}
@@ -457,12 +500,22 @@ export function StudyView({
           </form>
         </div>
       </aside>
+      )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {sidebarCollapsed && !activeUnit && (
+          <div className="flex h-9 shrink-0 items-center border-b border-line/80 bg-surface/70 px-2.5">
+            {restoreSidebarButton}
+          </div>
+        )}
         {selectedConversationId && children ? (
           <>
             {activeUnit && (
-              <StudyContextBar subject={activeUnit.subject} unit={activeUnit.unit} />
+              <StudyContextBar
+                subject={activeUnit.subject}
+                unit={activeUnit.unit}
+                leading={sidebarCollapsed ? restoreSidebarButton : undefined}
+              />
             )}
             <div className="flex min-h-0 flex-1">{children}</div>
           </>

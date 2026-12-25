@@ -930,3 +930,15 @@ when you learn something durable or finish a slice of work. Keep it concise.
   the shortcuts in its global keydown handler (preventDefault so WebView zoom
   does not also fire). No on-screen control or settings entry was added.
   Covered by `desktop/src/lib/zoom.test.ts`.
+
+## Phase 5 U2 - collapsible Study sidebar (Dec 2026)
+
+- `desktop/src/lib/studySidebar.ts` persists the collapsed flag under
+  `yukteva.study.sidebar.collapsed`; `StudyView` initialises from it and writes
+  changes. The expanded sidebar header has a native `Collapse study subjects`
+  button; when hidden the `<aside>` is not rendered so the unit pane takes the
+  full width, and a `Show study subjects` button is shown in the workspace
+  context bar (or a small top row when no unit is selected) so it stays keyboard
+  reachable. Existing subject/unit/chat behaviour is unchanged. Covered by
+  `desktop/src/lib/studySidebar.test.ts` and StudyView cases in
+  `desktop/src/components/ui.test.tsx`.

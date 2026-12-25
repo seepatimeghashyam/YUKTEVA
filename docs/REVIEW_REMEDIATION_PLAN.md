@@ -207,6 +207,7 @@ each with tests:
   be collapsible: a toggle in the sidebar header hides/restores it (keeping the
   unit pane full-width when hidden), state persisted across visits, keyboard
   accessible with an aria label. Preserve all existing Study behaviour.
+  (done)
 
 ## Validation gates
 
