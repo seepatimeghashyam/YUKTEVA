@@ -785,3 +785,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
   it as a dismissible gold notice banner (`role="status"`, "Dismiss speech
   notice"); `App` wires it through. Covered by `voice.test.ts` (exact-limit and
   over-limit detection) and `ui.test.tsx` (notice rendering/dismissal).
+
+## Phase 4.1 - structured tool-argument validation (Dec 2026)
+
+- `shared/tool_validation.py` parses native/text tool arguments without losing
+  malformed-JSON errors (`ParsedArguments` carried by `norm_args`), validates
+  required fields, placeholders, unknown keys and simple schema types before
+  the guard/journal/tool runs, and formats a structured
+  `Tool error: invalid_arguments {json}` / `ERROR: invalid_arguments {json}`
+  payload (`error`, `tool`, `issues`, `allowed`, `retryable`). Legacy
+  substrings (`Tool error`, `placeholder`) remain.
+- Both PARTH (console + `_parth_loop`) and NALA allow one corrected retry per
+  tool name per turn after a validation error; a second validation failure
+  marks the payload `retry_exhausted` and blocks further attempts for that tool
+  in the turn. Invalid calls never reach dispatch, guard or the operation
+  journal. Covered by `tests/test_tool_argument_validation.py`.

@@ -36,6 +36,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from shared.tool_validation import argument_retry_blocked, track_argument_retry
+
 from .attachments import (
     MAX_IMAGE_BYTES,
     UPLOAD_PRUNE_INTERVAL_SECONDS,
@@ -3337,6 +3339,8 @@ class AgentsBackend(RuntimeBackend):
 
         trace: list[dict[str, Any]] = []
         turn_notes: list[str] = []
+        arg_retries: dict[str, int] = {}
+        arg_stopped: set[str] = set()
         try:
             prior_stamps = self.store.read_stamps(request.conversation_id)
         except Exception:
@@ -3658,8 +3662,12 @@ class AgentsBackend(RuntimeBackend):
                         reused_note = _prior_read_note(
                             prior_notes or [], args.get("path"), resolved_path
                         )
-                if seen[sig] >= 2:
-                    result: Any = P.DUPLICATE_CALL
+                if name in arg_stopped:
+                    result: Any = P.label_result(
+                        name, args, argument_retry_blocked(name)
+                    )
+                elif seen[sig] >= 2:
+                    result = P.DUPLICATE_CALL
                 elif reused_note:
                     result = P.label_result(
                         name,
@@ -3682,6 +3690,9 @@ class AgentsBackend(RuntimeBackend):
                     )
                 else:
                     raw_result = run_tool(name, args)
+                    raw_result = track_argument_retry(
+                        name, raw_result, arg_retries, arg_stopped
+                    )
                     result = P.label_result(name, args, raw_result)
                     result, turn_chars = P.trim_tool_output(result, turn_chars)
                     P.note_tool_evidence(name, args, result, ledger)

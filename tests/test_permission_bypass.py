@@ -17,22 +17,47 @@ def _spy(monkeypatch, mod, seen):
     monkeypatch.setattr(mod.guard, "check", check)
 
 
-def test_every_parth_filesystem_tool_consults_the_guard(parth, monkeypatch):
+def test_every_parth_filesystem_tool_consults_the_guard(parth, monkeypatch, tmp_path):
     seen = []
     _spy(monkeypatch, parth, seen)
-
+    target = tmp_path / "a.txt"
+    target.write_text("a", encoding="utf-8")
+    args = {
+        "list_files": {"path": str(tmp_path)},
+        "read_file": {"path": str(target)},
+        "search_docs": {"query": "note"},
+        "write_file": {"path": str(target), "content": "b"},
+        "run_command": {"command": "echo hi"},
+    }
+    # Argument validation rejects missing arguments before the guard runs; this
+    # test is about the guard boundary for valid calls, not argument errors.
     for name in PARTH_TOOLS:
-        parth.call_tool(name, {})
+        monkeypatch.setitem(parth.DISPATCH, name, lambda _a: "ok")
+        out = parth.call_tool(name, args[name])
+        assert not out.startswith("Tool error: invalid_arguments"), out
 
     assert set(PARTH_TOOLS) <= set(seen)
 
 
-def test_every_nala_filesystem_tool_consults_the_guard(nala, monkeypatch):
+def test_every_nala_filesystem_tool_consults_the_guard(nala, monkeypatch, tmp_path):
     seen = []
     _spy(monkeypatch, nala, seen)
-
+    target = tmp_path / "a.txt"
+    target.write_text("a", encoding="utf-8")
+    args = {
+        "find_files": {"pattern": "*.py"},
+        "project_map": {},
+        "read_file": {"path": str(target)},
+        "write_file": {"path": str(target), "content": "b"},
+        "edit_file": {"path": str(target), "old": "a", "new": "b"},
+        "edit_many": {"edits": [{"path": str(target), "start": 1, "end": 1, "new": "b"}]},
+        "replace_all": {"path": str(target), "old": "a", "new": "b"},
+        "run_command": {"command": "echo hi"},
+    }
     for name in NALA_TOOLS:
-        nala.call_tool(name, {})
+        monkeypatch.setitem(nala.DISPATCH, name, lambda _a: "ok")
+        out = nala.call_tool(name, args[name])
+        assert not out.startswith("ERROR: invalid_arguments"), out
 
     assert set(NALA_TOOLS) <= set(seen)
 

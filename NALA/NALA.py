@@ -66,6 +66,14 @@ import model_config  # noqa: E402  (E3 measured per-model context defaults)
 import process_runner  # noqa: E402  (reliable command process-tree lifecycle)
 import reliability  # noqa: E402  (NALA-side shared context/journal integration)
 from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
+from tool_validation import (  # noqa: E402  (Phase 4.1 structured argument validation)
+    ParsedArguments,
+    argument_retry_blocked,
+    format_argument_error,
+    parse_arguments_obj,
+    track_argument_retry,
+    validate_arguments,
+)
 
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
@@ -532,12 +540,7 @@ def read_small(path, limit, tail=True):
 
 
 def norm_args(a):
-    if isinstance(a, str):
-        try:
-            a = json.loads(a)
-        except Exception:
-            return {}
-    return dict(a) if isinstance(a, dict) else {}
+    return parse_arguments_obj(a)
 
 
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
@@ -548,7 +551,7 @@ _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath":
 
 
 def alias_args(a):
-    out = {}
+    out = ParsedArguments(issues=getattr(a, "issues", None))
     for k, v in a.items():
         out[_ALIASES.get(k, k)] = v
     return out
@@ -3298,6 +3301,7 @@ SYS_TOOLS = [_tool("system_info", "RAM, CPU, GPU, OS info.", {})]
 _ALL_SPECS = CORE_TOOLS + WEB_TOOLS + SYS_TOOLS
 _PARAM_ORDER = {t["function"]["name"]: list(t["function"]["parameters"]["properties"]) for t in _ALL_SPECS}
 _REQUIRED = {t["function"]["name"]: t["function"]["parameters"]["required"] for t in _ALL_SPECS}
+_TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in _ALL_SPECS}
 
 WEB_RX = re.compile(r"\b(search|google|web|online|internet|news|latest|http|https|www|url|website|look up|"
                     r"lookup|browse)\b", re.IGNORECASE)
@@ -3527,7 +3531,15 @@ def _call_tool_impl(name, args, cancel_event=None, force_event=None):
         return f"ERROR: unknown tool {name}. Available: {', '.join(t['function']['name'] for t in state['tools'])}"
     if state.get("read_only") and (name in DANGEROUS_TOOLS or name == "run_command"):
         return f"ERROR: read-only mode: {name} is disabled this run."
-    args = alias_args(norm_args(args))
+    args, issues = validate_arguments(
+        name, alias_args(norm_args(args)), _TOOL_PARAMS.get(name, {})
+    )
+    if issues:
+        allowed = (_TOOL_PARAMS.get(name, {}).get("properties") or {})
+        return format_argument_error(
+            name, issues, prefix="ERROR", allowed=sorted(allowed),
+            hint=_arg_hint(name, args),
+        )
     kind = reliability.operation_kind(name)
     approval = {"required": False, "state": "not_required", "identity": "auto"}
     pending = guard.pending(state)
@@ -3564,10 +3576,6 @@ def _call_tool_impl(name, args, cancel_event=None, force_event=None):
                 reliability.mark_blocked(name, args, kind, "denied", approval={
                     "required": True, "state": "denied", "identity": "workspace"})
                 return f"ERROR: denied - command targets outside the workspace: {raw}"
-    missing = [k for k in _REQUIRED.get(name, []) if not _real_arg(args.get(k), k)]
-    if missing:
-        return ("ERROR: " + ", ".join(f"'{k}'" for k in missing)
-                + " need real value(s), not a placeholder." + _arg_hint(name, args))
     tainted = bool(state.get("tainted") or pending)
     if name in DANGEROUS_TOOLS and (tainted or decision.ask):
         if pending:
@@ -5208,6 +5216,7 @@ def _run_turn(user_text, messages):
     final_text = ""
     try:
         seen, errs = Counter(), Counter()
+        arg_retries, arg_stopped = {}, set()
         edits_this_turn = False
         wants_edit = bool(EDIT_RX.search(user_text)) and not state.get("read_only")
         test_retries = 0
@@ -5283,7 +5292,9 @@ def _run_turn(user_text, messages):
                 sig = (name, json.dumps(args, sort_keys=True, default=str))
                 seen[sig] += 1
                 print(f"\n  [{name}] {brief_arg(args)}", flush=True)
-                if seen[sig] > 2:
+                if name in arg_stopped:
+                    result = argument_retry_blocked(name, prefix="ERROR")
+                elif seen[sig] > 2:
                     result = ("ERROR: you already ran this exact call twice and the result will "
                               "not change. " + (_next_tool_hint(name)
                                                 or "Change approach or answer the user."))
@@ -5292,6 +5303,9 @@ def _run_turn(user_text, messages):
                               + (_next_tool_hint(name) or "Tell the user what is wrong."))
                 else:
                     result = call_tool(name, args)
+                    result = track_argument_retry(
+                        name, result, arg_retries, arg_stopped
+                    )
                     if (name in STATE_MUTATING_TOOLS and not is_error(result)):
                         # N5: the world changed, so an identical later call is
                         # a legitimate repeat; identical reads stay deduped.

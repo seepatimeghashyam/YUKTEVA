@@ -78,6 +78,13 @@ if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 import model_config  # noqa: E402  (E3 measured per-model context defaults)
 from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
+from tool_validation import (  # noqa: E402  (Phase 4.1 structured argument validation)
+    argument_retry_blocked,
+    format_argument_error,
+    parse_arguments_obj,
+    track_argument_retry,
+    validate_arguments,
+)
 
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 
@@ -331,12 +338,7 @@ def ask_ok(prompt, force=False):
 
 
 def norm_args(a):
-    if isinstance(a, str):
-        try:
-            a = json.loads(a)
-        except Exception:
-            return {}
-    return dict(a) if isinstance(a, dict) else {}
+    return parse_arguments_obj(a)
 
 
 _tts_lock = threading.Lock()
@@ -1395,6 +1397,7 @@ _REQUIRED = {
     "search_chats": ["query"], "search_docs": ["query"],
 }
 _PARAM_ORDER = {t["function"]["name"]: list(t["function"]["parameters"]["properties"]) for t in TOOLS}
+_TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
             "cmd": "command", "directory": "path", "folder": "path", "dir": "path", "q": "query",
             "out": "output", "output_path": "output", "allow_partial": "partial",
@@ -2021,7 +2024,14 @@ def _call_tool_impl(name, args):
     fn = DISPATCH.get(name)
     if not fn:
         return f"Unknown tool: {name}"
-    args = norm_args(args)
+    args, issues = validate_arguments(
+        name, args, _TOOL_PARAMS.get(name, {}), aliases=_ALIASES
+    )
+    if issues:
+        allowed = (_TOOL_PARAMS.get(name, {}).get("properties") or {})
+        return format_argument_error(
+            name, issues, prefix="Tool error", allowed=sorted(allowed)
+        )
     kind = reliability.operation_kind(name)
     approval = {"required": False, "state": "not_required", "identity": "auto"}
     pending = guard.pending(state)
@@ -2037,9 +2047,6 @@ def _call_tool_impl(name, args):
             "required": True, "state": "denied", "identity": "guard",
             "reason": decision.reason})
         return f"Tool error: denied - {decision.reason}"
-    missing = [k for k in _REQUIRED.get(name, []) if not _real_arg(args.get(k), k)]
-    if missing:
-        return "Tool error: " + ", ".join(f"'{k}'" for k in missing) + " need a real value, not a placeholder."
     tainted = bool(state.get("tainted") or pending)
     dangerous = name in DANGEROUS_TOOLS or (name == "ocr_pdf" and bool(args.get("output")))
     if dangerous and (tainted or decision.ask):
@@ -6709,7 +6716,8 @@ def _console_attachment(user_text):
     return user_text, image_name, image_label, False
 
 
-def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None):
+def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None,
+                   arg_retries=None, arg_stopped=None):
     """Run and report one round of tool calls; return the running size budget.
 
     The history is edited in place: the caller keeps following the same list.
@@ -6718,10 +6726,16 @@ def _console_tools(messages, calls, seen, policy, turn_chars, ledger=None):
         sig = (name, json.dumps(args, sort_keys=True, default=str))
         seen[sig] += 1
         print(f"\n  [{name}]", flush=True)
-        if seen[sig] >= 2:
+        if arg_stopped is not None and name in arg_stopped:
+            result = label_result(name, args, argument_retry_blocked(name))
+        elif seen[sig] >= 2:
             result = DUPLICATE_CALL
         else:
             out = call_tool(name, args)
+            if arg_retries is not None:
+                out = track_argument_retry(
+                    name, out, arg_retries, arg_stopped if arg_stopped is not None else set()
+                )
             result = label_result(name, args, out)
             result, turn_chars = trim_tool_output(result, turn_chars)
             note_tool_evidence(name, args, result, ledger)
@@ -6793,6 +6807,7 @@ def _console_turn(messages, user_text, image_name="", image_label=""):
     nudges = policy.nudges
     try:
         seen = Counter()
+        arg_retries, arg_stopped = {}, set()
         turn_chars = 0
         print(f"\n{NAME}: ", end="", flush=True)
         final_text = ""
@@ -6819,7 +6834,10 @@ def _console_turn(messages, user_text, image_name="", image_label=""):
             final_text = clean
             if not calls:
                 break
-            turn_chars = _console_tools(messages, calls, seen, policy, turn_chars, ledger)
+            turn_chars = _console_tools(
+                messages, calls, seen, policy, turn_chars, ledger,
+                arg_retries=arg_retries, arg_stopped=arg_stopped,
+            )
             print(f"\n{NAME}: ", end="", flush=True)
         else:
             print("\n(Stopped after several tool steps.)")
