@@ -3327,10 +3327,13 @@ class AgentsBackend(RuntimeBackend):
 
         if tools_on and P.AUTO_WEB and P.needs_web(request.text):
             on_status("searching the web...")
-        web_ctx = P.auto_web_context(request.text) if tools_on else ""
         check_cancel()
-        file_ctx = P.auto_file_context(request.text, on_status, ledger) if tools_on else ""
+        auto_ctx = P.build_auto_context(
+            request.text, on_status=on_status, ledger=ledger
+        )
         check_cancel()
+        web_ctx = auto_ctx.get("web", "") if tools_on else ""
+        file_ctx = auto_ctx.get("files", "") if tools_on else ""
 
         trace: list[dict[str, Any]] = []
         turn_notes: list[str] = []
@@ -3371,6 +3374,7 @@ class AgentsBackend(RuntimeBackend):
         policy = P.TurnPolicy(
             request.text, prior_answer, file_ctx, web_ctx, tools_on=tools_on,
             ledger=ledger, messages=msgs,
+            chat_found=auto_ctx.get("chat_found"),
         ).start()
         if image_dropped:
             policy.nudges.insert(0, image_dropped)
@@ -3396,7 +3400,10 @@ class AgentsBackend(RuntimeBackend):
                     }
                 ]
                 sys_text = P.system_prompt()
-                ctx = P.context_message(cont, summary, ledger, tool_notes=prior_notes)
+                ctx = P.context_message(
+                    cont, summary, ledger, tool_notes=prior_notes,
+                    auto_context=auto_ctx,
+                )
                 if study_text:
                     ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
                 if recovery_note:
@@ -3451,7 +3458,10 @@ class AgentsBackend(RuntimeBackend):
             check_cancel()
             on_status("answering from the tool results...")
             sys_text = P.system_prompt()
-            ctx = P.context_message(msgs, summary, ledger, tool_notes=prior_notes)
+            ctx = P.context_message(
+                msgs, summary, ledger, tool_notes=prior_notes,
+                auto_context=auto_ctx,
+            )
             if study_text:
                 ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
             if recovery_note:
@@ -3511,7 +3521,10 @@ class AgentsBackend(RuntimeBackend):
             if round_no and streamed[0]:
                 on_delta("\n\n")
             sys_text = P.system_prompt()
-            ctx = P.context_message(msgs, summary, ledger, tool_notes=prior_notes)
+            ctx = P.context_message(
+                msgs, summary, ledger, tool_notes=prior_notes,
+                auto_context=auto_ctx,
+            )
             if study_text:
                 ctx = {"role": "system", "content": ctx["content"] + "\n\n" + study_text}
             if recovery_note:

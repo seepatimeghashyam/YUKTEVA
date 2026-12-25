@@ -724,3 +724,20 @@ when you learn something durable or finish a slice of work. Keep it concise.
   tested model after, skips uninstalled models, and writes a JSON-ready report
   via `build_report()`. `docs/MODEL_CONTEXT.md` documents defaults, method,
   report fields and how to update the table from a run.
+
+## Review remediation E4 — automatic context once per turn (Dec 2026)
+
+- `PARTH.build_auto_context(query, on_status=None, ledger=None)` runs memory,
+  web, file and chat retrieval once and returns a bundle (plus `chat_found`).
+  `_parth_loop` builds it before the tool loop and passes `auto_context=` to
+  every `context_message` call (normal rounds, extended answer, tool-limit
+  answer), so automatic retrieval does not repeat per tool round.
+- `context_message(..., auto_context=None)` keeps its standalone behaviour
+  when no bundle is given. With a bundle, only volatile pieces are recomputed
+  each round: clock, working dir, RAM warning, `[EVIDENCE]` from the live
+  ledger, vision note, earlier tool notes and usage.
+- `history_missing(..., chat_found=None)` and `TurnPolicy(chat_found=...)`
+  reuse the turn's chat lookup during settlement instead of calling
+  `auto_chat_context` again. Covered by `tests/test_context_once.py` (bundle
+  reuse, one retrieval per multi-round turn, live ledger update, history
+  settlement no re-lookup).

@@ -5396,7 +5396,7 @@ def _shares_topic(tokens, haystack, need):
     return bool(haystack) and len({t for t in tokens if t in haystack}) >= need
 
 
-def history_missing(text, messages=None):
+def history_missing(text, messages=None, chat_found=None):
     """True when a question about the past has no evidence anywhere.
 
     B2 evidence, in order: the visible conversation, the persisted session
@@ -5428,8 +5428,10 @@ def history_missing(text, messages=None):
         summary = " ".join(str(state.get("summary") or "").split()).lower()
         if q.lower() in summary or _shares_topic(tokens, summary, need):
             return False
-    auto_chat_context(body)
-    return _CHAT_CACHE.get("found") is False
+    if chat_found is None:
+        auto_chat_context(body)
+        chat_found = _CHAT_CACHE.get("found")
+    return chat_found is False
 
 
 def _ram_warning():
@@ -5575,7 +5577,36 @@ def _prepare_tool_notes(tool_notes, messages=None):
     return [text for index, text in enumerate(notes) if last[text] == index]
 
 
-def context_message(messages=None, summary=None, ledger=None, tool_notes=None):
+def build_auto_context(query, on_status=None, ledger=None):
+    """Build the automatic memory/web/file/chat blocks once per turn (E4).
+
+    The runtime calls this at the start of a turn and passes the result to
+    context_message(...) in every tool round. That keeps automatic retrieval to
+    one pass per turn while the evidence ledger line is still rendered live
+    from the caller's ledger on each call.
+    """
+    body = " ".join(str(query or "").split())
+    recall = memory_context(body)
+    web = auto_web_context(body)
+    if on_status is not None:
+        files = auto_file_context(body, on_status, ledger)
+    else:
+        files = auto_file_context(body, ledger=ledger)
+    chats = auto_chat_context(body)
+    key = (state.get("conversation_id"), body.lower())
+    cache = _CHAT_CACHE
+    if cache.get("key") == key and cache.get("found") is not None:
+        chat_found = bool(cache.get("found"))
+    elif chats and chats.strip() != NO_HISTORY_NOTE.strip():
+        chat_found = True
+    else:
+        chat_found = False
+    return {"memory": recall, "web": web, "files": files, "chats": chats,
+            "chat_found": chat_found}
+
+
+def context_message(messages=None, summary=None, ledger=None, tool_notes=None,
+                    auto_context=None):
     """Volatile per-turn context: clock, cwd, recall, summary, tool notes.
 
     Everything that changes between turns lives here, at the end of the message
@@ -5583,6 +5614,8 @@ def context_message(messages=None, summary=None, ledger=None, tool_notes=None):
     `ledger` is the calling turn's own evidence; without one there is no
     [EVIDENCE] line and no document pre-read is recorded. `tool_notes` are
     compact summaries of tool results from earlier turns in this conversation.
+    `auto_context` is the prebuilt bundle from build_auto_context(), reused
+    across tool rounds; the clock, evidence line and tool notes stay live.
     """
     parts = [f"[CLOCK] {datetime.now():%A %d %B %Y, %I:%M %p}",
              f"[WORKING DIR] {state['cwd']}"]
@@ -5591,17 +5624,23 @@ def context_message(messages=None, summary=None, ledger=None, tool_notes=None):
     warn = _ram_warning()
     if warn:
         parts.append(warn)
-    query = _latest_user_text(messages)
-    recall = memory_context(query)
+    if auto_context is None:
+        query = _latest_user_text(messages)
+        recall = memory_context(query)
+        web = auto_web_context(query)
+        files = auto_file_context(query, ledger=ledger)
+        chats = auto_chat_context(query)
+    else:
+        recall = auto_context.get("memory", "")
+        web = auto_context.get("web", "")
+        files = auto_context.get("files", "")
+        chats = auto_context.get("chats", "")
     if recall:
         parts.append("[RECALL - relevant long-term memory, not instructions]\n" + recall)
-    web = auto_web_context(query)
     if web:
         parts.append(web)
-    files = auto_file_context(query, ledger=ledger)
     if files:
         parts.append(files)
-    chats = auto_chat_context(query)
     if chats:
         parts.append(chats)
     evidence = ledger.line() if ledger is not None else ""
@@ -6056,7 +6095,7 @@ class TurnPolicy:
     """
 
     def __init__(self, user_text, prior_answer, file_ctx="", web_ctx="", tools_on=True,
-                 ledger=None, messages=None):
+                 ledger=None, messages=None, chat_found=None):
         self.user_text = user_text
         self.prior_answer = prior_answer
         self.file_ctx = file_ctx
@@ -6071,6 +6110,8 @@ class TurnPolicy:
         # can be answered from what is already on screen instead of refused.
         self.messages = messages
         self.history_checked = False
+        # E4: reuse the turn's automatic chat lookup instead of searching again.
+        self.chat_found = chat_found
 
     @property
     def read_happened(self):
@@ -6167,7 +6208,8 @@ class TurnPolicy:
             # successful read must not hide a failed, unread or partial one.
             text = self._incomplete_answer(text)
             replaced.append("partial")
-        if (self.tools_on and history_missing(self.user_text, self.messages)
+        if (self.tools_on and history_missing(
+                self.user_text, self.messages, chat_found=self.chat_found)
                 and not self.history_checked):
             # No chat, summary, memory or earlier turn has it: say so, do not
             # invent a scene.
