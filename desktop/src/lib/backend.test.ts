@@ -350,11 +350,21 @@ describe('normalizeMessage history fidelity', () => {
         eval_duration_ms: 500,
         prompt_eval_duration_ms: 250,
         tokens_per_second: 40.0,
+        duration_ms: 1500,
+        model_calls: 2,
+        tool_rounds: 1,
+        tool_calls: 2,
+        cache_hits: 3,
       }),
     ).toMatchObject({
       eval_duration_ms: 500,
       prompt_eval_duration_ms: 250,
       tokens_per_second: 40.0,
+      duration_ms: 1500,
+      model_calls: 2,
+      tool_rounds: 1,
+      tool_calls: 2,
+      cache_hits: 3,
     });
 
     const invalid = normalizeUsage({
@@ -364,11 +374,21 @@ describe('normalizeMessage history fidelity', () => {
       eval_duration_ms: -1,
       prompt_eval_duration_ms: Number.NaN,
       tokens_per_second: 'fast',
+      duration_ms: -1,
+      model_calls: 1.5,
+      tool_rounds: true,
+      tool_calls: Number.NaN,
+      cache_hits: 'many',
     });
     expect(invalid).not.toBeNull();
     expect(invalid).not.toHaveProperty('eval_duration_ms');
     expect(invalid).not.toHaveProperty('prompt_eval_duration_ms');
     expect(invalid).not.toHaveProperty('tokens_per_second');
+    expect(invalid).not.toHaveProperty('duration_ms');
+    expect(invalid).not.toHaveProperty('model_calls');
+    expect(invalid).not.toHaveProperty('tool_rounds');
+    expect(invalid).not.toHaveProperty('tool_calls');
+    expect(invalid).not.toHaveProperty('cache_hits');
   });
 
   it('converts legacy error/stopped records without losing detail', () => {

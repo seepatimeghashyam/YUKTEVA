@@ -875,3 +875,25 @@ when you learn something durable or finish a slice of work. Keep it concise.
   free-form `Start-Process`/`explorer` shell patterns. Eval cases cover opening
   a folder, URL and settings page. Covered by `tests/test_windows_actions.py`;
   packaging spec hidden imports include `windows_actions`.
+
+## Phase 4.6 - per-turn telemetry (Dec 2026)
+
+- `_build_usage` now accepts additive scalar telemetry fields: `duration_ms`,
+  `model_calls`, `tool_rounds`, `tool_calls` and `cache_hits`. Invalid values
+  (`NaN`/infinity, negatives, booleans, non-integer counts) are omitted;
+  existing token/timing fields are unchanged.
+- Runtime `_parth_loop` and `_run_nala` record wall-clock `duration_ms`, model
+  call count, tool rounds/calls, summed eval/prompt-eval duration and cache
+  hits. PARTH sums eval/prompt durations from stream chunks (matching NALA's
+  `_CancelAwareClient`), so `eval_duration_ms`, `prompt_eval_duration_ms` and
+  `tokens_per_second` now appear for both agents.
+- Cache-hit semantics: automatic context cache hits increment per-turn
+  `state["_cache_hits"]` in PARTH (`auto_file_context`, `auto_web_context`,
+  `auto_chat_context`; reset in `new_turn`), while runtime duplicate tool-call
+  suppression and prior-read reuse increment the backend counter. NALA counts
+  duplicate tool-call suppression. Counters are per turn and contain no tool
+  arguments or file contents.
+- `runtime/protocol.py::_import_usage` preserves valid new fields and rejects
+  invalid ones; desktop `MessageUsage`/`normalizeUsage` parses them (counts
+  must be non-negative integers). Covered by `tests/test_turn_telemetry.py` and
+  `desktop/src/lib/backend.test.ts`.

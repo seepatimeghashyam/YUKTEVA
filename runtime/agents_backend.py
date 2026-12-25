@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import math
 import os
 import re
 import shutil
@@ -2025,6 +2026,11 @@ def _build_usage(
     prompt_tokens_total: Optional[int] = None,
     eval_duration_ms: Optional[float] = None,
     prompt_eval_duration_ms: Optional[float] = None,
+    duration_ms: Optional[float] = None,
+    model_calls: Optional[int] = None,
+    tool_rounds: Optional[int] = None,
+    tool_calls: Optional[int] = None,
+    cache_hits: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     try:
         prompt = max(0, int(prompt_tokens or 0))
@@ -2067,6 +2073,34 @@ def _build_usage(
             prompt_ms = 0.0
         if prompt_ms > 0:
             usage["prompt_eval_duration_ms"] = int(round(prompt_ms))
+    # P4-6: per-turn telemetry is additive scalar metadata only (never tool
+    # arguments, paths or file contents).
+    if duration_ms is not None and not isinstance(duration_ms, bool):
+        try:
+            total_ms = float(duration_ms)
+        except (TypeError, ValueError):
+            total_ms = float("nan")
+        if math.isfinite(total_ms) and total_ms >= 0:
+            usage["duration_ms"] = int(round(total_ms))
+    for key, value in (
+        ("model_calls", model_calls),
+        ("tool_rounds", tool_rounds),
+        ("tool_calls", tool_calls),
+        ("cache_hits", cache_hits),
+    ):
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            if value >= 0:
+                usage[key] = value
+            continue
+        if (
+            isinstance(value, float)
+            and math.isfinite(value)
+            and value >= 0
+            and value.is_integer()
+        ):
+            usage[key] = int(value)
     return usage
 
 
@@ -3192,6 +3226,7 @@ class AgentsBackend(RuntimeBackend):
         prior_notes: Optional[list[str]] = None,
     ) -> TurnResult:
         P.new_turn()
+        started = time.monotonic()
         study_text = _study_context_text(study_context) if study_context else ""
         extra_command = self._parth_desktop_command(P, request)
         if extra_command is not None:
@@ -3365,9 +3400,25 @@ class AgentsBackend(RuntimeBackend):
             "completion_tokens": 0,
             "estimated": False,
             "last_messages": msgs,
+            "model_calls": 0,
+            "tool_rounds": 0,
+            "tool_calls": 0,
+            "cache_hits": 0,
+            "eval_duration_ns": 0,
+            "prompt_eval_duration_ns": 0,
         }
 
-        def record_call_usage(prompt_count: int, eval_count: int) -> None:
+        def record_call_usage(
+            prompt_count: int,
+            eval_count: int,
+            eval_duration_ns: int = 0,
+            prompt_eval_duration_ns: int = 0,
+        ) -> None:
+            usage_tracker["model_calls"] += 1
+            if eval_duration_ns:
+                usage_tracker["eval_duration_ns"] += eval_duration_ns
+            if prompt_eval_duration_ns:
+                usage_tracker["prompt_eval_duration_ns"] += prompt_eval_duration_ns
             if prompt_count:
                 count = int(prompt_count)
                 usage_tracker["prompt_tokens"] = count
@@ -3425,6 +3476,8 @@ class AgentsBackend(RuntimeBackend):
                 generated = 0
                 call_prompt = 0
                 call_eval = 0
+                call_eval_ns = 0
+                call_prompt_ns = 0
                 usage_messages = [{"role": "system", "content": sys_text}] + call + [ctx]
                 usage_tracker["last_messages"] = usage_messages
                 for chunk in P.chat_stream(
@@ -3450,7 +3503,19 @@ class AgentsBackend(RuntimeBackend):
                         P.state["eval_tokens"] = chunk.eval_count
                         call_eval = int(chunk.eval_count)
                         generated = call_eval
-                record_call_usage(call_prompt, call_eval)
+                    if getattr(chunk, "eval_duration", None):
+                        try:
+                            call_eval_ns = max(0, int(chunk.eval_duration))
+                        except (TypeError, ValueError):
+                            pass
+                    if getattr(chunk, "prompt_eval_duration", None):
+                        try:
+                            call_prompt_ns = max(0, int(chunk.prompt_eval_duration))
+                        except (TypeError, ValueError):
+                            pass
+                record_call_usage(
+                    call_prompt, call_eval, call_eval_ns, call_prompt_ns
+                )
                 part = "".join(piece).strip()
                 if not part:
                     break
@@ -3490,6 +3555,8 @@ class AgentsBackend(RuntimeBackend):
             parts: list[str] = []
             call_prompt = 0
             call_eval = 0
+            call_eval_ns = 0
+            call_prompt_ns = 0
             try:
                 for chunk in P.chat_stream(
                     think=False,
@@ -3514,11 +3581,21 @@ class AgentsBackend(RuntimeBackend):
                     if getattr(chunk, "eval_count", None):
                         P.state["eval_tokens"] = chunk.eval_count
                         call_eval = int(chunk.eval_count)
+                    if getattr(chunk, "eval_duration", None):
+                        try:
+                            call_eval_ns = max(0, int(chunk.eval_duration))
+                        except (TypeError, ValueError):
+                            pass
+                    if getattr(chunk, "prompt_eval_duration", None):
+                        try:
+                            call_prompt_ns = max(0, int(chunk.prompt_eval_duration))
+                        except (TypeError, ValueError):
+                            pass
             except TurnCancelled:
                 raise
             except Exception:
                 return ""
-            record_call_usage(call_prompt, call_eval)
+            record_call_usage(call_prompt, call_eval, call_eval_ns, call_prompt_ns)
             text = "".join(parts).strip()
             return re.sub(
                 r"<tool_response>.*?(?:</tool_response>|$)", "", text, flags=re.DOTALL
@@ -3567,6 +3644,8 @@ class AgentsBackend(RuntimeBackend):
                 generated = 0
                 call_prompt = 0
                 call_eval = 0
+                call_eval_ns = 0
+                call_prompt_ns = 0
                 for chunk in P.chat_stream(
                     think=False if attempt else None,
                     model=P.state["model"],
@@ -3595,7 +3674,19 @@ class AgentsBackend(RuntimeBackend):
                         P.state["eval_tokens"] = chunk.eval_count
                         call_eval = int(chunk.eval_count)
                         generated = call_eval
-                record_call_usage(call_prompt, call_eval)
+                    if getattr(chunk, "eval_duration", None):
+                        try:
+                            call_eval_ns = max(0, int(chunk.eval_duration))
+                        except (TypeError, ValueError):
+                            pass
+                    if getattr(chunk, "prompt_eval_duration", None):
+                        try:
+                            call_prompt_ns = max(0, int(chunk.prompt_eval_duration))
+                        except (TypeError, ValueError):
+                            pass
+                record_call_usage(
+                    call_prompt, call_eval, call_eval_ns, call_prompt_ns
+                )
                 printer.finish()
                 check_cancel()
                 truncated = generated >= P.MAX_REPLY_TOKENS
@@ -3650,8 +3741,10 @@ class AgentsBackend(RuntimeBackend):
             final_text, final_truncated = text, truncated
             if not calls:
                 break
+            usage_tracker["tool_rounds"] += 1
             for name, args in calls:
                 check_cancel()
+                usage_tracker["tool_calls"] += 1
                 sig = (name, json.dumps(args, sort_keys=True, default=str))
                 seen[sig] = seen.get(sig, 0) + 1
                 resolved_path, file_stamp = "", ""
@@ -3671,8 +3764,10 @@ class AgentsBackend(RuntimeBackend):
                         name, args, argument_retry_blocked(name)
                     )
                 elif seen[sig] >= 2:
+                    usage_tracker["cache_hits"] += 1
                     result = P.DUPLICATE_CALL
                 elif reused_note:
+                    usage_tracker["cache_hits"] += 1
                     result = P.label_result(
                         name,
                         args,
@@ -3812,6 +3907,10 @@ class AgentsBackend(RuntimeBackend):
                 usage_tracker["prompt_tokens_total"] = estimated_prompt
             usage_tracker["estimated"] = True
         P.state["usage_estimated"] = bool(usage_tracker["estimated"])
+        try:
+            auto_cache_hits = max(0, int(P.state.get("_cache_hits") or 0))
+        except (TypeError, ValueError):
+            auto_cache_hits = 0
         usage = _build_usage(
             prompt_tokens=usage_tracker["prompt_tokens"],
             prompt_tokens_total=usage_tracker["prompt_tokens_total"],
@@ -3819,6 +3918,15 @@ class AgentsBackend(RuntimeBackend):
             context_limit=_effective_context_limit(P),
             estimated=bool(usage_tracker["estimated"]),
             model=str(P.state.get("model") or ""),
+            eval_duration_ms=usage_tracker["eval_duration_ns"] / 1_000_000.0,
+            prompt_eval_duration_ms=(
+                usage_tracker["prompt_eval_duration_ns"] / 1_000_000.0
+            ),
+            duration_ms=(time.monotonic() - started) * 1000.0,
+            model_calls=usage_tracker["model_calls"],
+            tool_rounds=usage_tracker["tool_rounds"],
+            tool_calls=usage_tracker["tool_calls"],
+            cache_hits=usage_tracker["cache_hits"] + auto_cache_hits,
         )
         P.record_recalled()
         return TurnResult(reply=reply, trace=trace, usage=usage)
@@ -4006,6 +4114,7 @@ class AgentsBackend(RuntimeBackend):
                         + f"\n\n[IMAGE] {label} was attached, but this agent cannot read images."
                     ).strip()
                 nala_history.append({"role": message["role"], "content": content})
+            started = time.monotonic()
             try:
                 with contextlib.redirect_stdout(_SinkWriter()):
                     final_text = N.run_turn(
@@ -4093,6 +4202,13 @@ class AgentsBackend(RuntimeBackend):
                 int(cancel_client.total_prompt_tokens)
                 if cancel_client.total_prompt_tokens else usage_prompt
             )
+
+            def _state_count(key: str) -> int:
+                try:
+                    return max(0, int(N.state.get(key) or 0))
+                except (TypeError, ValueError):
+                    return 0
+
             usage = _build_usage(
                 prompt_tokens=usage_prompt,
                 prompt_tokens_total=prompt_total,
@@ -4102,5 +4218,10 @@ class AgentsBackend(RuntimeBackend):
                 model=model,
                 eval_duration_ms=eval_duration_ms,
                 prompt_eval_duration_ms=prompt_eval_duration_ms,
+                duration_ms=(time.monotonic() - started) * 1000.0,
+                model_calls=cancel_client.calls,
+                tool_rounds=_state_count("tool_rounds"),
+                tool_calls=_state_count("tool_calls"),
+                cache_hits=_state_count("cache_hits"),
             )
             return TurnResult(reply=reply, trace=[], usage=usage)

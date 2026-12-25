@@ -189,7 +189,7 @@ Separate commits after the correctness phases, each with tests/evals:
 5. **Fixed Windows helper actions** — validated helper actions for common
    operations instead of free-form shell patterns. (done)
 6. **Per-turn telemetry** — timing, token usage, tool rounds and cache hits
-   without logging file contents.
+   without logging file contents. (done)
 7. **20–30 regression tasks** — add reviewed-bug scenarios to the scorecard and
    run `python NALA/scorecard/run_agent_evals.py`.
 

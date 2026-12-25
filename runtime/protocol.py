@@ -214,20 +214,32 @@ def _import_usage(raw: Any) -> Optional[dict[str, Any]]:
     ):
         usage["prompt_tokens_total"] = max(prompt, int(round(float(total_raw))))
     # Additive telemetry (optional): keep it when valid so imported history
-    # does not silently drop eval timing fields.
-    for key in ("eval_duration_ms", "prompt_eval_duration_ms", "tokens_per_second"):
-        value = raw.get(key)
-        if (
+    # does not silently drop eval timing or per-turn telemetry fields.
+    def _valid_number(value: Any) -> bool:
+        return (
             isinstance(value, (int, float))
             and not isinstance(value, bool)
             and value == value
             and value not in (float("inf"), float("-inf"))
             and value >= 0
-        ):
+        )
+
+    for key in (
+        "eval_duration_ms",
+        "prompt_eval_duration_ms",
+        "tokens_per_second",
+        "duration_ms",
+    ):
+        value = raw.get(key)
+        if _valid_number(value):
             if key == "tokens_per_second":
                 usage[key] = round(float(value), 1)
             else:
                 usage[key] = int(round(float(value)))
+    for key in ("model_calls", "tool_rounds", "tool_calls", "cache_hits"):
+        value = raw.get(key)
+        if _valid_number(value) and float(value).is_integer():
+            usage[key] = int(value)
     return usage
 
 

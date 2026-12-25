@@ -5168,6 +5168,9 @@ def _run_turn(user_text, messages):
     """
     state["last_error"] = None
     state["calls"] = 0
+    state["tool_rounds"] = 0
+    state["tool_calls"] = 0
+    state["cache_hits"] = 0
     state["prompt_tokens"] = 0
     state["eval_tokens"] = 0
     state["prompt_eval_duration"] = 0
@@ -5298,13 +5301,16 @@ def _run_turn(user_text, messages):
                         print(f"\n{NAME}: ", end="", flush=True)
                         continue
                 break
+            state["tool_rounds"] = int(state.get("tool_rounds") or 0) + 1
             for name, args in calls:
+                state["tool_calls"] = int(state.get("tool_calls") or 0) + 1
                 sig = (name, json.dumps(args, sort_keys=True, default=str))
                 seen[sig] += 1
                 print(f"\n  [{name}] {brief_arg(args)}", flush=True)
                 if name in arg_stopped:
                     result = argument_retry_blocked(name, prefix="ERROR")
                 elif seen[sig] > 2:
+                    state["cache_hits"] = int(state.get("cache_hits") or 0) + 1
                     result = ("ERROR: you already ran this exact call twice and the result will "
                               "not change. " + (_next_tool_hint(name)
                                                 or "Change approach or answer the user."))

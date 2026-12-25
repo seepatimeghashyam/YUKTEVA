@@ -471,14 +471,22 @@ Persisted events always have `id:` and a non-null `event_id`; ephemeral
 
 `usage` is additive and optional. Besides the token/context fields
 (`prompt_tokens`, `completion_tokens`, `context_limit`, `remaining_tokens`,
-`percent`, `estimated`, `model`), the NALA turn loop reports Ollama eval
+`percent`, `estimated`, `model`), both agent turn loops report Ollama eval
 timing when the model provides it: `eval_duration_ms`,
 `prompt_eval_duration_ms` and `tokens_per_second` (completion tokens divided
 by eval duration across all calls in the turn). Multi-round turns also report
 `prompt_tokens_total`, the sum of real prompt token counts across every call in
 the turn (falling back to an estimate when a call lacks a count);
-`prompt_tokens` stays the latest call's context occupancy. These fields are
-omitted when the model does not report them, and imports preserve valid values.
+`prompt_tokens` stays the latest call's context occupancy.
+
+Phase 4.6 adds scalar per-turn telemetry to `usage`: `duration_ms` (wall-clock
+turn time), `model_calls` (model completion calls), `tool_rounds` (assistant
+rounds that issued at least one tool call), `tool_calls` (tool calls requested
+in those rounds) and `cache_hits` (automatic context cache hits plus
+duplicate/prior-read tool reuse). These fields are counts and timings only;
+tool arguments, outputs, paths and file contents are never logged in usage.
+Fields are omitted when unavailable or invalid (`NaN`, negative, non-integer
+counts), and imports preserve valid values while dropping invalid ones.
 
 ### Mapping to the desktop `BackendAdapter`
 

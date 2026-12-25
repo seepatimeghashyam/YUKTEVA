@@ -103,6 +103,12 @@ export interface MessageUsage {
   eval_duration_ms?: number;
   prompt_eval_duration_ms?: number;
   tokens_per_second?: number;
+  /** Per-turn scalar telemetry (P4-6); never carries tool args or file text. */
+  duration_ms?: number;
+  model_calls?: number;
+  tool_rounds?: number;
+  tool_calls?: number;
+  cache_hits?: number;
 }
 
 export interface ToolActivity {
@@ -483,6 +489,23 @@ export function normalizeUsage(raw: unknown): MessageUsage | null {
   if (promptMs !== undefined) usage.prompt_eval_duration_ms = promptMs;
   const tps = nonNegative(record.tokens_per_second);
   if (tps !== undefined) usage.tokens_per_second = tps;
+  const durationMs = nonNegative(record.duration_ms);
+  if (durationMs !== undefined) usage.duration_ms = durationMs;
+  const nonNegativeInt = (value: unknown): number | undefined =>
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= 0
+      ? value
+      : undefined;
+  const modelCalls = nonNegativeInt(record.model_calls);
+  if (modelCalls !== undefined) usage.model_calls = modelCalls;
+  const toolRounds = nonNegativeInt(record.tool_rounds);
+  if (toolRounds !== undefined) usage.tool_rounds = toolRounds;
+  const toolCalls = nonNegativeInt(record.tool_calls);
+  if (toolCalls !== undefined) usage.tool_calls = toolCalls;
+  const cacheHits = nonNegativeInt(record.cache_hits);
+  if (cacheHits !== undefined) usage.cache_hits = cacheHits;
   return usage;
 }
 

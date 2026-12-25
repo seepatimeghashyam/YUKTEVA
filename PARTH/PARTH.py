@@ -205,7 +205,7 @@ state = reliability.install_state({
     # Reliability keys: one journal ledger per turn plus the identity of the
     # turn that owns the state below.
     "_operations": {}, "conversation_id": None, "turn_id": None,
-    "agent": "parth"})
+    "agent": "parth", "_cache_hits": 0})
 
 
 class _LazyClient:
@@ -1576,6 +1576,8 @@ def new_turn():
     # message may legitimately repeat a write the model already made.
     state["_operations"] = {}
     state["_recall_pending"] = []
+    # P4-6: per-turn cache-hit counter (scalar telemetry only, never content).
+    state["_cache_hits"] = 0
     return state["turn"]
 
 
@@ -5002,6 +5004,7 @@ def auto_web_context(query):
         search = (search + " latest news")[:180]
     key = original.lower()
     if _WEB_CACHE["key"] == key and (time.time() - _WEB_CACHE["at"]) < WEB_CACHE_TTL:
+        state["_cache_hits"] = int(state.get("_cache_hits") or 0) + 1
         if _WEB_CACHE["text"]:
             guard.mark(state, f"web search: {search}", "web", search)
         return _WEB_CACHE["text"]
@@ -5501,6 +5504,7 @@ def auto_file_context(query, on_status=None, ledger=None):
         # Reuse the text, but never the freshness: the same records come
         # back marked as cache, so a cached preview cannot become a fresh
         # full read.
+        state["_cache_hits"] = int(state.get("_cache_hits") or 0) + 1
         if ledger is not None:
             ledger.replay(_FILE_CACHE.get("evidence"))
         return _FILE_CACHE["text"]
@@ -5603,6 +5607,7 @@ def auto_chat_context(query):
     if (_CHAT_CACHE["key"] == key
             and (time.time() - _CHAT_CACHE["at"]) < WEB_CACHE_TTL
             and stamp is not None and _CHAT_CACHE.get("stamp") == stamp):
+        state["_cache_hits"] = int(state.get("_cache_hits") or 0) + 1
         return _CHAT_CACHE["text"]
     q = _history_query(body)
     tokens = set(re.findall(r"[a-z0-9]{3,}", q))
