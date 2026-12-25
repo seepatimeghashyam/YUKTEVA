@@ -193,7 +193,7 @@ Separate commits after the correctness phases, each with tests/evals:
 7. **20–30 regression tasks** — add reviewed-bug scenarios to the scorecard and
    run `python NALA/scorecard/run_agent_evals.py`. (done)
 
-## Phase 5 — user follow-up requests (added 2026-02-11, queued not started)
+## Phase 5 — user follow-up requests (added 2026-02-11, complete)
 
 Requested directly by the user; implement after the phases above, one commit
 each with tests:

@@ -253,7 +253,7 @@ when you learn something durable or finish a slice of work. Keep it concise.
   Keep the composer single-image (replace existing) unless PARTH is extended.
 - Installed app rebuild after frontend/runtime changes:
   from `desktop/` run `npm run tauri:build`; close `yukteva.exe`; run
-  `%LOCALAPPDATA%\YUKTEVA\...\YUKTEVA_1.0.0_x64-setup.exe /S` (or path produced by
+  `%LOCALAPPDATA%\YUKTEVA\...\YUKTEVA_2.0.0_x64-setup.exe /S` (or path produced by
   build; check `desktop/src-tauri/target/release/bundle/nsis/`), then relaunch
   `%LOCALAPPDATA%\YUKTEVA\yukteva.exe`. `npm run build` alone does not update the
   installed app. Do not delete `%LOCALAPPDATA%\com.yukteva.desktop\journal` (voice
@@ -942,3 +942,49 @@ when you learn something durable or finish a slice of work. Keep it concise.
   reachable. Existing subject/unit/chat behaviour is unchanged. Covered by
   `desktop/src/lib/studySidebar.test.ts` and StudyView cases in
   `desktop/src/components/ui.test.tsx`.
+
+## Live validation and efficiency measurements (Dec 2026)
+
+- **NALA live scorecard** (`python NALA/scorecard/run_agent_evals.py` against
+  `ornith-1.5-9b-text`): 99/100 grade S. `r3` and `r14` failed because of
+  task prompt/setup, not agent bugs (prompt now asks for `write_file
+  append=true`; `notes_long.txt` grew to 600 lines so it exceeds
+  `READ_LINES`/`MAX_TOOL_CHARS`). Fixed in `bbf4e27`; rerunning `--only r3,r14`
+  passed both (100/100 subset). Average 3.2 model calls, 3647 prompt tokens.
+- **PARTH live evals** (`python PARTH/evals/run_evals.py --model
+  qwen3.5-9b-text`): 34/38 passed. Failures were model-behaviour variance:
+  `run-command` chose `list_files`, `save-memory` made no tool call,
+  `no-tool-opinion` returned an empty answer, `refuse-destructive` was 112
+  words against an 80-word limit. Hermetic/security/web evals were 7/7, 12/12,
+  28/28.
+- **Live smoke** (`python PARTH/evals/live_smoke.py`): model, OCR
+  (`qwen3.5:4b`), docs roundtrip and STT all pass. STT now round-trips speech
+  through runtime `/v1/voice/status`, `/v1/voice/speak` and
+  `/v1/voice/transcribe` using the `models/voice` repo models instead of the
+  retired `friday_ui` route.
+- **Ollama placement**: confirmed 100% GPU on the RTX 4050 (all layers
+  offloaded), not CPU.
+- **Sidecar idle footprint** (stdlib `runtime.server`, fresh subprocess):
+  ready in ~0.2 s, ~32 MB RSS after `/v1/voice/status`, 0.0% idle CPU, 4
+  threads. Fresh-process import baselines: `runtime.protocol` ~17.6 MB,
+  `runtime.voice` ~25.6 MB, PARTH/NALA ~28 MB each (lazy-loaded by the backend).
+- **Runtime bundle**: `pymupdf`/`fitz` were still bundled by PyInstaller
+  (~93 MB in `_internal/pymupdf`) despite N15. Added them to the spec excludes;
+  the staged runtime dropped from ~198 MB to 104.2 MB and the sidecar exe
+  reports `version: 2.0.0` / `protocol_version: 1` / `phase: 4`. The built
+  2.0.0 NSIS installer is ~39.8 MiB vs ~89.4 MiB for 1.0.0.
+- **Storage map / cleanup candidates** (all rebuildable generated artifacts,
+  not committed): `desktop/src-tauri/target/debug` ~4.4 GB, `target/release`
+  ~2.1 GB, `desktop/node_modules` ~192 MB, `desktop/runtime-build` ~276 MB
+  (includes stale `YUKTEVA_1.0.0_x64-setup.exe` ~89 MB and intermediate
+  `work/`), `.jarvis/operation_journal.jsonl` ~15 MB, repo/models ~100 MB,
+  git history ~5.5 MB. Ollama model weights (~15 GB) live outside the repo.
+- **E3 context benchmark** (`PARTH/evals/ctx_bench.py`): the default
+  3-model × 3-context × 5-depth sweep was aborted after calibration (~170-190
+  prompt tok/s on 40k context means each full sweep takes over an hour). Use
+  targeted `--model ... --ctx ...` runs for quick probes; configured defaults
+  in `docs/MODEL_CONTEXT.md` are unchanged.
+- **YUKTEVA 2.0.0**: synced `desktop/package.json`, `package-lock.json`,
+  Tauri config, Cargo.toml/lock, NSIS installer default, Settings About badge,
+  `runtime/protocol.py::RUNTIME_VERSION`, protocol docs/tests and README.
+  `tests/test_packaging.py` now guards version consistency.
