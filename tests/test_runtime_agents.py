@@ -854,6 +854,46 @@ def test_real_parth_confirm_slash_persists_and_asks_before_a_tool(tmp_path, monk
     assert backend._prefs_snapshot()["confirm"] is True
 
 
+def test_real_parth_guard_and_tool_prompts_share_one_runtime_approval(
+    tmp_path, monkeypatch
+):
+    # B5: the guard card and a nested tool-level ask_ok() must be one card.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient([])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setitem(P.state, "confirm", False)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    ran: list[str] = []
+
+    def fake_run_command(args):
+        if not P.ask_ok(f"Run command?\n{args['command']}"):
+            return "Cancelled by user."
+        ran.append(args["command"])
+        return "done"
+
+    monkeypatch.setitem(P.DISPATCH, "run_command", fake_run_command)
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "One approval")
+    confirm = _FakeRequest("parth", "/confirm on", conv["id"])
+    assert backend.start_turn(confirm).reply == "Confirm mode: ON"
+
+    fake.responses.extend(
+        [
+            [_chunk(tool_calls=[_tool_call("run_command", {"command": "echo hi"})])],
+            [_chunk("Done.")],
+        ]
+    )
+    request = _FakeRequest("parth", "run echo hi", conv["id"])
+    result = backend.start_turn(request)
+
+    assert result.reply == "Done."
+    assert ran == ["echo hi"]
+    assert len(request.approvals) == 1
+
+
 def test_untrusted_taint_persists_across_runtime_restart(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 

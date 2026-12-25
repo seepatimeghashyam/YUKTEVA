@@ -265,23 +265,66 @@ def resolve(path):
     return p.resolve()
 
 
+# B5: one logical call_tool call gets one approval decision. A guard-level
+# prompt that is approved also covers nested tool-level ask_ok() prompts; a
+# denial stays denied for the rest of that call. The scope is cleared when the
+# call returns so the next tool call asks again.
+_APPROVAL_LOCAL = threading.local()
+
+
+def _approval_scope():
+    return getattr(_APPROVAL_LOCAL, "scope", None)
+
+
+def approval_granted():
+    scope = _approval_scope()
+    return bool(scope and scope.get("granted"))
+
+
+def approval_denied():
+    scope = _approval_scope()
+    return bool(scope and scope.get("denied"))
+
+
+def approval_grant():
+    scope = _approval_scope()
+    if scope is not None:
+        scope["granted"] = True
+
+
+def approval_deny():
+    scope = _approval_scope()
+    if scope is not None:
+        scope["denied"] = True
+
+
 def ask_ok(prompt, force=False):
     """Ask before a risky action. Never block an HTTP thread waiting for stdin."""
     if not force and not state["confirm"]:
         return True
+    if approval_granted():
+        return True
+    if approval_denied():
+        return False
     asker = state.get("confirm_ui")
     if callable(asker):
         # The browser bridges this to an Allow/Deny card over /api/confirm.
         try:
-            return bool(asker(prompt))
+            ok = bool(asker(prompt))
         except Exception:
-            return False
-    if state.get("ui"):
-        return False
-    try:
-        return input(f"\n{prompt}\nType yes to allow: ").strip().lower() == "yes"
-    except (EOFError, OSError):
-        return False
+            ok = False
+    elif state.get("ui"):
+        ok = False
+    else:
+        try:
+            ok = input(f"\n{prompt}\nType yes to allow: ").strip().lower() == "yes"
+        except (EOFError, OSError):
+            ok = False
+    if ok:
+        approval_grant()
+    else:
+        approval_deny()
+    return ok
 
 
 def norm_args(a):
@@ -1928,6 +1971,15 @@ def _source_label(name, args):
 
 
 def call_tool(name, args):
+    previous = getattr(_APPROVAL_LOCAL, "scope", None)
+    _APPROVAL_LOCAL.scope = {"granted": False, "denied": False}
+    try:
+        return _call_tool_impl(name, args)
+    finally:
+        _APPROVAL_LOCAL.scope = previous
+
+
+def _call_tool_impl(name, args):
     fn = DISPATCH.get(name)
     if not fn:
         return f"Unknown tool: {name}"

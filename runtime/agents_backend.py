@@ -3770,7 +3770,18 @@ class AgentsBackend(RuntimeBackend):
                     return bool(N.state.get("auto_approve"))
                 if not (force or N.state.get("confirm")):
                     return True
-                return approve(prompt)
+                # B5: honour the NALA per-call approval scope even though
+                # ask_ok was monkeypatched to this bridge.
+                if N.approval_granted():
+                    return True
+                if N.approval_denied():
+                    return False
+                ok = approve(prompt)
+                if ok:
+                    N.approval_grant()
+                else:
+                    N.approval_deny()
+                return ok
 
             def runtime_input(_prompt: str = "") -> str:
                 return "yes" if approve(_prompt) else "no"

@@ -354,6 +354,37 @@ def jdir():
     return d
 
 
+# B5: one logical call_tool call gets one approval decision, shared across the
+# guard prompt and nested tool-level ask_ok() prompts.
+_APPROVAL_LOCAL = threading.local()
+
+
+def _approval_scope():
+    return getattr(_APPROVAL_LOCAL, "scope", None)
+
+
+def approval_granted():
+    scope = _approval_scope()
+    return bool(scope and scope.get("granted"))
+
+
+def approval_denied():
+    scope = _approval_scope()
+    return bool(scope and scope.get("denied"))
+
+
+def approval_grant():
+    scope = _approval_scope()
+    if scope is not None:
+        scope["granted"] = True
+
+
+def approval_deny():
+    scope = _approval_scope()
+    if scope is not None:
+        scope["denied"] = True
+
+
 def ask_ok(prompt, force=False):
     if state.get("read_only"):
         return False
@@ -362,7 +393,19 @@ def ask_ok(prompt, force=False):
         return bool(state.get("auto_approve"))
     if not (force or state["confirm"]):
         return True
-    return input(f"\n{prompt}\nType yes to allow: ").strip().lower() == "yes"
+    if approval_granted():
+        return True
+    if approval_denied():
+        return False
+    try:
+        ok = input(f"\n{prompt}\nType yes to allow: ").strip().lower() == "yes"
+    except (EOFError, OSError):
+        ok = False
+    if ok:
+        approval_grant()
+    else:
+        approval_deny()
+    return ok
 
 
 def cap(text, limit=MAX_TOOL_CHARS, tail=False):
@@ -3461,6 +3504,16 @@ def _arg_hint(name, args):
 
 
 def call_tool(name, args, cancel_event=None, force_event=None):
+    previous = getattr(_APPROVAL_LOCAL, "scope", None)
+    _APPROVAL_LOCAL.scope = {"granted": False, "denied": False}
+    try:
+        return _call_tool_impl(name, args, cancel_event=cancel_event,
+                               force_event=force_event)
+    finally:
+        _APPROVAL_LOCAL.scope = previous
+
+
+def _call_tool_impl(name, args, cancel_event=None, force_event=None):
     state["calls"] = state.get("calls", 0) + 1
     fn = DISPATCH.get(name)
     if not fn:
