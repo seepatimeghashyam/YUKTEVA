@@ -1,24 +1,23 @@
-"""Opt-in live smoke: the real model, OCR page, docs index, and /api/stt.
+"""Opt-in live smoke: the real model, OCR page, docs index, and runtime voice.
 
 CI never runs this. Run it on the machine that has Ollama, the vision model
-(qwen3.5:4b for OCR), and the speech model:
+(qwen3.5:4b for OCR), and the speech models:
 
     python PARTH/evals/live_smoke.py             # from the repo root
     python -m evals.live_smoke                   # from PARTH/
 
 It answers one question with the installed model, transcribes a generated
 image-only PDF page with the active vision model, round-trips a temp file
-through the docs index, and posts one-second tone to /api/stt over loopback.
-Exit code 0 only when every check passes; a missing optional package or model
-is reported as SKIP, not a failure.
+through the docs index, and round-trips synthesized speech through the runtime
+/v1/voice routes over loopback. Exit code 0 only when every check passes; a
+missing optional package or model is reported as SKIP, not a failure.
 """
 
 from __future__ import annotations
 
-import base64
+import array
 import io
 import json
-import socket
 import sys
 import tempfile
 import threading
@@ -53,12 +52,6 @@ def _tone_wav(seconds=1.0, rate=16000, hz=440.0):
             frames += int(sample).to_bytes(2, "little", signed=True)
         wav.writeframes(bytes(frames))
     return buf.getvalue()
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def check_model(model=None):
@@ -202,79 +195,122 @@ def check_docs_index_roundtrip():
     return True, "docs add, cited lookup and edit refresh roundtrip passed"
 
 
-def _speech_wav():
-    """Render a short phrase with the installed voice, so STT hears real words."""
-    import tts_speak
-
-    text = "Hello Friday, this is a microphone test."
-    for render in (lambda: tts_speak._neural_wav(text, 1.0),
-                   lambda: tts_speak._sapi_wav(text, "", 150)):
-        try:
-            wav = render()
-        except Exception:
-            wav = None
-        if wav:
-            return wav, text
-    return None, ""
+def _wav_to_pcm16k(data):
+    """Convert mono/stereo 16-bit WAV bytes to raw 16 kHz mono PCM."""
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        channels = wav.getnchannels()
+        width = wav.getsampwidth()
+        rate = wav.getframerate()
+        frames = wav.readframes(wav.getnframes())
+    if width != 2:
+        raise ValueError(f"expected 16-bit WAV, got {width * 8}-bit")
+    samples = array.array("h")
+    samples.frombytes(frames)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if channels > 1:
+        samples = samples[::channels]
+    if rate != 16000 and len(samples) > 1:
+        count = max(1, int(len(samples) * 16000 / rate))
+        step = rate / 16000.0
+        resampled = array.array("h")
+        for i in range(count):
+            pos = i * step
+            lo = min(int(pos), len(samples) - 1)
+            hi = min(lo + 1, len(samples) - 1)
+            frac = pos - int(pos)
+            resampled.append(int(samples[lo] * (1.0 - frac) + samples[hi] * frac))
+        samples = resampled
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
 
 
 def check_stt():
-    """Post a WAV to the real route; the reply must be JSON with a text field."""
-    import friday_ui as ui
+    """Round-trip speech through the runtime /v1/voice routes."""
+    import http.client
 
-    if ui.stt is None:
-        return SKIP, "faster-whisper is not installed"
-    if not ui.stt.available():
-        return SKIP, "no speech model is available locally"
+    from runtime import server as runtime_server
+    from runtime.backend import RuntimeBackend
 
-    wav, phrase = _speech_wav()
-    if wav is None:
-        # No voice engine: still exercise the route, but expect "heard nothing".
-        wav, phrase = _tone_wav(), ""
+    root = HERE.parents[2]
+    voice_dir = root / "models" / "voice"
+    token = "live-smoke-token"
+    with tempfile.TemporaryDirectory(prefix="yukteva-voice-") as tmp:
+        try:
+            server = runtime_server.create_server(
+                token=token,
+                port=0,
+                backend=RuntimeBackend(),
+                journal_file=Path(tmp) / "turn_events.jsonl",
+                voice_dir=voice_dir if voice_dir.is_dir() else None,
+            )
+        except Exception as exc:
+            return False, f"runtime server failed: {type(exc).__name__}: {exc}"
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        thread.start()
 
-    port = _free_port()
-    saved = (ui.PORT, ui.ALLOWED_HOSTS, ui.ALLOWED_ORIGINS)
-    ui.PORT = port
-    ui.ALLOWED_HOSTS = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    ui.ALLOWED_ORIGINS = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-    server = ui.bind_ui()
-    if server is None:
-        ui.PORT, ui.ALLOWED_HOSTS, ui.ALLOWED_ORIGINS = saved
-        return False, f"could not bind port {port}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        import http.client
+        def request(method, path, body=None, content_type=None):
+            headers = {"Authorization": f"Bearer {token}"}
+            if content_type:
+                headers["Content-Type"] = content_type
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", server.server_port, timeout=180
+            )
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
 
-        body = json.dumps({"mime": "audio/wav",
-                           "audio": base64.b64encode(wav).decode()})
-        conn = http.client.HTTPConnection(ui.HOST, port, timeout=180)
-        conn.request("POST", "/api/stt", body, {
-            "Content-Type": "application/json",
-            "Origin": f"http://{ui.HOST}:{port}",
-            "X-PARTH-Token": ui.TOKEN,
-        })
-        reply = conn.getresponse()
-        payload = json.loads(reply.read().decode("utf-8") or "{}")
-        conn.close()
-    finally:
-        server.shutdown()
-        server.server_close()
-        ui.PORT, ui.ALLOWED_HOSTS, ui.ALLOWED_ORIGINS = saved
-    if reply.status != 200:
-        return False, f"/api/stt answered {reply.status}: {payload}"
-    if "text" not in payload:
-        return False, f"/api/stt payload has no text: {payload}"
-    if not phrase:
-        return True, ("route answered correctly and heard nothing from a tone"
-                      if payload.get("error") else "tone transcribed, which is fine")
-    heard = (payload.get("text") or "").lower()
-    if not heard:
-        return False, f"speech was not transcribed: {payload.get('error')}"
-    words = {"hello", "friday", "microphone", "test", "this", "is", "a"}
-    if not any(w in heard for w in words):
-        return False, f"transcript does not match {phrase!r}: {heard!r}"
-    return True, f"transcribed {phrase!r} as {payload['text']!r}"
+        try:
+            status, raw = request("GET", "/v1/voice/status")
+            if status != 200:
+                return False, f"/v1/voice/status answered {status}: {raw[:200]!r}"
+            voice_status = json.loads(raw.decode("utf-8") or "{}")
+            stt = voice_status.get("stt") or {}
+            if not stt.get("available"):
+                return SKIP, f"speech-to-text unavailable: {stt.get('reason', 'unknown')}"
+            tts = voice_status.get("tts") or {}
+            if not tts.get("available"):
+                return SKIP, f"text-to-speech unavailable: {tts.get('reason', 'unknown')}"
+
+            phrase = "Hello, this is a microphone test."
+            status, wav = request(
+                "POST",
+                "/v1/voice/speak",
+                body=json.dumps({"text": phrase}),
+                content_type="application/json",
+            )
+            if status != 200:
+                return False, f"/v1/voice/speak answered {status}: {wav[:200]!r}"
+            status, raw = request(
+                "POST",
+                "/v1/voice/transcribe",
+                body=_wav_to_pcm16k(wav),
+                content_type="application/octet-stream",
+            )
+            if status != 200:
+                return False, f"/v1/voice/transcribe answered {status}: {raw[:200]!r}"
+            payload = json.loads(raw.decode("utf-8") or "{}")
+            if "text" not in payload:
+                return False, f"/v1/voice/transcribe payload has no text: {payload}"
+            heard = str(payload.get("text") or "").lower()
+            if not heard:
+                return False, "speech was not transcribed"
+            words = {"hello", "microphone", "test", "this", "is", "a"}
+            if not any(word in heard for word in words):
+                return False, f"transcript does not match {phrase!r}: {heard!r}"
+            return True, f"transcribed {phrase!r} as {payload['text']!r}"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 def main(argv=None, quiet=False):

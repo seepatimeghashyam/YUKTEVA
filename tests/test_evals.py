@@ -307,6 +307,8 @@ def test_live_smoke_builds_a_valid_wav():
         assert handle.getframerate() == 16000
         assert handle.getnframes() == 1600
         assert handle.getnchannels() == 1
+    pcm = live_smoke._wav_to_pcm16k(wav)
+    assert len(pcm) == 3200
 
 
 def test_live_smoke_ocr_skips_when_the_vision_model_is_missing(parth, monkeypatch):
