@@ -1459,6 +1459,52 @@ def test_parth_turn_passes_image_to_vision_model_and_is_honest_for_text_only(
     assert "cat.png" in combined
 
 
+def test_parth_turn_sends_only_current_image_not_older_history_image(
+    tmp_path, monkeypatch
+):
+    # N10: the current attachment is resent; the prior turn's image becomes a
+    # metadata placeholder instead of another payload every turn.
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    backend = AgentsBackend(
+        journal_file=tmp_path / "journal" / "turn_events.jsonl",
+        data_dir=tmp_path / "data",
+    )
+    old = backend.save_attachment(PNG_BYTES, "old.png")
+    new = backend.save_attachment(PNG_BYTES, "new.png")
+    conv = backend.create_conversation("parth", "History images")
+    backend.store.append_user_message(
+        conv["id"],
+        "pre-u-1",
+        "look at this",
+        attachments=[{"id": old["id"], "kind": "image", "name": "old.png"}],
+    )
+    backend.store.finish_assistant_done(conv["id"], "pre-a-1", "A cat.")
+    monkeypatch.setattr(P, "can_see_images", lambda: True)
+    fake = _FakeClient([[_chunk("I see the new one.")]])
+    monkeypatch.setattr(P, "client", fake)
+    request = _FakeRequest(
+        "parth",
+        "now this",
+        conv["id"],
+        attachments=[{"id": new["id"], "kind": "image", "name": "new.png"}],
+    )
+
+    result = backend.start_turn(request)
+
+    assert result.reply == "I see the new one."
+    sent = fake.calls[0]["messages"]
+    users = [m for m in sent if m.get("role") == "user"]
+    with_images = [m for m in users if m.get("images")]
+    assert len(with_images) == 1
+    assert with_images[0] is users[-1]
+    assert with_images[0]["images"] == [PNG_BYTES]
+    old_sent = [m for m in users if "old.png" in str(m.get("content") or "")]
+    assert old_sent and "images" not in old_sent[0]
+
+
 def test_study_workspace_links_subjects_folders_and_unit_subchats(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 

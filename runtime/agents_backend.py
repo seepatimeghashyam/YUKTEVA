@@ -1027,6 +1027,25 @@ class ConversationStore:
                                 )
                                 break
                 history.append(entry)
+            # N10: keep only the most recent image payload; older images stay
+            # visible as metadata/text placeholders instead of being resent.
+            last_image = None
+            for index, entry in enumerate(history):
+                if entry.get("image"):
+                    last_image = index
+            for index, entry in enumerate(history):
+                if "image" not in entry or index == last_image:
+                    continue
+                name = entry.get("image_name") or entry.get("image")
+                entry.pop("image", None)
+                entry.pop("image_name", None)
+                note = (
+                    f"[IMAGE earlier: {name} was attached earlier and is not "
+                    "included again.]"
+                )
+                entry["content"] = (
+                    (entry.get("content") or "") + "\n\n" + note
+                ).strip()
             return history
 
     MAX_TOOL_NOTES_CHARS = 8000

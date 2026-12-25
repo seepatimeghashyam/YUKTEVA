@@ -3294,14 +3294,28 @@ def expand_images(messages):
 
     A text-only model fails the whole request over a single image, so the picture
     becomes a line of text saying it could not be read instead of an error.
+    Older images in the history become text placeholders; only the most recent
+    image is resent, so long chats do not carry every attachment every turn.
     """
+    items = list(messages or [])
+    last_image = None
+    for index, m in enumerate(items):
+        if isinstance(m, dict) and m.get("image"):
+            last_image = index
     out = []
     sight = can_see_images()
-    for m in messages or []:
+    for index, m in enumerate(items):
         if not isinstance(m, dict) or not m.get("image"):
             out.append(m)
             continue
         clean = {k: v for k, v in m.items() if k not in ("image", "image_name")}
+        if index != last_image:
+            name = m.get("image_name") or m["image"]
+            note = (f"[IMAGE earlier: {name} was attached earlier and is not "
+                    "included again.]")
+            clean["content"] = ((clean.get("content") or "") + "\n\n" + note).strip()
+            out.append(clean)
+            continue
         if not sight:
             name = m.get("image_name") or m["image"]
             note = (f"[IMAGE] {name} was attached, but this model cannot read images. "
