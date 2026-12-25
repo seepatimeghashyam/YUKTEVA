@@ -98,7 +98,7 @@ Open execution order:
   default with a safe placeholder and tighten Tauri CSP `img-src` to
   local/asset/data/blob sources. Preserve local and attachment images.
 
-## Phase 2 — correctness
+## Phase 2 — correctness (complete)
 
 - **N5 — duplicate calls after state mutation.** Clear duplicate-call tracking
   after a successful state-mutating tool so a legitimate repeat after a
