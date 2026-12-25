@@ -1016,7 +1016,7 @@ def test_untrusted_taint_persists_across_runtime_restart(tmp_path, monkeypatch):
     )
 
 
-def test_real_parth_suppresses_pre_tool_narration_in_deltas(tmp_path, monkeypatch):
+def test_real_parth_streams_tool_rounds_and_keeps_pre_tool_narration(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
     P = _load_parth()
@@ -1037,12 +1037,17 @@ def test_real_parth_suppresses_pre_tool_narration_in_deltas(tmp_path, monkeypatc
     request = _FakeRequest("parth", "run echo yukteva", conv["id"])
     result = backend.start_turn(request)
 
-    assert result.reply == "Command finished."
+    assert result.reply == "Let me run that for you.\n\nCommand finished."
     assert result.trace and result.trace[0]["tool"] == "run_command"
-    assert "".join(request.deltas) == "Command finished."
+    assert len(request.tool_calls) == 1
+    joined = "".join(request.deltas)
+    assert "Let me run that for you." in joined
+    assert joined.count("Command finished.") == 1
+    messages = backend.list_messages(conv["id"])
+    assert messages[-1]["content"] == result.reply
 
 
-def test_real_parth_buffered_chat_emits_the_settled_reply_once(tmp_path, monkeypatch):
+def test_real_parth_tool_enabled_chat_streams_live_without_duplicate(tmp_path, monkeypatch):
     from runtime.agents_backend import _load_parth
 
     P = _load_parth()
@@ -1051,12 +1056,127 @@ def test_real_parth_buffered_chat_emits_the_settled_reply_once(tmp_path, monkeyp
     monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
 
     backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
-    conv = backend.create_conversation("parth", "Buffered")
+    conv = backend.create_conversation("parth", "Streaming")
     request = _FakeRequest("parth", "hello", conv["id"])
     result = backend.start_turn(request)
 
     assert result.reply == "Hello from PARTH"
-    assert request.deltas == ["Hello from PARTH"]
+    assert request.deltas == ["Hello ", "from PARTH"]
+    assert backend.list_messages(conv["id"])[-1]["content"] == "Hello from PARTH"
+
+
+def test_real_parth_streamed_tool_call_markup_is_not_shown(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient(
+        [
+            [_chunk('<tool_call>\n{"name": "list_files", "arguments": {}}\n</tool_call>')],
+            [_chunk("Files listed.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Markup")
+    request = _FakeRequest("parth", "list files", conv["id"])
+    result = backend.start_turn(request)
+
+    joined = "".join(request.deltas)
+    assert "tool_call" not in joined
+    assert '"name"' not in joined
+    assert result.reply == "Files listed."
+    assert request.tool_calls and request.tool_calls[0][1] == "list_files"
+    assert backend.list_messages(conv["id"])[-1]["content"] == "Files listed."
+
+
+def test_real_parth_streamed_tool_turn_replays_without_duplicate_answer(
+    tmp_path, monkeypatch
+):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+    fake = _FakeClient(
+        [
+            [
+                _chunk("Let me check. "),
+                _chunk(tool_calls=[_tool_call("list_files", {})]),
+            ],
+            [_chunk("Done.")],
+        ]
+    )
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setattr(P, "call_tool", lambda name, args: "a.txt\n")
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    service, journal_file = _start_service(tmp_path, backend)
+    conv = backend.create_conversation("parth", "Replay streamed tool")
+    accepted = _send(service, conv["id"], "list files")
+    _wait_for(lambda: service._active_by_turn.get(accepted["turn_id"]) is None)
+
+    events = _events(journal_file, conv["id"])
+    deltas = "".join(
+        str(event["data"].get("text") or "")
+        for event in events
+        if event["event_type"] == "turn.delta"
+    )
+    assert "Let me check." in deltas
+    assert deltas.count("Done.") == 1
+    assert any(event["event_type"] == "tool.call" for event in events)
+    assert _wire_types(events)[-1] == "message.done"
+    done = [event for event in events if event["event_type"] == "turn.done"][-1]
+    assert done["data"]["result"]["reply"] == "Let me check.\n\nDone."
+    # Replaying the journal yields the same ordered stream, no duplicate turns.
+    replayed = _events(journal_file, conv["id"])
+    assert [e["event_id"] for e in replayed] == [e["event_id"] for e in events]
+    messages = service.list_messages(conv["id"])["messages"]
+    assert messages[-1]["content"] == "Let me check.\n\nDone."
+    assert [call["name"] for call in messages[-1]["tool_calls"]] == ["list_files"]
+
+
+def test_real_parth_tool_enabled_cancel_keeps_streamed_deltas(tmp_path, monkeypatch):
+    from runtime.agents_backend import _load_parth
+
+    P = _load_parth()
+
+    class SlowClient(_FakeClient):
+        def chat(self, **kwargs):
+            self.calls.append(kwargs)
+            if not kwargs.get("stream"):
+                return _chunk("summary")
+
+            def gen():
+                for index in range(200):
+                    time.sleep(0.01)
+                    yield _chunk(f"tick-{index} ")
+
+            return gen()
+
+    fake = SlowClient([])
+    monkeypatch.setattr(P, "client", fake)
+    monkeypatch.setenv("YUKTEVA_WORKSPACE", str(tmp_path))
+
+    backend = AgentsBackend(journal_file=tmp_path / "journal" / "turn_events.jsonl")
+    conv = backend.create_conversation("parth", "Tool cancel")
+    request = _FakeRequest("parth", "hello", conv["id"])
+
+    def cancel_after_first_delta() -> None:
+        deadline = time.monotonic() + 2
+        while not request.deltas and time.monotonic() < deadline:
+            time.sleep(0.005)
+        request.cancel_event.set()
+
+    canceller = threading.Thread(target=cancel_after_first_delta, daemon=True)
+    canceller.start()
+    with pytest.raises(TurnCancelled):
+        backend.start_turn(request)
+    canceller.join(timeout=5)
+    assert request.deltas
+    messages = backend.list_messages(conv["id"])
+    assert messages[-1]["status"] == "stopped"
+    assert "tick-" in messages[-1]["content"]
 
 
 def test_real_nala_loop_streams_with_fake_client(tmp_path, monkeypatch):

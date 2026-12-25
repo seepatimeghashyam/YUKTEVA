@@ -3345,6 +3345,9 @@ class AgentsBackend(RuntimeBackend):
         answered = False
         turn_chars = 0
         streamed = [False]
+        # E2: accepted visible assistant text from each round (pre-tool
+        # narration, then the final answer), in the order the person saw it.
+        visible_segments: list[str] = []
         usage_tracker: dict[str, Any] = {
             "prompt_tokens": 0,
             "prompt_tokens_total": 0,
@@ -3559,8 +3562,9 @@ class AgentsBackend(RuntimeBackend):
                     m = chunk.message
                     if m.content:
                         parts.append(m.content)
-                        if not tools_on:
-                            printer.feed(m.content)
+                        # Stream tool-enabled content live too; LivePrinter
+                        # hides only raw tool-call markup (E2).
+                        printer.feed(m.content)
                     native.extend(m.tool_calls or [])
                     if getattr(chunk, "prompt_eval_count", None):
                         P.state["prompt_tokens"] = chunk.prompt_eval_count
@@ -3591,23 +3595,31 @@ class AgentsBackend(RuntimeBackend):
                 calls, text = P.extract_tool_calls(text)
             if not tools_on:
                 calls = []          # never run a tool the person switched off
+            # Strip only explicit raw tool-call markup; ordinary prose stays.
+            if "<tool_call" in text:
+                text = re.sub(
+                    r"<tool_call>.*?(?:</tool_call>|$)", "", text, flags=re.DOTALL
+                ).strip()
             if not calls:
                 if policy.retry(text):
                     continue
+                before_settle = text
                 text, settled = policy.settle(text)
                 if "repeat_stop" in settled:
                     on_status("stopped a repeated answer")
                 answered = True
-                if tools_on and text:
-                    # Tools were enabled for this call, so the round's content
-                    # was buffered instead of streamed: emit the settled reply
-                    # now (one delta). Any pre-tool narration from a round that
-                    # produced tool calls is dropped, so only tool cards/results
-                    # and the final answer reach the UI.
-                    push(text)
+                # Content was streamed live above; only emit text that settle
+                # appended (e.g. a partial-read note), never the answer again.
+                if text.startswith(before_settle) and len(text) > len(before_settle):
+                    push(text[len(before_settle):])
+                if text:
+                    visible_segments.append(text)
+            elif text:
+                # E2: keep pre-tool narration when the round also calls a tool.
+                visible_segments.append(text)
             entry: dict[str, Any] = {
                 "role": "assistant",
-                "content": "" if calls else text,
+                "content": text,
             }
             if calls:
                 entry["tool_calls"] = [
@@ -3711,13 +3723,32 @@ class AgentsBackend(RuntimeBackend):
                 pass
         check_cancel()
         if not answered:
+            before_settle = final_text
             final_text, settled = policy.settle(final_text)
             if settled and final_text:
                 msgs.append({"role": "assistant", "content": final_text})
                 if "repeat_stop" in settled:
                     on_status("stopped a repeated answer")
             if limit_answered and final_text:
+                if streamed[0] and visible_segments:
+                    on_delta("\n\n")
                 push(final_text)
+                if not visible_segments or visible_segments[-1] != final_text:
+                    visible_segments.append(final_text)
+            elif settled and final_text:
+                if (
+                    not visible_segments
+                    or visible_segments[-1] != final_text
+                ):
+                    visible_segments.append(final_text)
+            elif final_text and not visible_segments:
+                visible_segments.append(final_text)
+            elif (
+                not visible_segments
+                and before_settle
+                and final_text == before_settle
+            ):
+                visible_segments.append(final_text)
         if (
             answered
             and final_truncated
@@ -3725,11 +3756,21 @@ class AgentsBackend(RuntimeBackend):
             and not settled
             and _looks_cut_off(final_text)
         ):
+            previous_final = final_text
             final_text = extend_answer(final_text, msgs)
             check_cancel()
             msgs[-1]["content"] = final_text
+            if visible_segments and visible_segments[-1] == previous_final:
+                visible_segments[-1] = final_text
+            elif final_text:
+                visible_segments.append(final_text)
         P.state["summary"] = summary
-        if final_text:
+        visible_reply = "\n\n".join(
+            segment for segment in visible_segments if segment
+        ).strip()
+        if visible_reply:
+            reply = visible_reply
+        elif final_text:
             reply = final_text
         elif trace:
             reply = "(I hit my tool limit without a final answer.)"

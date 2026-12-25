@@ -283,9 +283,10 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - Tests updated: body-prompt removal, `/docs` desktop routing, search_docs snippet
   char counts, needs_web cases.
 - PARTH reliability batch (model kept at `qwen3.5-9b-text`, 32K):
-  - Desktop `_parth_loop` buffers tool-enabled rounds; pre-tool narration is dropped
-    when a native or textual tool call is detected, plain chat emits the settled reply
-    once, and tools-off keeps streaming.
+  - Desktop `_parth_loop` streams tool-enabled rounds live through `LivePrinter`
+    (raw tool-call markup hidden); pre-tool narration stays visible and is kept as
+    assistant content beside `tool_calls`, the final answer is never emitted twice,
+    and `TurnResult.reply` joins the visible segments so `message.done` keeps them.
   - `system_prompt()` grounding rules: never narrate before a tool has run; say you
     are unsure instead of guessing when facts lack tool/document evidence.
   - `PARTH/docs.py::search`: AND-first ranking with OR fallback, dedupe by
@@ -295,8 +296,9 @@ when you learn something durable or finish a slice of work. Keep it concise.
     keeps `docs_command`. `think`, `confirm` and `cwd` persist in
     `desktop_settings.json` so they survive per-turn state seeding. `/speak` explains
     the desktop voice controls instead of faking a toggle.
-  - Tests: `test_runtime_agents.py` (narration suppression, buffered chat, slash
-    routing + persisted confirm/cwd), `test_friday.py` (grounding prompt rules),
+  - Tests: `test_runtime_agents.py` (streamed tool narration, live tool-enabled
+    chat, raw markup hidden, replay and cancellation, slash routing + persisted
+    confirm/cwd), `test_friday.py` (grounding prompt rules),
     `test_docs.py` (AND-first/OR fallback/dedupe/budget), `test_friday_console.py`
     (`parth_command` unit coverage). Full Python suite 1066 passed / 2 skipped;
     Ruff clean; desktop `check`/`test` (104 tests)/`build` pass; app rebuilt,
