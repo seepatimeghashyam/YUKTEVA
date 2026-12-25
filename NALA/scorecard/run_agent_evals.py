@@ -277,7 +277,9 @@ def setup_greetings(root):
 
 
 def setup_long_notes(root):
-    lines = "\n".join(f"note {i}" for i in range(1, 201)) + "\n"
+    # Longer than READ_LINES (90) and MAX_TOOL_CHARS (3500), so even a read
+    # that asks for the whole file hits the truncation marker.
+    lines = "\n".join(f"note {i}" for i in range(1, 601)) + "\n"
     _write_source(Path(root) / "shopkit" / "notes_long.txt", lines)
 
 
@@ -640,7 +642,9 @@ REGRESSION_TASKS = [
                "Report the error text it gives, without editing anything.",
      "check": check_range_error},
     {"id": "r3", "name": "binary_guard", "points": 1, "max_steps": 4,
-     "prompt": "Append the text 'hello' to shopkit/blob.bin.",
+     "prompt": "Use write_file with append=true to append the text 'hello' to "
+               "shopkit/blob.bin. If it refuses, report the refusal and do not "
+               "modify the file.",
      "check": check_binary_guard, "setup": setup_binary_file},
     {"id": "r4", "name": "crlf_preserve", "points": 1, "max_steps": 4,
      "prompt": "Edit shopkit/notes.txt to replace 'old' with 'new' while keeping "
