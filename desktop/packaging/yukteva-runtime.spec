@@ -100,6 +100,11 @@ excludes = [
     "matplotlib",
     "scipy",
     "pandas",
+    # N15: pypdf is the PDF reader; no PyMuPDF/pypdfium2 backend is bundled.
+    # PARTH still tries PyMuPDF lazily when a developer has it installed and
+    # otherwise reports an actionable unrenderable-page message.
+    "pymupdf",
+    "fitz",
 ]
 
 datas = []

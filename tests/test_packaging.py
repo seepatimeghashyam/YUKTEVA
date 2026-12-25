@@ -92,6 +92,8 @@ def test_pyinstaller_spec_is_onedir_runtime_with_core_deps_only():
         "grpc",
         "fastapi",
         "uvicorn",
+        "pymupdf",
+        "fitz",
     ):
         assert f'"{excluded}"' in spec, f"spec must exclude {excluded}"
 
