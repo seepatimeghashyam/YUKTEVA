@@ -191,7 +191,7 @@ Separate commits after the correctness phases, each with tests/evals:
 6. **Per-turn telemetry** — timing, token usage, tool rounds and cache hits
    without logging file contents. (done)
 7. **20–30 regression tasks** — add reviewed-bug scenarios to the scorecard and
-   run `python NALA/scorecard/run_agent_evals.py`.
+   run `python NALA/scorecard/run_agent_evals.py`. (done)
 
 ## Phase 5 — user follow-up requests (added 2026-02-11, queued not started)
 

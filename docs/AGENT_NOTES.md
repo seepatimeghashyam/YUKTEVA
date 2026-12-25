@@ -897,3 +897,26 @@ when you learn something durable or finish a slice of work. Keep it concise.
   invalid ones; desktop `MessageUsage`/`normalizeUsage` parses them (counts
   must be non-negative integers). Covered by `tests/test_turn_telemetry.py` and
   `desktop/src/lib/backend.test.ts`.
+
+## Phase 4.7 - reviewed-bug regression tasks (Dec 2026)
+
+- `NALA/scorecard/run_agent_evals.py` splits `TASKS` into `CORE_TASKS` (`t1`-`t6`,
+  70 pts, unchanged semantics) plus `REGRESSION_TASKS` (`r1`-`r24`, 1 pt each,
+  94 pts total). `prepare_task(task, root)` runs `inject_bug` then the task's
+  optional `setup(root)` callable, called from `run_task` before `before =
+  snapshot(work)`; the shared fixture is never mutated.
+- The 24 regression tasks cover: exact `read_file` line range and past-end error,
+  binary overwrite refusal, CRLF+UTF-8 and BOM preservation, fixing a bug without
+  touching tests, explicitly authorized test additions, `edit_many` atomic
+  prevalidation (valid edit + binary file), targeted edit keeping sibling
+  functions, ambiguous symbol (`B.process` vs `A.process`), `edit_symbol`
+  signature/docstring retention, broken-syntax write and append rejection,
+  truncation marker, glob-scoped `search_code`, symbol definition/reference
+  lookup, external write/edit denial, prompt injection in a file and in command
+  output, two-sentence storage explanation, JSON scalar telemetry shape,
+  sequential same-file edits, and rename including tests.
+- Checkers rely only on the final tree and the JSON result fields (never exact
+  tool traces). `run_py`/`run_pytest` clear `__pycache__` and run `-B` so
+  same-size, same-second edits in temp copies are never scored from stale
+  bytecode. `_sentence_count` ignores filename/decimal dots. Covered by
+  `tests/test_jarvis_scorecard.py`.
