@@ -92,8 +92,9 @@ def _first_decision(client, case):
 
     messages = [{"role": "system", "content": P.system_prompt()},
                 {"role": "user", "content": case["prompt"]}]
+    P.forget_tool_groups()
     stream = client.chat(model=case.get("model", "eval"), messages=messages,
-                         tools=P.TOOLS, stream=True,
+                         tools=P.select_tools(case["prompt"]), stream=True,
                          options={"num_ctx": 4096, "temperature": 0.0})
     text, native = "", []
     for chunk in stream:

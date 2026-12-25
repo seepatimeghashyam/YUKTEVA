@@ -3336,6 +3336,10 @@ class AgentsBackend(RuntimeBackend):
         check_cancel()
         web_ctx = auto_ctx.get("web", "") if tools_on else ""
         file_ctx = auto_ctx.get("files", "") if tools_on else ""
+        selector = getattr(P, "select_tools", None)
+        selected_tools = (
+            selector(request.text) if callable(selector) else P.TOOLS
+        ) if tools_on else None
 
         trace: list[dict[str, Any]] = []
         turn_notes: list[str] = []
@@ -3567,7 +3571,7 @@ class AgentsBackend(RuntimeBackend):
                     think=False if attempt else None,
                     model=P.state["model"],
                     messages=full_call,
-                    tools=P.TOOLS if tools_on else None,
+                    tools=selected_tools,
                     keep_alive=_parth_keep_alive(P),
                     options={
                         "num_ctx": P.state["ctx"],

@@ -113,7 +113,8 @@ when you learn something durable or finish a slice of work. Keep it concise.
     cwd, syncs `think_ok` back in `finally`, swaps `P.client` for a cancel-aware
     wrapper, then `_parth_loop` with study context/prior tool notes.
   - `_parth_loop` honors `P.state["tools"]` (skips auto contexts/clear, appends
-    legacy `[TOOLS OFF]` block, passes `tools=P.TOOLS if tools_on else None`).
+    legacy `[TOOLS OFF]` block, passes `tools=P.select_tools(request.text)` when
+    on else `None`).
     First image attachment sets `image`/`image_name` and `P.guard.mark` when
     `P.can_see_images()`; otherwise inserts the legacy `image_dropped` nudge.
     Screen capture (`P.auto_image_for`) is intentionally not called.
@@ -824,3 +825,21 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - The runtime streams only the appended suffix; console/desktop history keeps
   the settled text. Covered by `tests/test_parth_verification.py`; the existing
   sandbox-denied write runtime test now expects the verification note.
+
+## Phase 4.3 - relevant tools and capped context (Dec 2026)
+
+- PARTH `select_tools(user_text)` sends core tools (`list_files`, `read_file`,
+  `ocr_pdf`, `write_file`, `run_command`, `system_info`) always and adds the
+  optional `web`, `memory`, `chats` and `docs` groups when the turn's text (or
+  `needs_web`) asks for them. Activated groups stay sticky per
+  `state["conversation_id"]` (bounded to 32 conversations; `forget_tool_groups`
+  resets one/all) so the tool schema does not oscillate between turns. Both
+  runtime `_parth_loop` and `stream_reply` use `select_tools`; the eval harness
+  resets groups per case.
+- `_prepare_tool_notes` caps accumulated `[EARLIER TOOL RESULTS]` at
+  `MAX_CONTEXT_TOOL_NOTES_CHARS` (3500), keeping the newest notes and adding an
+  omission marker for older ones. `system_prompt()` remains byte-identical and
+  volatile context stays in the last system message.
+- Covered by `tests/test_prompt_relevance.py` (core/sticky selection, eval case
+  tool coverage, study questions not activating web, prompt stability, notes
+  cap, runtime tools and context placement).

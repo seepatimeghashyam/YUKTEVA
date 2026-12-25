@@ -183,7 +183,7 @@ Separate commits after the correctness phases, each with tests/evals:
    and commands; mark uncertain outcomes explicitly. (done)
 3. **Relevant tools/text** — reduce per-turn prompt/tool text while keeping the
    system prompt byte-identical inside a session; keep changing content at the
-   end.
+   end. (done)
 4. **Shorter prompt/code enforcement** — measure with evals and tighten output
    policy without breaking prompt caching.
 5. **Fixed Windows helper actions** — validated helper actions for common

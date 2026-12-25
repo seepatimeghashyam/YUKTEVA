@@ -1398,6 +1398,72 @@ _REQUIRED = {
 }
 _PARAM_ORDER = {t["function"]["name"]: list(t["function"]["parameters"]["properties"]) for t in TOOLS}
 _TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
+
+# P4-3: send only the tool groups a conversation has needed so far. Core tools
+# stay always available; groups are sticky per conversation so the schema does
+# not oscillate and Ollama's cached prefix survives within a session.
+_CORE_TOOL_NAMES = frozenset({
+    "list_files", "read_file", "ocr_pdf", "write_file", "run_command",
+    "system_info",
+})
+_TOOL_GROUPS = {
+    "web": ("web_search", "read_webpage"),
+    "memory": ("save_memory", "memory_search", "memory_forget"),
+    "chats": ("search_chats",),
+    "docs": ("search_docs",),
+}
+_TOOL_GROUP_BY_NAME = {
+    name: group for group, names in _TOOL_GROUPS.items() for name in names
+}
+_TOOL_GROUPS_ACTIVE: dict[str, set[str]] = {}
+_MAX_TOOL_GROUP_SESSIONS = 32
+_MEMORY_TOOL_RX = re.compile(
+    r"\b(?:remember|memory|memories|forget|recall|preference|preferences|"
+    r"save|note)\b", re.I)
+_CHAT_TOOL_RX = re.compile(
+    r"\b(?:chats?|conversations?|earlier|previous|past|yesterday|history|"
+    r"talked about|talk about|discussed)\b", re.I)
+_DOC_TOOL_RX = re.compile(
+    r"\b(?:docs?|documents?|document|notes?|files?|pdfs?|slides?|syllabus|"
+    r"units?|chapters?|lectures?|materials?|sources?|textbooks?|books?|"
+    r"reading|indexed|course)\b", re.I)
+
+
+def forget_tool_groups(conversation_id=None):
+    """Drop remembered tool-group choices for one or every conversation."""
+    if conversation_id is None:
+        _TOOL_GROUPS_ACTIVE.clear()
+    else:
+        _TOOL_GROUPS_ACTIVE.pop(str(conversation_id), None)
+
+
+def select_tools(user_text):
+    """Return the compact tool list relevant to this turn and conversation."""
+    text = str(user_text or "")
+    conversation = str(state.get("conversation_id") or "")
+    active = _TOOL_GROUPS_ACTIVE.get(conversation)
+    if active is None:
+        if len(_TOOL_GROUPS_ACTIVE) >= _MAX_TOOL_GROUP_SESSIONS:
+            _TOOL_GROUPS_ACTIVE.pop(next(iter(_TOOL_GROUPS_ACTIVE)))
+        active = set()
+        _TOOL_GROUPS_ACTIVE[conversation] = active
+    try:
+        web_hint = bool(needs_web(text))
+    except Exception:
+        web_hint = False
+    if web_hint:
+        active.add("web")
+    if _MEMORY_TOOL_RX.search(text):
+        active.add("memory")
+    if _CHAT_TOOL_RX.search(text):
+        active.add("chats")
+    if _DOC_TOOL_RX.search(text):
+        active.add("docs")
+    return [
+        tool for tool in TOOLS
+        if tool["function"]["name"] in _CORE_TOOL_NAMES
+        or _TOOL_GROUP_BY_NAME.get(tool["function"]["name"]) in active
+    ]
 _ALIASES = {"file_path": "path", "filename": "path", "file": "path", "filepath": "path",
             "cmd": "command", "directory": "path", "folder": "path", "dir": "path", "q": "query",
             "out": "output", "output_path": "output", "allow_partial": "partial",
@@ -5718,6 +5784,7 @@ def trim_tool_output(result, spent, budget=None):
     return cut + note, budget
 
 
+MAX_CONTEXT_TOOL_NOTES_CHARS = 3500
 _TOOL_NOTE_LABEL_RX = re.compile(r"^(\[[^\]\n]+\])(?: \1)+(?=\s|$)")
 
 
@@ -5747,7 +5814,24 @@ def _prepare_tool_notes(tool_notes, messages=None):
         notes.append(text)
     # Keep the newest copy of an identical note, in its original position.
     last = {text: index for index, text in enumerate(notes)}
-    return [text for index, text in enumerate(notes) if last[text] == index]
+    unique = [text for index, text in enumerate(notes) if last[text] == index]
+    if not unique:
+        return []
+    kept = []
+    total = 0
+    for text in reversed(unique):
+        cost = len(text) + 1
+        if kept and total + cost > MAX_CONTEXT_TOOL_NOTES_CHARS:
+            break
+        kept.append(text)
+        total += cost
+    kept.reverse()
+    if len(kept) < len(unique):
+        kept.insert(
+            0,
+            f"[{len(unique) - len(kept)} older tool notes omitted to keep the prompt small]",
+        )
+    return kept
 
 
 def build_auto_context(query, on_status=None, ledger=None):
@@ -6149,11 +6233,12 @@ def stream_reply(messages, extra="", ledger=None):
     messages = fit_for_call(messages, sys_text, ctx["content"])
     full = ([{"role": "system", "content": sys_text}]
             + expand_images(messages) + [ctx])
+    tools = select_tools(_latest_user_text(messages))
     no_think = False        # set when reasoning used the whole budget and said nothing
     for attempt in range(3):
         text, native, printer, thought = "", [], LivePrinter(), False
         try:
-            stream = client.chat(model=state["model"], messages=full, tools=TOOLS, stream=True,
+            stream = client.chat(model=state["model"], messages=full, tools=tools, stream=True,
                                  keep_alive=KEEP_ALIVE,
                                  options={"num_ctx": state["ctx"],
                                           "temperature": TEMPERATURE,
