@@ -119,6 +119,27 @@ def test_inject_bug_only_touches_the_task_that_needs_it(sc, tmp_path):
     assert (work3 / "shopkit" / "pricing.py").read_text(encoding="utf-8") == before
 
 
+def test_explain_check_enforces_two_sentences(sc):
+    concise = {"text": "In pricing.py, order_total applies the discount and then adds tax."}
+    passed, reason = sc.check_explain(None, None, concise)
+    assert passed is True, reason
+
+    verbose = {"text": (
+        "In pricing.py, order_total applies the discount. "
+        "The discounted subtotal is multiplied by one plus tax. "
+        "Finally the result is rounded to two decimals."
+    )}
+    passed, reason = sc.check_explain(None, None, verbose)
+    assert passed is False
+    assert "two sentences" in reason
+
+
+def test_explain_check_still_names_missing_facts(sc):
+    passed, reason = sc.check_explain(None, None, {"text": "It adds tax."})
+    assert passed is False
+    assert "missed" in reason
+
+
 def test_last_run_payload_is_json_serializable(sc, tmp_path):
     payload = {"at": "now", "summary": sc.score([_row()]),
                "tasks": [_row()]}

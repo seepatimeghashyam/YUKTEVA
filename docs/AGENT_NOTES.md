@@ -843,3 +843,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - Covered by `tests/test_prompt_relevance.py` (core/sticky selection, eval case
   tool coverage, study questions not activating web, prompt stability, notes
   cap, runtime tools and context placement).
+
+## Phase 4.4 - concise output policy and eval measurement (Dec 2026)
+
+- PARTH and NALA stable system prompts now carry an explicit `OUTPUT POLICY`:
+  default under ~120 words or 5 bullets unless depth is requested, no preamble or
+  restating, and for code the smallest snippet/targeted edit instead of pasting
+  whole files or large diffs. The policy stays in the cached system prefix
+  (system prompt sizes: PARTH 7874 chars, NALA 6948 chars).
+- PARTH eval harness supports optional `max_words` and `max_code_lines` case
+  limits and records `words`, `chars` and `code_lines` in every result; concise
+  limits were added to the text eval cases and a `code-one-liner` case measures
+  code brevity. NALA scorecard `check_explain` now enforces the requested two
+  sentences. Covered by `tests/test_output_policy.py`,
+  `tests/test_evals.py` and `tests/test_jarvis_scorecard.py`. Live eval
+  measurement remains pending while Ollama is unavailable.

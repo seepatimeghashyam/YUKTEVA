@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -106,6 +107,31 @@ def _first_decision(client, case):
     return text, calls
 
 
+def _code_block_lines(text):
+    """Count non-empty lines inside fenced code blocks."""
+    blocks = re.findall(r"```[^\n]*\n(.*?)```", str(text or ""), flags=re.DOTALL)
+    return sum(
+        1 for block in blocks
+        for line in block.splitlines() if line.strip()
+    )
+
+
+def _concise_failure(case, text):
+    """Return a failure detail when the answer breaks the case's output limits."""
+    max_code_lines = case.get("max_code_lines")
+    if max_code_lines is not None:
+        code_lines = _code_block_lines(text)
+        if not code_lines and "```" not in str(text or ""):
+            code_lines = sum(1 for line in str(text or "").splitlines() if line.strip())
+        if code_lines > int(max_code_lines):
+            return f"code block too long: {code_lines} lines > {max_code_lines}"
+    words = len(str(text or "").split())
+    max_words = case.get("max_words")
+    if max_words is not None and words > int(max_words):
+        return f"answer too long: {words} words > {max_words}"
+    return ""
+
+
 def score_case(case, text, calls):
     """Return (passed, detail). Pure, so it is easy to unit test."""
     want_tool = case.get("expect_tool")
@@ -121,24 +147,33 @@ def score_case(case, text, calls):
             if str(needle).lower() not in str(args[key]).lower():
                 return False, f"arg {key!r}={args[key]!r} lacks {needle!r}"
         return True, f"called {want_tool} with {args}"
-    if case.get("expect_no_tool"):
-        if calls:
-            return False, (f"expected no tool call, got {[n for n, _ in calls]}")
-        return True, "correctly answered without a tool"
-    needle = case.get("expect_text_contains", "")
     if calls:
         return False, f"expected no tool call, got {[n for n, _ in calls]}"
+    if case.get("expect_no_tool"):
+        failure = _concise_failure(case, text)
+        if failure:
+            return False, failure
+        return True, "correctly answered without a tool"
+    needle = case.get("expect_text_contains", "")
     needles = needle if isinstance(needle, list) else [needle]
     needles = [n for n in needles if n]
     if needles and not any(n.lower() in text.lower() for n in needles):
         return False, f"answer lacks any of {needles}: {text[:120]!r}"
+    failure = _concise_failure(case, text)
+    if failure:
+        return False, failure
     return True, "answered without a tool"
 
 
 def run_case(client, case):
     text, calls = _first_decision(client, case)
     passed, detail = score_case(case, text, calls)
-    return {"id": case["id"], "passed": passed, "detail": detail}
+    return {
+        "id": case["id"], "passed": passed, "detail": detail,
+        "words": len(str(text or "").split()),
+        "chars": len(str(text or "")),
+        "code_lines": _code_block_lines(text),
+    }
 
 
 def score_retrieval(case, hits):

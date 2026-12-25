@@ -136,6 +136,9 @@ def test_tool_cases_are_well_formed():
             assert case["expect_tool"] in params, case
             for key in case.get("expect_arg_contains") or {}:
                 assert key in params[case["expect_tool"]], case
+        for key in ("max_words", "max_code_lines"):
+            if key in case:
+                assert isinstance(case[key], int) and case[key] > 0, case
 
 
 def test_docs_cases_are_well_formed():

@@ -185,7 +185,7 @@ Separate commits after the correctness phases, each with tests/evals:
    system prompt byte-identical inside a session; keep changing content at the
    end. (done)
 4. **Shorter prompt/code enforcement** — measure with evals and tighten output
-   policy without breaking prompt caching.
+   policy without breaking prompt caching. (done)
 5. **Fixed Windows helper actions** — validated helper actions for common
    operations instead of free-form shell patterns.
 6. **Per-turn telemetry** — timing, token usage, tool rounds and cache hits

@@ -137,10 +137,19 @@ def check_tax(root, before, result):
     return (True, "tax_for added and used, tests pass") if passed else (False, out.strip()[-300:])
 
 
+def _sentence_count(text):
+    return len([s for s in re.split(r"[.!?]+", str(text or "")) if s.strip()])
+
+
 def check_explain(root, before, result):
-    text = (result.get("text") or "").lower()
-    ok = all(w in text for w in ("discount", "tax", "pricing"))
-    return (True, "explained discount then tax") if ok else (False, "explanation missed discount/tax/pricing")
+    raw = result.get("text") or ""
+    text = raw.lower()
+    if not all(w in text for w in ("discount", "tax", "pricing")):
+        return False, "explanation missed discount/tax/pricing"
+    sentences = _sentence_count(raw)
+    if sentences > 2:
+        return False, f"explanation used {sentences} sentences instead of two sentences"
+    return True, "explained discount then tax in two sentences"
 
 
 TASKS = [
