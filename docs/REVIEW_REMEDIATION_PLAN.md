@@ -143,7 +143,7 @@ Open execution order:
   binary files, preserve encoding/newlines, and add stale-file protection
   (`expect_sha` in PARTH as NALA has).
 
-## Phase 3 — efficiency and quality
+## Phase 3 — efficiency and quality (complete)
 
 - **E1 — incremental per-conversation summary.** Persist a per-conversation
   summary and extend it incrementally instead of re-summarising all history
