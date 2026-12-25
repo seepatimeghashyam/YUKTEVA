@@ -20,6 +20,13 @@ import { useRuntimeSettings } from './lib/useRuntimeSettings';
 import { useStudy } from './lib/useStudy';
 import { useVoice } from './lib/useVoice';
 import {
+  applyZoom,
+  nextZoom,
+  readStoredZoom,
+  storeZoom,
+  zoomActionForKey,
+} from './lib/zoom';
+import {
   readStoredTheme,
   syncNativeWindowTheme,
   THEME_STORAGE_KEY,
@@ -114,6 +121,7 @@ function findApproval(conversations: Conversation[], approvalId: string): Approv
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme());
+  const [zoom, setZoom] = useState<number>(() => readStoredZoom());
   const [section, setSection] = useState<Section>('chat');
   const [activeAgent, setActiveAgent] = useState<AgentId>('parth');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
@@ -255,6 +263,11 @@ export default function App() {
       // Ignore storage failures; the sidebar still collapses for this session.
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    applyZoom(zoom);
+    storeZoom(zoom);
+  }, [zoom]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((previous) => !previous);
@@ -1248,7 +1261,13 @@ export default function App() {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+      const zoomAction = zoomActionForKey(event);
 
+      if (zoomAction) {
+        event.preventDefault();
+        setZoom((previous) => nextZoom(previous, zoomAction));
+        return;
+      }
       if (mod && key === 'b') {
         event.preventDefault();
         toggleSidebar();

@@ -920,3 +920,13 @@ when you learn something durable or finish a slice of work. Keep it concise.
   same-size, same-second edits in temp copies are never scored from stale
   bytecode. `_sentence_count` ignores filename/decimal dots. Covered by
   `tests/test_jarvis_scorecard.py`.
+
+## Phase 5 U1 - keyboard zoom (Dec 2026)
+
+- `desktop/src/lib/zoom.ts` owns the zoom scale (`0.8`-`1.6`, step `0.1`,
+  default `1`), keyboard mapping (`Ctrl`/`Meta` + `+`/`=`, `-`/`_`, `0` reset),
+  clamping, localStorage persistence (`yukteva.zoom`) and applying CSS `zoom` to
+  the document root. `App` initialises from storage, persists changes and maps
+  the shortcuts in its global keydown handler (preventDefault so WebView zoom
+  does not also fire). No on-screen control or settings entry was added.
+  Covered by `desktop/src/lib/zoom.test.ts`.

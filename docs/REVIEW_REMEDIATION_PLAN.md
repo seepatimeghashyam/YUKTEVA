@@ -202,6 +202,7 @@ each with tests:
   `Ctrl`+`+` zooms in and `Ctrl`+`-` zooms out (no on-screen option or settings
   entry). Apply a clamped scale to the app, persist it across restarts, and add
   `Ctrl`+`0` to reset. Desktop tests for the shortcut mapping and persistence.
+  (done)
 - **U2 — collapsible Study sidebar.** The Study section's subject sidebar must
   be collapsible: a toggle in the sidebar header hides/restores it (keeping the
   unit pane full-width when hidden), state persisted across visits, keyboard
