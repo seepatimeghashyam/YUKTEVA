@@ -76,6 +76,7 @@ if str(_ROOT) not in sys.path:
 _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
+import model_config  # noqa: E402  (E3 measured per-model context defaults)
 from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
 
 import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
@@ -145,7 +146,9 @@ except Exception:  # keep the single-file agent usable if docs.py is absent
 # ---------------------------------------------------------------- config
 NAME = "PARTH"
 MODEL = "qwen3.5-9b-text"        # check the exact tag with: ollama list
-NUM_CTX = 32768                  # measured: ~30 tok/s gen holds through ~32k ctx
+NUM_CTX = model_config.context_for(MODEL, fallback=32768)
+                                 # measured: ~30 tok/s gen holds through ~32k ctx
+                                 # (single source of truth: shared/model_config.py)
 KEEP_ALIVE = (os.environ.get("PARTH_KEEP_ALIVE") or "5m").strip() or "5m"
 # unload quickly after idle so the laptop stays light; desktop runtime reads the same setting
 TEMPERATURE = 0.3

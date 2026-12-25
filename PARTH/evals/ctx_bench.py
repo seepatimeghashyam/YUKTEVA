@@ -1,26 +1,43 @@
-"""Context-size benchmark for the local model.
+"""Repeatable local context benchmark for the configured models.
 
-Measures, for each context size:
+Run it on the target Windows machine after an Ollama or model upgrade. It
+measures, one model at a time, for each context size:
   * whether the model loads fully on the GPU at that context
-  * prompt-processing speed at a length near the limit
+  * the context window Ollama actually allocated (``ollama ps`` / ``client.ps``)
+  * prompt-processing and generation latency / throughput
   * a needle-in-a-haystack check at several depths
-  * short-answer generation speed
-  * free VRAM after loading
+  * GPU VRAM and system RAM after loading
+
+Every other loaded Ollama model is unloaded before each run and the model is
+unloaded after it, so two models are never loaded or generating at once. The
+benchmark only reads Ollama's API and writes its own JSON report; it never
+changes the app's selected model or its settings.
 
 No model answer is scored by wording; the needle is a fixed code, so pass/fail
 is exact. Results are printed and written to JSON for a later decision.
 
 Usage:
-    python friday/evals/ctx_bench.py --model qwen3.5:4b --ctx 32k 42k 48k
+    python PARTH/evals/ctx_bench.py
+    python PARTH/evals/ctx_bench.py --model qwen3.5:4b --ctx 32k 42k 48k
+    python PARTH/evals/ctx_bench.py --models qwen3.5-9b-text ornith-1.5-9b-text
 """
 from __future__ import annotations
 
 import argparse
 import json
+import platform
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+HERE = Path(__file__).resolve()
+_ROOT = HERE.parents[2]
+for _path in (HERE.parents[1], _ROOT, _ROOT / "shared"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+import model_config  # noqa: E402  (E3 measured per-model context defaults)
 
 NEEDLE = "The vault access code is FALCON-7391."
 NEEDLE_CODE = "FALCON-7391"
@@ -42,6 +59,11 @@ def parse_ctx(value):
     if text.endswith("k"):
         return int(float(text[:-1]) * 1024)
     return int(text)
+
+
+def default_sizes(model):
+    """Context sizes to probe for ``model`` (configured default first)."""
+    return list(model_config.benchmark_contexts(model))
 
 
 def fit_tokens_per_char(samples):
@@ -157,7 +179,75 @@ def gpu_memory():
         return None
 
 
-def ps_snapshot(model):
+def parse_meminfo(text):
+    """(used_mb, total_mb) from Linux /proc/meminfo text, or None."""
+    values = {}
+    for line in (text or "").splitlines():
+        match = re.match(r"^(MemTotal|MemAvailable|MemFree):\s+(\d+)\s+kB", line)
+        if match:
+            values[match.group(1)] = int(match.group(2))
+    total_kb = values.get("MemTotal")
+    avail_kb = values.get("MemAvailable", values.get("MemFree"))
+    if not total_kb or avail_kb is None:
+        return None
+    return (round((total_kb - avail_kb) / 1024), round(total_kb / 1024))
+
+
+def system_memory():
+    """(used_mb, total_mb) for system RAM on Windows or Linux, or None."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            used = status.ullTotalPhys - status.ullAvailPhys
+            return (round(used / (1024 * 1024)),
+                    round(status.ullTotalPhys / (1024 * 1024)))
+        return parse_meminfo(Path("/proc/meminfo").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def ps_snapshot(model, client=None):
+    """Actual loaded window/processor for ``model``, preferring the API."""
+    wanted = str(model or "").strip().lower()
+    if client is not None:
+        try:
+            rows = getattr(client.ps(), "models", None) or []
+        except Exception:
+            rows = []
+        for m in rows:
+            name = str(
+                getattr(m, "model", "") or getattr(m, "name", "") or ""
+            ).strip()
+            if not name or name.lower() != wanted:
+                continue
+            context = int(getattr(m, "context_length", 0) or 0)
+            size = int(getattr(m, "size", 0) or 0)
+            vram = int(getattr(m, "size_vram", 0) or 0)
+            if size and vram >= size:
+                processor = "100% GPU"
+            elif size:
+                processor = "CPU (spilled)"
+            else:
+                processor = "unknown"
+            return {"processor": processor, "context": context}
     try:
         out = subprocess.run(["ollama", "ps"], capture_output=True, text=True,
                              timeout=30, check=False)
@@ -166,11 +256,33 @@ def ps_snapshot(model):
         return {"processor": "unknown", "context": 0}
 
 
+def loaded_models(client):
+    """Names of every model Ollama currently holds loaded, in list order."""
+    try:
+        rows = getattr(client.ps(), "models", None) or []
+    except Exception:
+        return []
+    names = []
+    for m in rows:
+        name = str(
+            getattr(m, "model", "") or getattr(m, "name", "") or ""
+        ).strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def unload(client, model):
     try:
         client.generate(model=model, prompt=" ", keep_alive=0)
     except Exception:
         pass
+
+
+def unload_all(client):
+    """Unload every model Ollama has loaded so the next run is alone in VRAM."""
+    for name in loaded_models(client):
+        unload(client, name)
 
 
 def toks_per_sec(count, duration_ns):
@@ -229,8 +341,9 @@ def run_ctx(client, model, ctx, depths=DEPTHS, fit=None):
         row["error"] = f"load/speed failed: {e}"
         return row
     row["speed"] = speed
-    row["ps"] = ps_snapshot(model)
+    row["ps"] = ps_snapshot(model, client)
     row["vram"] = gpu_memory()
+    row["ram"] = system_memory()
     probes = []
     for depth in depths:
         try:
@@ -262,10 +375,108 @@ def recommend(rows, baseline_ctx):
     return max(eligible) if eligible else baseline_ctx
 
 
+def installed_models(client):
+    """Installed Ollama model names, or raise when Ollama is unreachable."""
+    rows = getattr(client.list(), "models", None) or []
+    names = set()
+    for m in rows:
+        name = str(
+            getattr(m, "model", "") or getattr(m, "name", "") or ""
+        ).strip()
+        if name:
+            names.add(name)
+    return names
+
+
+def _installed(model, installed):
+    if model in installed:
+        return True
+    base = str(model).split(":", 1)[0]
+    return any(name.split(":", 1)[0] == base for name in installed)
+
+
+def run_model(client, model, sizes, depths=DEPTHS, fit=None):
+    """Benchmark one model across ``sizes``, unloading others before each run."""
+    rows = []
+    for ctx in sizes:
+        unload_all(client)
+        row = run_ctx(client, model, ctx, depths, fit)
+        rows.append(row)
+    unload(client, model)
+    return rows
+
+
+def run_models(client, models, ctx_map=None, depths=DEPTHS, installed=None,
+               calibrate_fn=None):
+    """Benchmark ``models`` sequentially, never keeping two loaded."""
+    reports = []
+    for model in models:
+        default_ctx = model_config.context_for(model)
+        if ctx_map and model in ctx_map:
+            sizes = list(ctx_map[model])
+        else:
+            sizes = default_sizes(model)
+        if installed is not None and not _installed(model, installed):
+            reports.append({
+                "model": model, "rows": [], "recommended_ctx": None,
+                "tokens_per_char": None, "default_ctx": default_ctx,
+                "error": f"{model} is not installed (ollama pull {model})",
+            })
+            continue
+        # Calibration loads the model too, so free VRAM before doing it.
+        unload_all(client)
+        fit = None
+        if calibrate_fn is not False:
+            try:
+                calibrate_call = calibrate_fn or calibrate
+                samples, fit = calibrate_call(client, model)
+                print(f"calibration {model}: {samples}"
+                      + (f" -> {fit[0]:.3f} tok/char" if fit else " (fallback)"),
+                      flush=True)
+            except Exception as e:
+                print(f"calibration failed for {model} ({e}); "
+                      "using the fallback estimate", flush=True)
+        rows = run_model(client, model, sizes, depths, fit)
+        pick = recommend(rows, sizes[0])
+        reports.append({
+            "model": model,
+            "rows": rows,
+            "recommended_ctx": pick,
+            "tokens_per_char": fit[0] if fit else None,
+            "default_ctx": default_ctx,
+        })
+    unload_all(client)
+    return reports
+
+
+def build_report(reports, configured_defaults):
+    report = {
+        "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "machine": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "processor": platform.processor(),
+            "python": platform.python_version(),
+        },
+        "configured_defaults": dict(configured_defaults),
+        "models": reports,
+    }
+    if len(reports) == 1:
+        single = reports[0]
+        for key in ("model", "rows", "recommended_ctx", "tokens_per_char"):
+            report[key] = single.get(key)
+    return report
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", default="qwen3.5:4b")
-    ap.add_argument("--ctx", nargs="+", default=["32k", "42k", "48k"])
+    ap.add_argument("--model", default=None,
+                    help="single model tag (backward compatible alias for --models)")
+    ap.add_argument("--models", nargs="+", default=None,
+                    help="configured model tags to benchmark one at a time")
+    ap.add_argument("--ctx", nargs="+", default=None,
+                    help="explicit context sizes for every model "
+                         "(default: configured per-model set)")
     ap.add_argument("--depths", nargs="+", type=float, default=list(DEPTHS))
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent / "ctx_bench_results.json"))
     ap.add_argument("--no-calibrate", action="store_true",
@@ -285,45 +496,67 @@ def main(argv=None):
 
     import ollama
 
-    client = ollama.Client(host="http://localhost:11434", timeout=1800)
-    sizes = [parse_ctx(v) for v in args.ctx]
-    fit = None
-    if not args.no_calibrate:
-        try:
-            samples, fit = calibrate(client, args.model)
-            print(f"calibration: {samples}"
-                  + (f" -> {fit[0]:.3f} tok/char" if fit else " (fallback)"),
-                  flush=True)
-        except Exception as e:
-            print(f"calibration failed ({e}); using the fallback estimate",
-                  flush=True)
-    rows = []
-    for ctx in sizes:
-        print(f"\n=== ctx {ctx} ({ctx // 1024}K) ===", flush=True)
-        unload(client, args.model)
-        row = run_ctx(client, args.model, ctx, args.depths, fit)
-        rows.append(row)
-        if row.get("error"):
-            print("  ERROR:", row["error"])
-            continue
-        prompt_tps = row["probes"][0].get("prompt_tps") if row["probes"] else 0
-        print(f"  processor={row['ps'].get('processor')} "
-              f"vram_free={row['vram'][1] if row['vram'] else '?'} MB "
-              f"gen={row['speed']['gen_tps']} tok/s "
-              f"prompt={prompt_tps} tok/s")
-        for p in row["probes"]:
-            mark = "PASS" if p.get("passed") else "FAIL"
-            print(f"  depth {p['depth']:.2f}: {mark} "
-                  f"{p.get('prompt_tokens', '?')} tok "
-                  f"({p.get('fill', '?')} filled) "
-                  f"({p.get('answer', p.get('error', ''))})")
+    models = list(args.models or ([args.model] if args.model else
+                                  model_config.CONFIGURED_MODELS))
+    # Preserve order while dropping duplicates.
+    models = list(dict.fromkeys(m for m in models if str(m or "").strip()))
+    ctx_map = None
+    if args.ctx is not None:
+        sizes = [parse_ctx(v) for v in args.ctx]
+        ctx_map = {model: sizes for model in models}
 
-    pick = recommend(rows, sizes[0])
-    report = {"model": args.model, "rows": rows, "recommended_ctx": pick,
-              "tokens_per_char": fit[0] if fit else None}
+    client = ollama.Client(host="http://localhost:11434", timeout=1800)
+    try:
+        installed = installed_models(client)
+    except Exception as exc:
+        print(f"Ollama is not reachable at localhost:11434: {exc}")
+        return 1
+
+    reports = run_models(
+        client, models, ctx_map=ctx_map, depths=args.depths,
+        installed=installed,
+        calibrate_fn=False if args.no_calibrate else None,
+    )
+
+    for item in reports:
+        print(f"\n=== {item['model']} "
+              f"(default {item['default_ctx']} / recommended {item['recommended_ctx']}) ===",
+              flush=True)
+        if item.get("error"):
+            print("  ERROR:", item["error"])
+            continue
+        for row in item["rows"]:
+            if row.get("error"):
+                print(f"  ctx {row['ctx']}: ERROR {row['error']}")
+                continue
+            prompt_tps = row["probes"][0].get("prompt_tps") if row["probes"] else 0
+            vram = row.get("vram")
+            ram = row.get("ram")
+            print(f"  ctx {row['ctx']} ({row['ctx'] // 1024}K): "
+                  f"loaded={row['ps'].get('context')} "
+                  f"processor={row['ps'].get('processor')} "
+                  f"vram_free={vram[1] if vram else '?'} MB "
+                  f"ram={ram[0] if ram else '?'}/{ram[1] if ram else '?'} MB "
+                  f"gen={row['speed']['gen_tps']} tok/s "
+                  f"prompt={prompt_tps} tok/s", flush=True)
+            for p in row["probes"]:
+                mark = "PASS" if p.get("passed") else "FAIL"
+                print(f"    depth {p['depth']:.2f}: {mark} "
+                      f"{p.get('prompt_tokens', '?')} tok "
+                      f"({p.get('fill', '?')} filled) "
+                      f"({p.get('answer', p.get('error', ''))})")
+
+    report = build_report(
+        reports, {model: model_config.context_for(model) for model in models}
+    )
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
-    print(f"\nrecommended ctx: {pick} ({pick // 1024}K) -> {args.out}")
+    print(f"\nreport -> {args.out}", flush=True)
+    for item in reports:
+        if item.get("recommended_ctx"):
+            pick = int(item["recommended_ctx"])
+            print(f"  {item['model']}: recommended ctx {pick} "
+                  f"({pick // 1024}K), configured default {item['default_ctx']}")
     return 0
 
 

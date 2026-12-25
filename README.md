@@ -177,6 +177,10 @@ them the agents still work with reduced voice/search features.
 Measured on an RTX 4050 Laptop (6 GB VRAM): `ornith-1.5-9b-text` at 16k–24k
 context runs fully on GPU at ~31 tok/s; `qwen3.5-9b-text` at 20k context runs
 at ~28.6 tok/s. Only one model fits in VRAM at a time, so run NALA *or* PARTH.
+Per-model safe context defaults live in `shared/model_config.py`; see
+[`docs/MODEL_CONTEXT.md`](docs/MODEL_CONTEXT.md) for the table and the
+repeatable local benchmark (`python PARTH/evals/ctx_bench.py`), which
+unloads between models and never changes the active model.
 
 ## Repository layout
 

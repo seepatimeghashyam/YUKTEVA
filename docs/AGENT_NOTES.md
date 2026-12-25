@@ -709,3 +709,18 @@ when you learn something durable or finish a slice of work. Keep it concise.
   casing (case-sensitive Linux checkouts failed on lowercase `nala`/`parth`
   paths), and the symlink write-denial test now points its link at a target
   outside the project workspace.
+
+## Review remediation E3 — model context config and benchmark (Dec 2026)
+
+- `shared/model_config.py` is the single source of truth for configured
+  per-model context defaults (`qwen3.5-9b-text` 32768, `qwen3.5:4b` 32768,
+  `ornith-1.5-9b-text` 25600) and benchmark context sets; PARTH/NALA
+  `NUM_CTX` derive from it with their old fallbacks for unknown models. No
+  auto model switching; OCR keeps its own 12288 window.
+- `PARTH/evals/ctx_bench.py` now defaults to benchmarking all configured
+  models sequentially, accepts `--models`, records actual loaded context via
+  `client.ps()` (CLI fallback), generation/prompt latency, GPU VRAM and system
+  RAM, unloads every loaded Ollama model before each context run and the
+  tested model after, skips uninstalled models, and writes a JSON-ready report
+  via `build_report()`. `docs/MODEL_CONTEXT.md` documents defaults, method,
+  report fields and how to update the table from a run.

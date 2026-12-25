@@ -62,6 +62,7 @@ if str(_ROOT) not in sys.path:
 _shared = _ROOT / "shared"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
+import model_config  # noqa: E402  (E3 measured per-model context defaults)
 import process_runner  # noqa: E402  (reliable command process-tree lifecycle)
 import reliability  # noqa: E402  (NALA-side shared context/journal integration)
 from file_ranges import format_page_nums, parse_line_range, parse_page_spec  # noqa: E402  (N3 shared range parsing)
@@ -71,9 +72,11 @@ import guard  # noqa: E402  (shared permission rules live at shared/guard.py)
 # ---------------------------------------------------------------- config
 NAME = "NALA"
 MODEL = "ornith-1.5-9b-text"
-NUM_CTX = 25600             # 25K context; measured 100% GPU at 31.2 tok/s with all 34 layers.
+NUM_CTX = model_config.context_for(MODEL, fallback=25600)
+                            # 25K context; measured 100% GPU at 31.2 tok/s with all 34 layers.
                             # 37.1 tok/s with 294 MB free (q8_0 KV + forced 29 layers).
                             # Auto-fit alone stops at 16K; the force is what buys 32K.
+                            # (single source of truth: shared/model_config.py)
 # Ollama's auto-fit counts the ~560 MB CUDA context as used and stops adding
 # layers even when hundreds of MB are free. Forcing the model's real layer count
 # (transformer blocks + output) keeps 16K-32K fully on the GPU. -1 = detect,
