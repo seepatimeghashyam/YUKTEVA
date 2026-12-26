@@ -990,3 +990,22 @@ when you learn something durable or finish a slice of work. Keep it concise.
   Tauri config, Cargo.toml/lock, NSIS installer default, Settings About badge,
   `runtime/protocol.py::RUNTIME_VERSION`, protocol docs/tests and README.
   `tests/test_packaging.py` now guards version consistency.
+
+## Post-2.0 cleanup and operation-journal hardening (Dec 2026)
+
+- `shared/operation_journal.py` now uses explicit UTF-8 binary file I/O like
+  `turn_journal` (Windows text mode previously wrote cp1252 bytes for non-ASCII
+  tool arguments). Reads salvage legacy cp1252 rows, and `compact()` rewrites
+  them as UTF-8 in one fsync. Auto-compaction triggers when the journal exceeds
+  16 MiB, keeping the latest record per operation so duplicate/recovery
+  semantics are unchanged. Covered by `tests/test_operation_journal.py`.
+- Compacted the ignored repo `.jarvis/operation_journal.jsonl` from 15.8 MB to
+  ~9 MB (12.9k operations, all terminated, no unfinished rows).
+- Removed rebuildable/stale local artifacts (~5.3 GB): `target/debug` (4.4 GB),
+  stale `target/release/runtime` with old PyMuPDF files (198 MB), old
+  `target/release/build/yukteva` hashes (~463 MB), `runtime-build/work` and
+  `dist` (147 MB), stale `YUKTEVA_1.0.0_x64-setup.exe` (89 MB), staged
+  `resources/runtime` payload, Vite/Vitest/Python caches, `desktop/dist`,
+  `__pycache__`, and empty `docs/reliability-register/`. Kept the 2.0.0
+  installer, release build cache, `node_modules`, repo `models/`, archive, and
+  app-data user content.

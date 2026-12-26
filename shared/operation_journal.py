@@ -96,7 +96,10 @@ def _cross_process_file_lock(path: Path):
     ``msvcrt`` the lock degrades to a no-op (single-process only).
     """
     _ensure_dir(path.parent)
-    fh = path.open("a+")
+    # Binary mode keeps UTF-8 encoding independent of the Windows locale (the
+    # default text codec is cp1252 on many machines) and matches the turn
+    # journal's portable on-disk format.
+    fh = path.open("a+b")
     try:
         fh.seek(0)
         if _HAS_FCNTL:
@@ -137,6 +140,11 @@ _JOURNAL_FILE = _JOURNAL_DIR / "operation_journal.jsonl"
 # Terminal outcome markers.
 _TERMINAL = {"completed", "failed", "outcome_unknown", "denied", "cancelled"}
 
+# Automatic compaction threshold. ``begin`` scans the whole journal to reject
+# duplicate operation ids, so keeping the file bounded avoids unbounded read
+# cost while preserving the latest record for every operation.
+AUTO_COMPACT_BYTES = 16 * 1024 * 1024
+
 
 def _default_journal_dir() -> Path:
     return _JOURNAL_DIR
@@ -176,16 +184,35 @@ def _ensure_dir(path: Path) -> None:
         pass
 
 
+def _encode_record(record: dict[str, Any]) -> bytes:
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+    return line.encode("utf-8")
+
+
 def _append_record_locked(fh, record: dict[str, Any]) -> None:
     """Write one JSON line to an already-locked file handle, crash-safe."""
-    line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+    encoded = _encode_record(record)
+    payload: Any = encoded if "b" in getattr(fh, "mode", "b") else encoded.decode("utf-8")
     try:
-        fh.write(line)
+        fh.write(payload)
         fh.flush()
         os.fsync(fh.fileno())
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise JournalPersistenceError(
             f"could not append to journal: {exc}") from exc
+
+
+def _write_records_locked(fh, rows: list[dict[str, Any]]) -> None:
+    """Rewrite already-locked journal contents in one durable write."""
+    encoded = b"".join(_encode_record(row) for row in rows)
+    payload: Any = encoded if "b" in getattr(fh, "mode", "b") else encoded.decode("utf-8")
+    try:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    except (OSError, UnicodeError) as exc:
+        raise JournalPersistenceError(
+            f"could not rewrite journal: {exc}") from exc
 
 
 class JournalPersistenceError(OSError):
@@ -221,6 +248,7 @@ class OperationJournal:
         self.agent_id = agent_id
         self._file = journal_file or _default_journal_file()
         self._lock = threading.Lock()
+        self._last_compact_size: Optional[int] = None
 
     # -- lifecycle -------------------------------------------------------- #
 
@@ -256,6 +284,7 @@ class OperationJournal:
         with self._lock:
             try:
                 with _cross_process_file_lock(self._file) as fh:
+                    self._maybe_auto_compact_locked(fh)
                     # Duplicate check under the same lock that guards writes.
                     for existing in _read_locked(fh):
                         if existing.get("operation_id") == operation_id:
@@ -300,6 +329,7 @@ class OperationJournal:
         with self._lock:
             try:
                 with _cross_process_file_lock(self._file) as fh:
+                    self._maybe_auto_compact_locked(fh)
                     _append_record_locked(fh, record)
             except JournalPersistenceError:
                 raise
@@ -358,40 +388,93 @@ class OperationJournal:
         with self._lock:
             try:
                 with _cross_process_file_lock(self._file) as fh:
-                    rows = _read_locked(fh)
-                    latest: dict[str, dict] = {}
-                    for row in rows:
-                        op_id = row.get("operation_id")
-                        if op_id:
-                            latest[op_id] = row
-                    fh.seek(0)
-                    fh.truncate()
-                    for row in rows:
-                        op_id = row.get("operation_id")
-                        if not op_id or latest.get(op_id) is row:
-                            _append_record_locked(fh, row)
-                    fh.flush()
-                    os.fsync(fh.fileno())
+                    self._compact_locked(fh)
+                    self._last_compact_size = self._journal_size_locked(fh)
             except JournalPersistenceError:
                 raise
             except OSError as exc:
                 raise JournalPersistenceError(
                     f"could not compact journal {self._file}: {exc}") from exc
 
+    def _compact_locked(self, fh) -> None:
+        rows = _read_locked(fh)
+        latest: dict[str, dict] = {}
+        for row in rows:
+            op_id = row.get("operation_id")
+            if op_id:
+                latest[op_id] = row
+        keep = [
+            row for row in rows
+            if not row.get("operation_id")
+            or latest.get(row.get("operation_id")) is row
+        ]
+        try:
+            fh.seek(0)
+            fh.truncate()
+            fh.seek(0)
+            _write_records_locked(fh, keep)
+        except JournalPersistenceError:
+            raise
+        except OSError as exc:
+            raise JournalPersistenceError(
+                f"could not rewrite journal: {exc}") from exc
+
+    def _journal_size_locked(self, fh) -> int:
+        fh.seek(0, os.SEEK_END)
+        return int(fh.tell())
+
+    def _maybe_auto_compact_locked(self, fh) -> None:
+        """Compact a large journal while the caller holds the file lock."""
+        try:
+            size = self._journal_size_locked(fh)
+        except OSError as exc:
+            raise JournalPersistenceError(
+                f"could not size journal {self._file}: {exc}") from exc
+        if size <= AUTO_COMPACT_BYTES:
+            return
+        last = self._last_compact_size
+        # Normally compaction halves the file below the threshold. If it
+        # cannot (e.g. every row is already a unique latest record), wait for
+        # another threshold's worth of growth before rewriting again.
+        if (last is not None and last > AUTO_COMPACT_BYTES
+                and size < last + AUTO_COMPACT_BYTES):
+            return
+        self._compact_locked(fh)
+        self._last_compact_size = self._journal_size_locked(fh)
+
 
 def _read_locked(fh) -> list[dict[str, Any]]:
     """Read all valid JSON lines from an already-locked file handle."""
     fh.seek(0)
+    raw = fh.read()
+    binary = isinstance(raw, bytes)
     rows: list[dict[str, Any]] = []
-    for line in fh:
-        line = line.strip()
-        if not line:
+    for line in raw.splitlines():
+        if binary:
+            if not line.strip():
+                continue
+            try:
+                text = line.decode("utf-8")
+            except UnicodeDecodeError:
+                # Older Windows builds wrote the active locale encoding
+                # (usually cp1252); salvage those records so compaction can
+                # rewrite them as UTF-8.
+                try:
+                    text = line.decode("cp1252")
+                except UnicodeDecodeError:
+                    continue
+        else:
+            text = line
+        text = text.strip()
+        if not text:
             continue
         try:
-            rows.append(json.loads(line))
+            row = json.loads(text)
         except (json.JSONDecodeError, ValueError):
             # Partial line from a crash; skip and continue.
             continue
+        if isinstance(row, dict):
+            rows.append(row)
     return rows
 
 

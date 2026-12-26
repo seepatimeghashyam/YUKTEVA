@@ -414,6 +414,73 @@ def test_compact_reads_and_rewrites_under_one_cross_process_lock(
     assert rows[0]["status"] == "completed"
 
 
+def test_journal_is_utf8_on_every_platform(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("parth", jf)
+    rec = _base_record("op-unicode", agent="parth")
+    rec["arguments"] = {"note": "café · 日本語"}
+    journal.begin(rec)
+
+    rows = [
+        json.loads(line)
+        for line in jf.read_bytes().decode("utf-8").splitlines()
+        if line.strip()
+    ]
+    assert rows[0]["arguments"]["note"] == "café · 日本語"
+
+
+def test_legacy_cp1252_record_is_salvaged_and_compacted_to_utf8(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    legacy = _base_record("op-legacy")
+    legacy["status"] = "started"
+    legacy["arguments"] = {"note": "café · notes"}
+    jf.write_bytes(
+        json.dumps(legacy, ensure_ascii=False).encode("cp1252") + b"\n"
+    )
+
+    journal = OperationJournal("nala", jf)
+    unfinished = journal.unfinished()
+    assert len(unfinished) == 1
+    assert unfinished[0]["arguments"]["note"] == "café · notes"
+
+    journal.compact()
+    raw = jf.read_bytes()
+    rows = [
+        json.loads(line)
+        for line in raw.decode("utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) == 1
+    assert rows[0]["arguments"]["note"] == "café · notes"
+
+
+def test_auto_compaction_keeps_latest_records_when_journal_grows(
+    tmp_path, monkeypatch
+):
+    import shared.operation_journal as oj
+
+    jf = tmp_path / "journal.jsonl"
+    monkeypatch.setattr(oj, "AUTO_COMPACT_BYTES", 10 * 1024 * 1024)
+    journal = OperationJournal("nala", jf)
+    for i in range(30):
+        op_id = f"op-{i}"
+        journal.begin(_base_record(op_id))
+        journal.complete(op_id, {"outcome": "completed"})
+    assert len(_read_journal_file(jf)) == 60
+
+    monkeypatch.setattr(oj, "AUTO_COMPACT_BYTES", 1000)
+    reopened = OperationJournal("nala", jf)
+    reopened.begin(_base_record("op-new"))
+
+    rows = _read_journal_file(jf)
+    assert len(rows) == 31
+    by_id = {row["operation_id"]: row for row in rows}
+    assert by_id["op-0"]["status"] == "completed"
+    assert by_id["op-new"]["status"] == "started"
+    with pytest.raises(DuplicateOperationError):
+        reopened.begin(_base_record("op-0"))
+
+
 # --------------------------------------------------------------------------- #
 # fail-closed execution (reliability concern #1)
 # --------------------------------------------------------------------------- #
@@ -537,7 +604,7 @@ def test_cross_process_lock_available(tmp_path):
     jf = tmp_path / "journal.jsonl"
     from shared.operation_journal import _cross_process_file_lock
     with _cross_process_file_lock(jf) as fh:
-        fh.write("lock test\n")
+        fh.write(b"lock test\n")
         fh.flush()
     # File should exist and be readable
     assert jf.exists()
