@@ -1029,3 +1029,28 @@ when you learn something durable or finish a slice of work. Keep it concise.
 - `PARTH/PARTH.py`: `ocr_pdf` batches OCR cache writes once per run (flushed
   on success, failure, cancellation and exception) instead of rewriting the
   whole JSON cache after every page. Covered by `tests/test_ocr_cache.py`.
+
+## Second third-party review remediation (Dec 2026)
+
+- `desktop/src/lib/backend.ts`: `bytesToBase64` encodes 24 KiB chunks (a
+  multiple of 3 so padding only applies to the final chunk) instead of
+  spreading 32 KiB into `String.fromCharCode` and concatenating one large
+  binary string before `btoa`. Covered by `desktop/src/lib/backend.test.ts`.
+- `runtime/agents_backend.py`: `ConversationStore.append_tool_notes` and
+  `record_read_stamps` update in-memory conversation state without rewriting
+  all of `conversations.json` per tool result or read; the next durable save
+  (the terminal turn save in `finish_assistant_*` or any other mutation) writes
+  them together with the conversation. Covered by
+  `tests/test_runtime_agents.py`.
+- `shared/guard.py` / `NALA/NALA.py`: added `workspace_boundary=True` for the
+  engineering agent. Command path operands are checked with the same
+  quote-aware tokenizer, wrapper unwrapping and env/path resolution as the
+  protected-path guard, and commands or modifying tools that resolve outside
+  the workspace are denied. External reads stay allowed because NALA marks
+  their content untrusted for the turn. Covered by `tests/test_guard.py` and
+  `tests/test_jarvis_audit_fixes.py`. (Passing `sandbox=True` to NALA would
+  always be false because NALA has no `sandbox` state key, and would wrongly
+  deny the existing tainted external-read flow.)
+- Verified already fixed, no change needed: `OperationJournal.unfinished()` is
+  incremental from the first remediation (`f8fca84`), and PARTH's `_CHAT_CACHE`
+  already has TTL + directory-stamp invalidation (`da17f22`).
