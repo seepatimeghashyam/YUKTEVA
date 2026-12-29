@@ -142,6 +142,37 @@ def test_ocr_pdf_cache_invalidates_when_model_or_settings_change(
     assert "settings 512" in third
 
 
+def test_ocr_pdf_writes_the_cache_once_per_run(parth, tmp_path, monkeypatch):
+    pdf = _pdf_with_pages(parth, tmp_path, monkeypatch, count=4)
+    monkeypatch.setattr(
+        parth,
+        "_transcribe_page_images",
+        lambda _images, page_no, _total: (
+            f"page {page_no} text",
+            "vision (qwen3.5:4b)",
+            "",
+        ),
+    )
+    writes = []
+    real_write = parth._ocr_cache_write
+    monkeypatch.setattr(
+        parth,
+        "_ocr_cache_write",
+        lambda cache: writes.append(len(cache["files"])) or real_write(cache),
+    )
+
+    result = parth.ocr_pdf(str(pdf))
+
+    assert "[p4]\npage 4 text" in result
+    assert len(writes) == 1
+
+    # Cached second run needs no cache writes at all.
+    writes.clear()
+    second = parth.ocr_pdf(str(pdf))
+    assert second == result
+    assert writes == []
+
+
 def test_ocr_pdf_cache_ignores_a_corrupt_cache_file(parth, tmp_path, monkeypatch):
     pdf = _pdf_with_pages(parth, tmp_path, monkeypatch, count=1)
     cache_path = parth._ocr_cache_path()

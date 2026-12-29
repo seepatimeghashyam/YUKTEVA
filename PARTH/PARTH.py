@@ -4240,7 +4240,7 @@ def _ocr_cache_write(cache):
         pass
 
 
-def _ocr_cache_pages(cache, p, model, settings):
+def _ocr_cache_pages(cache, p, model, settings, write=True):
     """Return cached {page: {text, method}} for this file identity, or {}."""
     key = str(p.resolve())
     stamp = _ocr_file_stamp(p)
@@ -4254,7 +4254,8 @@ def _ocr_cache_pages(cache, p, model, settings):
             return pages
     if key in cache["files"]:
         cache["files"].pop(key, None)
-        _ocr_cache_write(cache)
+        if write:
+            _ocr_cache_write(cache)
     return {}
 
 
@@ -4270,7 +4271,7 @@ def _ocr_cache_hit(cache_pages, number, model):
 
 
 def _ocr_cache_store_page(cache, p, pages, model, settings, number, text,
-                          method):
+                          method, write=True):
     pages[str(number)] = {"text": str(text), "method": str(method or "")}
     cache["files"][str(p.resolve())] = {
         "stamp": _ocr_file_stamp(p),
@@ -4278,7 +4279,8 @@ def _ocr_cache_store_page(cache, p, pages, model, settings, number, text,
         "settings": settings,
         "pages": pages,
     }
-    _ocr_cache_write(cache)
+    if write:
+        _ocr_cache_write(cache)
 
 
 def ocr_pdf(path, output="", partial=False):
@@ -4314,7 +4316,10 @@ def ocr_pdf(path, output="", partial=False):
     cache_model = state.get("model") or ""
     cache_settings = _ocr_cache_settings()
     cache = _ocr_cache_load()
-    cache_pages = _ocr_cache_pages(cache, p, cache_model, cache_settings)
+    cached_keys = set(cache["files"])
+    cache_pages = _ocr_cache_pages(
+        cache, p, cache_model, cache_settings, write=False)
+    cache_dirty = set(cache["files"]) != cached_keys
     try:
         for item in pages:
             _ocr_check_cancel()
@@ -4361,11 +4366,18 @@ def ocr_pdf(path, output="", partial=False):
             methods.add(method)
             _ocr_cache_store_page(
                 cache, p, cache_pages, cache_model, cache_settings,
-                number, texts[number], method)
+                number, texts[number], method, write=False)
+            cache_dirty = True
     except Exception as exc:
         if _ocr_cancelled_error(exc):
             return "ERROR: OCR cancelled; nothing was written."
         raise
+    finally:
+        # One write per ocr_pdf() call instead of rewriting the whole cache
+        # for every page; failures and cancellation still keep finished pages
+        # so the next run can resume.
+        if cache_dirty:
+            _ocr_cache_write(cache)
     if errors and (not allow_partial or not texts):
         extra = f" (+{len(errors) - 6} more)" if len(errors) > 6 else ""
         return ("ERROR: OCR failed; nothing was written. "
