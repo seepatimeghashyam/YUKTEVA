@@ -919,14 +919,21 @@ interface RustStreamPayload {
   error: string | null;
 }
 
+// Multiple of 3 so only the final encoded chunk needs base64 padding.
+const BASE64_CHUNK_SIZE = 0x6000;
+
 export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    const chunk = bytes.subarray(index, index + chunkSize);
-    binary += String.fromCharCode(...chunk);
+  if (bytes.length === 0) return '';
+  const chunks: string[] = [];
+  for (let index = 0; index < bytes.length; index += BASE64_CHUNK_SIZE) {
+    const end = Math.min(index + BASE64_CHUNK_SIZE, bytes.length);
+    let binary = '';
+    for (let offset = index; offset < end; offset += 1) {
+      binary += String.fromCharCode(bytes[offset]);
+    }
+    chunks.push(btoa(binary));
   }
-  return btoa(binary);
+  return chunks.join('');
 }
 
 function base64ToBytes(encoded: string): Uint8Array {

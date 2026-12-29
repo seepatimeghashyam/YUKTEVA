@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   backend,
+  bytesToBase64,
   makeId,
   normalizeMessage,
   normalizeStudyState,
@@ -506,6 +507,33 @@ describe('conversation rename/export/import (browser mock)', () => {
     expect(imported.messages[2].error).toBeTruthy();
     const page = await backend.listMessages(imported.id);
     expect(page.messages.map((m) => m.content)).toEqual(['hello', 'partial', '']);
+  });
+});
+
+describe('base64 encoding', () => {
+  it('round-trips large payloads in bounded chunks without argument spread', () => {
+    const bytes = new Uint8Array(0x8000 * 3 + 5);
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = (index * 31 + 17) & 0xff;
+    }
+    const fromCharCode = vi.spyOn(String, 'fromCharCode');
+    const btoaSpy = vi.spyOn(globalThis, 'btoa');
+    try {
+      const encoded = bytesToBase64(bytes);
+      expect(encoded.length).toBe(Math.ceil(bytes.length / 3) * 4);
+      const decoded = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+      expect(decoded).toEqual(bytes);
+      expect(
+        Math.max(...fromCharCode.mock.calls.map((args) => args.length)),
+      ).toBeLessThanOrEqual(1024);
+      expect(
+        Math.max(...btoaSpy.mock.calls.map((args) => String(args[0]).length)),
+      ).toBeLessThanOrEqual(0x8000);
+      expect(bytesToBase64(new Uint8Array())).toBe('');
+    } finally {
+      fromCharCode.mockRestore();
+      btoaSpy.mockRestore();
+    }
   });
 });
 
