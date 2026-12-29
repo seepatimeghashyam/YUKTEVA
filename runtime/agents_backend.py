@@ -1056,7 +1056,11 @@ class ConversationStore:
     MAX_READ_STAMPS = 128
 
     def append_tool_notes(self, conversation_id: str, notes: list[str]) -> None:
-        """Keep compact tool-result digests so later turns can reuse evidence."""
+        """Keep compact tool-result digests so later turns can reuse evidence.
+
+        The notes stay in memory here; the next durable save (the terminal turn
+        save or any other mutation) writes them together with the conversation.
+        """
         cleaned = []
         for note in notes or []:
             text = str(note or "").strip()
@@ -1095,7 +1099,6 @@ class ConversationStore:
             while total > self.MAX_TOOL_NOTES_CHARS and len(stored) > 1:
                 total -= len(str(stored.pop(0))) + 1
             conv["tool_notes"] = stored
-            self._save_locked()
 
     def tool_notes(self, conversation_id: str) -> list[str]:
         with self._lock:
@@ -1146,7 +1149,11 @@ class ConversationStore:
     def record_read_stamps(
         self, conversation_id: str, stamps: dict[str, str]
     ) -> None:
-        """Remember (path -> stat stamp) for unchanged reads in this conversation."""
+        """Remember (path -> stat stamp) for unchanged reads in this conversation.
+
+        Stamps are flushed by the next durable conversation save, like tool
+        notes, so a turn does not rewrite the whole store per read.
+        """
         cleaned = {
             str(path or "").strip(): str(stamp or "").strip()
             for path, stamp in (stamps or {}).items()
@@ -1167,7 +1174,6 @@ class ConversationStore:
             while len(stored) > self.MAX_READ_STAMPS:
                 stored.pop(next(iter(stored)))
             conv["read_stamps"] = stored
-            self._save_locked()
 
     def read_stamps(self, conversation_id: str) -> dict[str, str]:
         with self._lock:

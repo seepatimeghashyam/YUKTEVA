@@ -225,6 +225,37 @@ def test_conversation_store_persists_untrusted_provenance_records(tmp_path):
     assert ConversationStore(path).untrusted_records(conv["id"])[0]["reviewed"] is True
 
 
+def test_conversation_store_batches_tool_metadata_until_next_durable_save(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "conversations.json"
+    store = ConversationStore(path)
+    conv = store.create_conversation("parth", "Batched metadata")
+    calls = []
+    original_save = store._save_locked
+
+    def counting_save():
+        calls.append(1)
+        return original_save()
+
+    monkeypatch.setattr(store, "_save_locked", counting_save)
+    note = "[read_file] path=notes.txt\nalpha"
+    stamp_path = str(tmp_path / "notes.txt")
+    store.append_tool_notes(conv["id"], [note])
+    store.record_read_stamps(conv["id"], {stamp_path: "sha256:abc"})
+    assert calls == []
+    assert store.tool_notes(conv["id"]) == [note]
+    assert store.read_stamps(conv["id"])[stamp_path] == "sha256:abc"
+
+    # The next durable mutation flushes cached metadata in the same write.
+    store.rename_conversation(conv["id"], "Renamed")
+    assert calls == [1]
+    reloaded = ConversationStore(path)
+    assert reloaded.get_conversation(conv["id"])["title"] == "Renamed"
+    assert reloaded.tool_notes(conv["id"]) == [note]
+    assert reloaded.read_stamps(conv["id"])[stamp_path] == "sha256:abc"
+
+
 def test_conversation_store_persists_and_clears_usage(tmp_path):
     journal_file = tmp_path / "journal" / "turn_events.jsonl"
     store = ConversationStore(journal_file.parent / "conversations.json")
@@ -2051,6 +2082,9 @@ def test_parth_reuses_unchanged_read_across_turns_and_rereads_changed_file(
     assert "delta epsilon zeta" in notes[0]
     assert "alpha beta gamma" not in notes[0]
     assert backend.store.read_stamps(conv["id"])[str(target.resolve())] != first_stamp
+    reloaded = ConversationStore(backend.store.path)
+    assert reloaded.tool_notes(conv["id"]) == notes
+    assert reloaded.read_stamps(conv["id"]) == backend.store.read_stamps(conv["id"])
 
 
 def test_context_message_normalizes_dedupes_and_filters_tool_notes(parth, monkeypatch):
