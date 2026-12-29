@@ -1009,3 +1009,23 @@ when you learn something durable or finish a slice of work. Keep it concise.
   `__pycache__`, and empty `docs/reliability-register/`. Kept the 2.0.0
   installer, release build cache, `node_modules`, repo `models/`, archive, and
   app-data user content.
+
+## Third-party review remediation (Dec 2026)
+
+- `shared/guard.py`: command analysis is quote-aware and treats a single `&`
+  as a command separator; wrapper unwrapping is bounded at 8 and fails closed
+  as deny beyond that; protected-path checks resolve each path operand (env
+  vars, `~`, relative paths, junctions, 8.3 aliases) instead of substring
+  matching the whole command line. Text-only arguments (`echo`, rg/grep/git
+  patterns) are ignored; unresolved or globbed read-only operands ask instead
+  of auto-allowing. Covered by `tests/test_guard.py`.
+- `shared/operation_journal.py`: a per-instance incremental index makes
+  repeated `unfinished()`/`begin()` checks cost only appended bytes instead of
+  rereading the whole journal; it resets on truncation, replacement or
+  compaction and leaves incomplete trailing lines pending. Both journal types
+  count and log skipped corrupt rows without row contents, and new appends
+  start on a fresh line after a torn trailing record. Covered by
+  `tests/test_turn_journal.py` and `tests/test_operation_journal.py`.
+- `PARTH/PARTH.py`: `ocr_pdf` batches OCR cache writes once per run (flushed
+  on success, failure, cancellation and exception) instead of rewriting the
+  whole JSON cache after every page. Covered by `tests/test_ocr_cache.py`.
