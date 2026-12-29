@@ -20,6 +20,7 @@ a confirmation still happens when the injection arrives one message earlier.
 
 import hashlib
 import json
+import ntpath
 import os
 import re
 from collections import namedtuple
@@ -63,19 +64,188 @@ _SECRET_NAMES = {
 }
 
 
-_COMMAND_SEPARATORS = re.compile(r"&&|\|\||[;\n\r|]")
 _RISKY_PROGRAMS = {
     "del", "erase", "rd", "rmdir", "remove-item", "ri",
     "rm", "format", "shutdown",
 }
 _ROOT_TARGETS = {"/", "/*", "\\", "\\*"}
+_MAX_WRAPPER_DEPTH = 8
+_REDIRECTION_TOKENS = frozenset({">", ">>", "<"})
+
+_TEXT_ONLY_PROGRAMS = frozenset({"echo", "pwd", "whoami", "date", "hostname"})
+_PATH_ARG_PROGRAMS = frozenset({
+    "dir", "ls", "cat", "type", "more", "head", "tail", "less",
+    "get-content", "get-childitem",
+})
+_SEARCH_PROGRAMS = frozenset({"rg", "grep", "findstr"})
+
+_RG_TEXT_OPTIONS = frozenset({
+    "-A", "-B", "-C", "-m", "-M", "-j", "-g", "-t", "-T", "-r", "-E",
+    "--after-context", "--before-context", "--context", "--max-count",
+    "--max-depth", "--max-filesize", "--max-columns", "--threads",
+    "--glob", "--iglob", "--type", "--type-not", "--type-add",
+    "--replace", "--sort", "--sortr", "--color", "--colors", "--encoding",
+    "--engine", "--path-separator", "--context-separator",
+    "--field-context-separator", "--field-match-separator",
+    "--pre", "--pre-glob",
+})
+_RG_TEXT_SHORT_PREFIXES = ("-A", "-B", "-C", "-m", "-M", "-j", "-g",
+                           "-t", "-T", "-r", "-E")
+_GREP_TEXT_OPTIONS = frozenset({
+    "-A", "-B", "-C", "-m", "-d", "-D",
+    "--after-context", "--before-context", "--context", "--max-count",
+    "--include", "--exclude", "--exclude-dir", "--label", "--binary-files",
+    "--color", "--colour", "--devices", "--directories",
+})
+_GREP_TEXT_SHORT_PREFIXES = ("-A", "-B", "-C", "-m", "-d", "-D")
+_GIT_TEXT_OPTIONS = frozenset({
+    "--grep", "-G", "-S", "--author", "--committer", "--format", "--pretty",
+    "--since", "--until", "--after", "--before",
+})
+_GIT_PATH_OPTIONS = frozenset({
+    "-C", "--git-dir", "--work-tree", "--output",
+})
+_GIT_PATH_EQUALS = ("--git-dir=", "--work-tree=", "--output=")
+_GIT_TEXT_EQUALS = ("--grep=", "--author=", "--committer=", "--format=",
+                    "--pretty=")
+_RG_SHORT_FLAGS = frozenset("0abchHilLnNopPqsSuvVwxzP")
+_RG_LONG_FLAGS = frozenset({
+    "--hidden", "--no-ignore", "--no-ignore-vcs", "--follow", "--files",
+    "--json", "--vimgrep", "--count", "--count-matches",
+    "--files-with-matches", "--files-without-match", "--fixed-strings",
+    "--ignore-case", "--smart-case", "--case-sensitive", "--multiline",
+    "--multiline-dotall", "--line-number", "--no-line-number",
+    "--with-filename", "--no-filename", "--word-regexp", "--line-regexp",
+    "--quiet", "--passthru", "--invert-match", "--text", "--binary",
+    "--null", "--unrestricted", "--pcre2", "--no-messages", "--stats",
+    "--version", "--help",
+})
+_GREP_SHORT_FLAGS = frozenset("rnilLcvwxsFhHqaIbouzTZy")
+_GREP_LONG_FLAGS = frozenset({
+    "--recursive", "--line-number", "--ignore-case", "--fixed-strings",
+    "--extended-regexp", "--word-regexp", "--line-regexp", "--invert-match",
+    "--count", "--files-with-matches", "--files-without-match", "--quiet",
+    "--no-messages", "--text", "--with-filename", "--no-filename",
+    "--perl-regexp", "--basic-regexp", "--extended-regexp",
+    "--version", "--help",
+})
+_DIR_SWITCHES = frozenset({
+    "/a", "/b", "/d", "/l", "/n", "/o", "/p", "/q", "/r", "/s", "/t",
+    "/w", "/x", "/4", "/-c",
+})
+_ENV_PERCENT = re.compile(r"%([A-Za-z_]\w*)%")
+_ENV_POWERSHELL = re.compile(r"\$env:([A-Za-z_]\w*)", re.I)
+_UNRESOLVED_ENV = re.compile(r"%[A-Za-z_]\w*%|\$env:[A-Za-z_]\w*", re.I)
+_WIN_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
+_EMBEDDED_WIN_PATH = re.compile(r"[A-Za-z]:[\\/][^\s\"'`;,|&<>()]*")
+_EMBEDDED_TILDE_PATH = re.compile(r"(?<![\w.])~[\\/][^\s\"'`;,|&<>()]*")
+_EMBEDDED_POSIX_PROTECTED = re.compile(
+    r"(?<![\w.])/(?:etc|proc|sys|boot|dev)(?:/[^\s\"'`;,|&<>()]*)?"
+)
+_WRAPPER_PROGRAMS = frozenset({"cmd", "powershell", "pwsh", "sh", "bash", "zsh"})
+
+
+def _split_shell_segments(text):
+    """Split on unquoted shell separators, including a single ``&``."""
+    text = str(text or "")
+    buf = []
+    quote = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"') and text.find(ch, i + 1) != -1:
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "&":
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+            prev = text[i - 1] if i > 0 else ""
+            if nxt == "&":
+                yield "".join(buf)
+                buf = []
+                i += 2
+                continue
+            if prev == ">" or nxt == ">":
+                buf.append(ch)
+                i += 1
+                continue
+            yield "".join(buf)
+            buf = []
+            i += 1
+            continue
+        if ch == "|":
+            yield "".join(buf)
+            buf = []
+            if i + 1 < len(text) and text[i + 1] == "|":
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch in ";\n\r":
+            yield "".join(buf)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    yield "".join(buf)
+
+
+def _tokenize_command(chunk):
+    """Split one simple command into argv tokens, honouring quotes."""
+    tokens = []
+    buf = []
+    quote = None
+    i = 0
+
+    def flush():
+        if buf:
+            tokens.append("".join(buf))
+            buf.clear()
+
+    while i < len(chunk):
+        ch = chunk[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"') and chunk.find(ch, i + 1) != -1:
+            quote = ch
+            i += 1
+            continue
+        if ch.isspace():
+            flush()
+            i += 1
+            continue
+        if ch in "<>":
+            flush()
+            if i + 1 < len(chunk) and chunk[i + 1] == ch:
+                tokens.append(ch * 2)
+                i += 2
+            else:
+                tokens.append(ch)
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    flush()
+    return tokens
 
 
 def _segments(text):
     """Split a shell line into argv token lists for each simple command."""
-    for chunk in _COMMAND_SEPARATORS.split(str(text or "")):
-        tokens = [tok.strip("\"'") for tok in chunk.split()]
-        tokens = [tok for tok in tokens if tok]
+    for chunk in _split_shell_segments(text):
+        tokens = _tokenize_command(chunk)
         while tokens and tokens[0] in ("&", "."):
             tokens.pop(0)
         if tokens:
@@ -124,9 +294,12 @@ def _segment_risk(tokens, depth=0):
     program = _program_name(tokens[0])
     args = tokens[1:]
 
-    if depth < 4:
+    if program in _WRAPPER_PROGRAMS:
         inner = _wrapped_inner(tokens, program)
         if inner:
+            if depth >= _MAX_WRAPPER_DEPTH:
+                # Too deeply nested to inspect safely; fail closed.
+                return "deny"
             return _command_risk(inner, _depth=depth + 1)
 
     if program == "diskpart":
@@ -303,22 +476,456 @@ def _paths(tool, args):
     return out
 
 
-def _command_touches_protected(command):
-    text = str(command or "")
-    # Expand environment variables and home shortcuts so obfuscated references
-    # such as %SystemRoot%, $env:USERPROFILE, or ~ are recognised as protected
-    # paths instead of slipping past substring checks.
-    text = os.path.expandvars(os.path.expanduser(text))
-    text = re.sub(r'\$env:([A-Za-z_]\w*)',
-                  lambda m: os.environ.get(m.group(1), ""), text, flags=re.I)
-    # The command is text, so compare slash styles: a Windows path pasted into
-    # a Linux run (or a test on Linux) must still be recognised as protected.
-    lowered = text.lower().replace("\\", "/")
-    for d in _protected_dirs():
-        ds = str(d).lower().replace("\\", "/").rstrip("/")
-        if len(ds) > 3 and ds in lowered:
-            return True
+def _env_lookup(name):
+    value = os.environ.get(name)
+    if value is not None:
+        return value
+    lowered = name.lower()
+    for key, value in os.environ.items():
+        if key.lower() == lowered:
+            return value
+    return None
+
+
+def _expand_command_token(token):
+    """Expand env vars and ~ in one path operand without losing unknowns."""
+    text = os.path.expanduser(str(token))
+
+    def replace_percent(match):
+        value = _env_lookup(match.group(1))
+        return value if value is not None else match.group(0)
+
+    def replace_powershell(match):
+        value = _env_lookup(match.group(1))
+        return value if value is not None else match.group(0)
+
+    text = _ENV_PERCENT.sub(replace_percent, text)
+    text = _ENV_POWERSHELL.sub(replace_powershell, text)
+    text = os.path.expandvars(text)
+    return text
+
+
+def _windows_style_path(text):
+    return bool(_WIN_DRIVE_PATH.match(text) or text.startswith("\\\\")
+                or text.startswith("//"))
+
+
+def _canonical_path(raw, root=None):
+    """Resolve one path operand to a slash-normalised lower-case key."""
+    text = _expand_command_token(raw).strip()
+    if not text:
+        return None
+    text = text.strip("\"'")
+    if not text:
+        return None
+    if os.name != "nt" and _windows_style_path(text):
+        normalised = ntpath.normpath(text.replace("/", "\\"))
+        return normalised.replace("\\", "/").lower()
+    path = Path(text)
+    if not path.is_absolute():
+        base = Path(root) if root is not None else Path.cwd()
+        path = base / path
+    try:
+        path = path.resolve()
+    except (OSError, ValueError):
+        try:
+            path = Path(os.path.abspath(str(path)))
+        except (OSError, ValueError):
+            return None
+    return str(path).replace("\\", "/").lower()
+
+
+def _protected_keys():
+    keys = []
+    for directory in _protected_dirs():
+        raw = str(directory)
+        if os.name != "nt" and _windows_style_path(raw):
+            key = ntpath.normpath(raw.replace("/", "\\"))
+            key = key.replace("\\", "/").lower()
+        else:
+            try:
+                key = str(Path(raw).resolve()).replace("\\", "/").lower()
+            except (OSError, ValueError):
+                key = raw.replace("\\", "/").lower()
+        keys.append(key.rstrip("/") if len(key) > 3 else key)
+    return keys
+
+
+def _path_key_is_protected(key, protected_keys=None):
+    if not key:
+        return False
+    keys = protected_keys if protected_keys is not None else _protected_keys()
+    if any(key == base or key.startswith(base + "/") for base in keys):
+        return True
+    parts = [part for part in key.split("/") if part]
+    if "system32" in parts:
+        return True
+    return bool(parts) and parts[-1] in _SECRET_NAMES
+
+
+def _path_operand_is_ambiguous(raw):
+    text = str(raw)
+    if _UNRESOLVED_ENV.search(text):
+        return True
+    if any(ch in text for ch in "*?["):
+        return True
+    if ("$" in text or "`" in text) and not text.startswith("$env:"):
+        return True
     return False
+
+
+def _looks_like_path_operand(token):
+    text = str(token)
+    if not text:
+        return False
+    if _WIN_DRIVE_PATH.match(text) or text.startswith("\\\\"):
+        return True
+    if text.startswith("/") or text.startswith("~") or text.startswith("."):
+        return True
+    if "\\" in text or "/" in text:
+        return True
+    return bool(_ENV_PERCENT.search(text) or _ENV_POWERSHELL.search(text))
+
+
+def _redirection_paths(tokens):
+    paths = []
+    ambiguous = False
+    index = 0
+    while index < len(tokens):
+        if tokens[index] in _REDIRECTION_TOKENS:
+            target = index + 1
+            while target < len(tokens) and tokens[target] in _REDIRECTION_TOKENS:
+                target += 1
+            if target >= len(tokens):
+                ambiguous = True
+            else:
+                value = tokens[target]
+                if not value.startswith("&") and value.lower() not in (
+                        "nul", "/dev/null"):
+                    paths.append(value)
+                index = target
+        index += 1
+    return paths, ambiguous
+
+
+def _search_command_paths(program, args):
+    """Classify path operands for rg, grep and findstr (patterns are text)."""
+    paths = []
+    ambiguous = False
+
+    if program == "findstr":
+        positional = []
+        pattern_given = False
+        for token in args:
+            low = token.lower()
+            if low.startswith("/c:"):
+                pattern_given = True
+                continue
+            if low.startswith(("/f:", "/g:")):
+                paths.append(token[3:])
+                continue
+            if token.startswith("/"):
+                continue
+            positional.append(token)
+        if not pattern_given and positional:
+            positional = positional[1:]
+        paths.extend(positional)
+        return paths, ambiguous
+
+    if program == "rg":
+        text_opts = frozenset(opt.lower() for opt in _RG_TEXT_OPTIONS)
+        short_prefixes = tuple(opt.lower() for opt in _RG_TEXT_SHORT_PREFIXES)
+        flags = _RG_SHORT_FLAGS
+        long_flags = _RG_LONG_FLAGS
+        path_opts = ("-f", "--file")
+    else:
+        text_opts = frozenset(opt.lower() for opt in _GREP_TEXT_OPTIONS)
+        short_prefixes = tuple(opt.lower() for opt in _GREP_TEXT_SHORT_PREFIXES)
+        flags = _GREP_SHORT_FLAGS
+        long_flags = _GREP_LONG_FLAGS
+        path_opts = ("-f", "--file")
+
+    positional = []
+    pattern_given = False
+    after_dd = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        low = token.lower()
+        if after_dd:
+            positional.append(token)
+            index += 1
+            continue
+        if token == "--":
+            after_dd = True
+            index += 1
+            continue
+        if low in ("-e", "--regexp"):
+            pattern_given = True
+            index += 2
+            continue
+        if low in path_opts:
+            if index + 1 < len(args):
+                paths.append(args[index + 1])
+                index += 2
+            else:
+                ambiguous = True
+                index += 1
+            pattern_given = True
+            continue
+        if low.startswith(("--regexp=", "--file=")):
+            pattern_given = True
+            if low.startswith("--file="):
+                paths.append(token.split("=", 1)[1])
+            index += 1
+            continue
+        if low == "--pre" or low.startswith("--pre="):
+            # rg --pre runs an external program; not a plain read-only form.
+            ambiguous = True
+            index += 1
+            continue
+        if token.startswith("--"):
+            if "=" in token:
+                index += 1
+                continue
+            if low in text_opts:
+                index += 2
+                continue
+            if low not in long_flags:
+                ambiguous = True
+            index += 1
+            continue
+        if token.startswith("-") and len(token) > 1:
+            if low in text_opts:
+                index += 2
+                continue
+            if any(low.startswith(prefix) and len(low) > len(prefix)
+                   for prefix in short_prefixes):
+                if low.startswith("-e"):
+                    pattern_given = True
+                elif low.startswith("-f"):
+                    paths.append(token[2:])
+                    pattern_given = True
+                index += 1
+                continue
+            body = token[1:]
+            if len(body) > 1 and body[0] in ("e", "f"):
+                pattern_given = True
+                if body[0] == "f":
+                    paths.append(body[1:])
+                index += 1
+                continue
+            if all(char in flags for char in body):
+                index += 1
+                continue
+            ambiguous = True
+            index += 1
+            continue
+        positional.append(token)
+        index += 1
+
+    if not pattern_given and positional:
+        positional = positional[1:]
+    paths.extend(positional)
+    return paths, ambiguous
+
+
+def _git_command_paths(args):
+    paths = []
+    ambiguous = False
+    index = 0
+    sub_index = None
+    while index < len(args):
+        token = args[index]
+        low = token.lower()
+        if token == "--":
+            index += 1
+            break
+        if not token.startswith("-"):
+            sub_index = index
+            break
+        if low in ("-c", "--config-env"):
+            index += 2
+            continue
+        if low in ("-C", "--git-dir", "--work-tree"):
+            if index + 1 < len(args):
+                paths.append(args[index + 1])
+                index += 2
+            else:
+                ambiguous = True
+                index += 1
+            continue
+        if low.startswith(("--git-dir=", "--work-tree=")):
+            paths.append(token.split("=", 1)[1])
+        index += 1
+
+    if sub_index is None:
+        return paths, ambiguous
+
+    rest = args[sub_index + 1:]
+    text_opts = frozenset(opt.lower() for opt in _GIT_TEXT_OPTIONS) | {
+        "-m", "--message", "-n", "--max-count",
+    }
+    path_opts = frozenset(opt.lower() for opt in _GIT_PATH_OPTIONS) | {
+        "-F", "--file",
+    }
+    text_equals = tuple(opt.lower() for opt in _GIT_TEXT_EQUALS) + (
+        "--message=", "--max-count=", "--since=", "--until=",
+        "--after=", "--before=",
+    )
+    after_dd = False
+    while index < len(rest):
+        token = rest[index]
+        low = token.lower()
+        if after_dd:
+            paths.append(token)
+            index += 1
+            continue
+        if token == "--":
+            after_dd = True
+            index += 1
+            continue
+        if low in path_opts:
+            if index + 1 < len(rest):
+                paths.append(rest[index + 1])
+                index += 2
+            else:
+                ambiguous = True
+                index += 1
+            continue
+        if low.startswith(("--git-dir=", "--work-tree=", "--output=")):
+            paths.append(token.split("=", 1)[1])
+            index += 1
+            continue
+        if low in text_opts:
+            index += 2
+            continue
+        if low.startswith(text_equals):
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        paths.append(token)
+        index += 1
+    return paths, ambiguous
+
+
+def _segment_paths(tokens, root=None, depth=0):
+    """Return ``(path_operands, ambiguous)`` for one simple command."""
+    if not tokens:
+        return [], False
+    paths = []
+    ambiguous = False
+
+    if len(tokens) == 1 and _looks_like_path_operand(tokens[0]):
+        return [tokens[0]], False
+
+    program = _program_name(tokens[0])
+    args = tokens[1:]
+    if _looks_like_path_operand(tokens[0]):
+        paths.append(tokens[0])
+
+    redirects, redirect_amb = _redirection_paths(tokens)
+    paths.extend(redirects)
+    ambiguous = ambiguous or redirect_amb
+
+    if program in _WRAPPER_PROGRAMS:
+        inner = _wrapped_inner(tokens, program)
+        if inner:
+            if depth >= _MAX_WRAPPER_DEPTH:
+                return paths, True
+            inner_paths, inner_amb = _command_paths(
+                inner, root=root, depth=depth + 1)
+            paths.extend(inner_paths)
+            ambiguous = ambiguous or inner_amb
+        return paths, ambiguous
+
+    if program in _TEXT_ONLY_PROGRAMS:
+        return paths, ambiguous
+
+    if program in _PATH_ARG_PROGRAMS:
+        for token in args:
+            if token.startswith("-"):
+                continue
+            if program == "dir":
+                low = token.lower()
+                if low in _DIR_SWITCHES or low.startswith(("/a:", "/o:",
+                                                             "/t:")):
+                    continue
+            paths.append(token)
+        return paths, ambiguous
+
+    if program in _SEARCH_PROGRAMS:
+        search_paths, search_amb = _search_command_paths(program, args)
+        paths.extend(search_paths)
+        return paths, ambiguous or search_amb
+
+    if program == "git":
+        git_paths, git_amb = _git_command_paths(args)
+        paths.extend(git_paths)
+        return paths, ambiguous or git_amb
+
+    for token in args:
+        expanded = _expand_command_token(token)
+        if (not token.startswith("-") and _looks_like_path_operand(expanded)
+                and not any(ch in expanded for ch in "()'\"`")):
+            paths.append(expanded)
+        if token.startswith("-") and "=" in token:
+            value = token.split("=", 1)[1]
+            if _looks_like_path_operand(value):
+                paths.append(value)
+        for pattern in (_EMBEDDED_WIN_PATH, _EMBEDDED_TILDE_PATH,
+                        _EMBEDDED_POSIX_PROTECTED):
+            paths.extend(pattern.findall(expanded))
+    return paths, ambiguous
+
+
+def _command_paths(command, root=None, depth=0):
+    paths = []
+    ambiguous = False
+    for tokens in _segments(command):
+        segment_paths, segment_amb = _segment_paths(
+            tokens, root=root, depth=depth)
+        paths.extend(segment_paths)
+        ambiguous = ambiguous or segment_amb
+    return paths, ambiguous
+
+
+def _command_protected_status(command, root=None):
+    """Return ``"deny"``, ``"ask"`` or ``None`` for protected path operands.
+
+    Path operands are resolved (env vars, ~, relative paths, junctions and
+    8.3 short names) and compared by components instead of matching the whole
+    command line as substrings. Pattern and message text is ignored. When a
+    read-only operand cannot be resolved safely the caller asks instead of
+    auto-allowing it.
+    """
+    paths, ambiguous = _command_paths(command, root=root)
+    keys = _protected_keys()
+    for raw in paths:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if not text:
+            continue
+        expanded = _expand_command_token(text)
+        if _path_operand_is_ambiguous(expanded):
+            ambiguous = True
+            continue
+        key = _canonical_path(expanded, root=root)
+        if key is None:
+            ambiguous = True
+            continue
+        if _path_key_is_protected(key, keys):
+            return "deny"
+    if ambiguous:
+        return "ask"
+    return None
+
+
+def _command_touches_protected(command, root=None):
+    return _command_protected_status(command, root=root) == "deny"
 
 
 def digest(args):
@@ -426,11 +1033,12 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
         command = args.get("command")
         risk_kind = _command_risk(command)
         escape = _command_names_outside(command, root) if sandbox else None
+        protected = _command_protected_status(command, root=root)
         if risk_kind == "deny":
             denied = True
             reason = ("the command is catastrophic "
                       "(rm -rf /, diskpart, format c:, shutdown /s)")
-        elif _command_touches_protected(command):
+        elif protected == "deny":
             denied = True
             reason = "the command touches a protected system or credential path"
         elif escape:
@@ -440,6 +1048,10 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
         elif risk_kind == "risky":
             asked = True
             reason = "the command deletes or modifies files"
+        elif protected == "ask":
+            asked = True
+            reason = ("the command's path operands could not be classified "
+                      "safely")
         elif not _read_only_command(command):
             asked = True
             reason = "only known read-only commands run without approval"

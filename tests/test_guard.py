@@ -6,7 +6,10 @@ confirmed turn is told when a write would leave the workspace.
 """
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 import guard
 
@@ -194,6 +197,72 @@ def test_the_audit_line_has_a_digest_and_no_file_contents(tmp_path):
 def test_resolve_expands_a_relative_path_and_home(tmp_path):
     assert guard.resolve(tmp_path, "a.txt") == (tmp_path / "a.txt").resolve()
     assert guard.resolve(tmp_path, "~/a.txt") == (Path.home() / "a.txt").resolve()
+
+
+def test_protected_path_text_arguments_are_not_denied(tmp_path):
+    for command in (
+        r"echo C:\Windows\System32",
+        'rg "C:/Windows/System32" docs',
+        'git log --grep "C:/Windows/System32"',
+        'findstr /c:"C:/Windows/System32" docs',
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert not d.deny, command
+        assert d.allow, command
+
+
+def test_protected_path_operands_are_resolved_and_denied(tmp_path):
+    for command in (
+        r"type C:\Windows\System32\config\SAM",
+        "type /etc/passwd",
+        r"echo hi > C:\Windows\System32\evil.txt",
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert d.deny, command
+
+
+@pytest.mark.skipif(os.name != "nt", reason="8.3 aliases are Windows-only")
+def test_protected_path_8_3_short_name_is_resolved(tmp_path):
+    d = _decision(
+        "run_command",
+        {"command": r"type C:\PROGRA~1\YUKTEVA\secret.txt"},
+        tmp_path,
+    )
+    assert d.deny
+
+
+def test_ambiguous_read_only_path_operands_ask(tmp_path, monkeypatch):
+    monkeypatch.delenv("YUKTEVA_UNSET_AUDIT", raising=False)
+    for command in (
+        r"type %YUKTEVA_UNSET_AUDIT%\secret.txt",
+        "type notes*.txt",
+    ):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert not d.deny, command
+        assert d.ask, command
+
+
+def test_single_ampersand_is_a_command_separator(tmp_path):
+    for command in ("echo hi&rm -rf /", "echo hi & rm -rf /"):
+        d = _decision("run_command", {"command": command}, tmp_path)
+        assert d.deny, command
+
+    d = _decision("run_command", {"command": "echo hi&dir"}, tmp_path)
+    assert d.allow, d.reason
+
+
+def test_deep_wrapper_nesting_fails_closed_as_deny(tmp_path):
+    nested = "rm -rf /"
+    for _ in range(5):
+        nested = f"cmd /c {nested}"
+    d = _decision("run_command", {"command": nested}, tmp_path)
+    assert d.deny, nested
+
+    too_deep = "dir"
+    for _ in range(12):
+        too_deep = f"cmd /c {too_deep}"
+    d = _decision("run_command", {"command": too_deep}, tmp_path)
+    assert d.deny, too_deep
 
 
 def test_a_denied_tool_never_reaches_the_function(parth, monkeypatch):
