@@ -3546,6 +3546,7 @@ def _call_tool_impl(name, args, cancel_event=None, force_event=None):
     decision = guard.check("nala", name, args, state["root"],
                            confirm=bool(state.get("confirm") or state.get("tainted")
                                         or pending),
+                           workspace_boundary=True,
                            audit_dir=jdir())
     if decision.deny:
         reliability.mark_blocked(name, args, kind, "denied", approval={

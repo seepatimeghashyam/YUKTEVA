@@ -390,24 +390,34 @@ def _looks_like_path(token):
 
 
 def _command_names_outside(command, root):
-    """The first path token in a command line that resolves outside ``root``.
+    """The first path operand in a command line that resolves outside ``root``.
 
     S5: a sandboxed command may not name an escape hatch - a ``..`` traversal,
     an absolute path, a symlink hop or a UNC share outside the linked folder.
+    Uses the same tokenizer and path-operand rules as the protected-path guard
+    so wrapped commands and expanded environment variables are checked too.
     """
     text = str(command or "").strip()
     if not text:
         return None
-    for tokens in _segments(text):
-        for token in tokens:
-            if not _looks_like_path(token):
-                continue
-            try:
-                target = resolve(root, token)
-            except (OSError, ValueError):
-                return token
-            if not _inside(root, target):
-                return token
+    paths, ambiguous = _command_paths(text, root=root)
+    if ambiguous:
+        return "unclassified path operand"
+    for raw in paths:
+        if raw is None:
+            continue
+        token = str(raw).strip()
+        if not token:
+            continue
+        expanded = _expand_command_token(token)
+        if _path_operand_is_ambiguous(expanded):
+            return token
+        try:
+            target = resolve(root, expanded)
+        except (OSError, ValueError):
+            return token
+        if not _inside(root, target):
+            return token
     return None
 
 
@@ -1008,11 +1018,15 @@ def audit(audit_dir, event):
         pass
 
 
-def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False):
+def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False,
+          workspace_boundary=False):
     """Decide what may happen before a tool runs, and audit the decision.
 
     With ``sandbox=True`` (a study turn) the resolved ``root`` is a hard
     boundary: a path or command that escapes it is denied, never prompted.
+    With ``workspace_boundary=True`` (an engineering workspace) commands and
+    modifying tools may not target paths outside the resolved ``root``; reads
+    outside stay allowed because the caller marks their content untrusted.
     """
     args = args if isinstance(args, dict) else {}
     risk = _RISK.get(tool, LOW)
@@ -1032,7 +1046,10 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
     if tool == "run_command":
         command = args.get("command")
         risk_kind = _command_risk(command)
-        escape = _command_names_outside(command, root) if sandbox else None
+        escape = (
+            _command_names_outside(command, root)
+            if sandbox or workspace_boundary else None
+        )
         protected = _command_protected_status(command, root=root)
         if risk_kind == "deny":
             denied = True
@@ -1043,8 +1060,11 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
             reason = "the command touches a protected system or credential path"
         elif escape:
             denied = True
-            reason = (f"outside the study folder sandbox: {escape} "
-                      "(traversal, absolute or UNC path)")
+            if sandbox:
+                reason = (f"outside the study folder sandbox: {escape} "
+                          "(traversal, absolute or UNC path)")
+            else:
+                reason = f"command targets outside the workspace: {escape}"
         elif risk_kind == "risky":
             asked = True
             reason = "the command deletes or modifies files"
@@ -1065,6 +1085,10 @@ def check(agent, tool, args, root, confirm=False, audit_dir=None, sandbox=False)
             if sandbox and not _inside(root, path):
                 denied = True
                 reason = f"outside the study folder sandbox: {path}"
+                break
+            if workspace_boundary and risk in (MODIFY, HIGH) and not _inside(root, path):
+                denied = True
+                reason = f"target is outside the workspace: {path}"
                 break
             if risk in (MODIFY, HIGH) and confirm and not _inside(root, path):
                 asked = True

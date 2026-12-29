@@ -353,6 +353,39 @@ def test_without_the_sandbox_flag_outside_paths_are_unchanged(tmp_path):
     assert d.allow and not d.deny
 
 
+def test_workspace_boundary_denies_resolved_command_and_write_escapes(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    for command in (
+        f"type ../{outside.name}",
+        f"cat '{outside}'",
+        f"cmd /c type ../{outside.name}",
+        f"sh -c 'cat ../{outside.name}'",
+    ):
+        d = guard.check(
+            "test", "run_command", {"command": command}, root,
+            workspace_boundary=True,
+        )
+        assert d.deny, command
+        assert "outside the workspace" in d.reason
+
+    write = guard.check(
+        "test", "write_file", {"path": "../escape.txt"}, root,
+        workspace_boundary=True,
+    )
+    assert write.deny and "outside the workspace" in write.reason
+
+    # External reads remain allowed; the agent layer marks them untrusted.
+    read = guard.check(
+        "test", "read_file", {"path": str(outside)}, root,
+        workspace_boundary=True,
+    )
+    assert not read.deny
+
+
 def test_parth_passes_the_sandbox_flag_through(parth, tmp_path, monkeypatch):
     root = tmp_path / "subject"
     root.mkdir()

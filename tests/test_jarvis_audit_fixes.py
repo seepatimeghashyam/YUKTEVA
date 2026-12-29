@@ -97,6 +97,29 @@ def test_call_tool_denies_run_command_absolute_external_path(nala, tmp_path, mon
     assert out.startswith("ERROR: denied - command targets outside the workspace")
 
 
+def test_call_tool_denies_run_command_relative_external_path(nala, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    nala.state["root"] = project
+    monkeypatch.setitem(nala.state, "confirm", False)
+    called = []
+    monkeypatch.setitem(
+        nala.DISPATCH, "run_command", lambda args: called.append(args) or "ran"
+    )
+
+    if os.name == "nt":
+        command = f'type "..\\{outside.name}"'
+    else:
+        command = f'cat "../{outside.name}"'
+
+    out = nala.call_tool("run_command", {"command": command})
+
+    assert out.startswith("ERROR: denied - command targets outside the workspace")
+    assert called == []
+
+
 # --------------------------------------------------------------------------- #
 # SEC-02: find_files has no home-directory fallback.
 # --------------------------------------------------------------------------- #
