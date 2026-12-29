@@ -170,6 +170,150 @@ def test_recovery_no_file_returns_empty(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# incremental cache: external appends, rewrites, partial lines, compaction
+# --------------------------------------------------------------------------- #
+
+def test_unfinished_cache_picks_up_external_append(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-1"]
+
+    other = OperationJournal("nala", jf)
+    other.begin(_base_record("op-2"))
+    other.complete("op-1", {"outcome": "completed"})
+
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-2"]
+    assert journal.unfinished(agent="parth") == []
+
+
+def test_unfinished_cache_resets_after_external_rewrite_and_truncation(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-1"]
+
+    # Replace the contents with a larger, unrelated record. The file keeps
+    # the same path and grows past the cached offset; the tail fingerprint
+    # must detect the rewrite instead of reading from a stale offset.
+    replacement = _base_record("op-2")
+    replacement["status"] = "started"
+    replacement["arguments"] = {"path": "x", "content": "y" * 2000}
+    jf.write_text(json.dumps(replacement) + "\n", encoding="utf-8")
+
+    rows = journal.unfinished()
+    assert [r["operation_id"] for r in rows] == ["op-2"]
+
+    jf.write_text("", encoding="utf-8")
+    assert journal.unfinished() == []
+
+
+def test_unfinished_cache_waits_for_complete_trailing_line(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    first = journal.unfinished()
+    assert [r["operation_id"] for r in first] == ["op-1"]
+
+    second = _base_record("op-2")
+    second["status"] = "started"
+    encoded = json.dumps(second) + "\n"
+    cut = len(encoded) // 2
+    with jf.open("a", encoding="utf-8") as fh:
+        fh.write(encoded[:cut])
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-1"]
+
+    with jf.open("a", encoding="utf-8") as fh:
+        fh.write(encoded[cut:])
+    ids = [r["operation_id"] for r in journal.unfinished()]
+    assert ids == ["op-1", "op-2"]
+
+
+def test_begin_duplicate_check_sees_external_append(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+
+    other = OperationJournal("nala", jf)
+    other.begin(_base_record("op-2"))
+    other.complete("op-2", {"outcome": "completed"})
+
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-2"))
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-1"))
+
+
+def test_compaction_resets_incremental_cache(tmp_path):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    journal.complete("op-1", {"outcome": "completed"})
+    journal.begin(_base_record("op-2"))
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-2"]
+
+    journal.compact()
+    assert [r["operation_id"] for r in journal.unfinished()] == ["op-2"]
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-1"))
+    with pytest.raises(DuplicateOperationError):
+        journal.begin(_base_record("op-2"))
+
+
+def test_corrupt_lines_are_counted_once_and_logged_without_contents(
+    tmp_path, caplog
+):
+    jf = tmp_path / "journal.jsonl"
+    valid = _base_record("op-valid")
+    valid["status"] = "started"
+    with jf.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps(valid) + "\n")
+        fh.write('{"operation_id": "op-torn", "secret": "do-not-log"')
+        fh.write("\n")
+        fh.write('["not", "an", "object"]\n')
+    journal = OperationJournal("nala", jf)
+    with caplog.at_level("WARNING", logger="shared.operation_journal"):
+        rows = journal.unfinished()
+        again = journal.unfinished()
+
+    assert [r["operation_id"] for r in rows] == ["op-valid"]
+    assert [r["operation_id"] for r in again] == ["op-valid"]
+    assert journal.corrupt_line_count == 2
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Skipped corrupt line in operation journal" in messages
+    assert "do-not-log" not in messages
+
+
+def test_append_starts_new_line_after_a_torn_trailing_record(
+    tmp_path, caplog
+):
+    jf = tmp_path / "journal.jsonl"
+    journal = OperationJournal("nala", jf)
+    journal.begin(_base_record("op-1"))
+    with jf.open("ab") as fh:
+        fh.write(b'{"operation_id": "op-torn", "truncated": "do-not-log')
+
+    with caplog.at_level("WARNING", logger="shared.operation_journal"):
+        assert [r["operation_id"] for r in journal.unfinished()] == ["op-1"]
+        journal.unfinished()
+    incomplete = [
+        r for r in caplog.records
+        if "Incomplete trailing line" in r.getMessage()
+    ]
+    assert len(incomplete) == 1
+    assert journal.corrupt_line_count == 0
+
+    journal.begin(_base_record("op-2"))
+    ids = [r["operation_id"] for r in journal.unfinished()]
+    assert ids == ["op-1", "op-2"]
+    assert journal.corrupt_line_count == 1
+
+    fresh = OperationJournal("nala", jf)
+    assert [r["operation_id"] for r in fresh.unfinished()] == ["op-1", "op-2"]
+    assert fresh.corrupt_line_count == 1
+
+
+# --------------------------------------------------------------------------- #
 # duplicate operation protection
 # --------------------------------------------------------------------------- #
 

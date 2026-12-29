@@ -339,6 +339,77 @@ def test_replay_ignores_malformed_lines(tmp_path):
     assert unfinished[0]["turn_id"] == "turn-1"
 
 
+def test_corrupt_lines_are_counted_and_logged_once_without_contents(
+    tmp_path, caplog
+):
+    jf = tmp_path / "turn_events.jsonl"
+    rec = {
+        "event_id": "conv-1:1",
+        "turn_id": "turn-1",
+        "conversation_id": "conv-1",
+        "agent_id": "nala",
+        "event_type": "turn.start",
+        "timestamp": "2026-12-17T00:00:00Z",
+        "seq": 1,
+        "data": {},
+    }
+    with jf.open("wb") as fh:
+        fh.write((json.dumps(rec) + "\n").encode("utf-8"))
+        fh.write(b'{"event_id": "conv-1:2", "secret": "do-not-log"\n')
+        fh.write(b"\xff\xfe not utf-8\n")
+        fh.write(b'["not", "an", "object"]\n')
+        fh.write((json.dumps({**rec, "event_id": "conv-1:3", "seq": 2,
+                             "turn_id": "turn-2"}) + "\n").encode("utf-8"))
+
+    journal = TurnJournal("nala", jf)
+    with caplog.at_level("WARNING", logger="shared.turn_journal"):
+        assert len(journal.get_unfinished_turns()) == 2
+        assert len(journal.get_unfinished_turns()) == 2
+
+    assert journal.corrupt_line_count == 3
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Skipped corrupt line in turn journal" in messages
+    assert "do-not-log" not in messages
+
+
+def test_append_starts_new_line_after_a_torn_trailing_record(
+    tmp_path, caplog
+):
+    jf = tmp_path / "turn_events.jsonl"
+    journal = TurnJournal("nala", jf)
+    journal.begin_turn("conv-1", "turn-1")
+    with jf.open("ab") as fh:
+        fh.write(b'{"event_id": "conv-1:2", "truncated": "do-not-log')
+
+    with caplog.at_level("WARNING", logger="shared.turn_journal"):
+        # An incomplete trailing line is reported once, but left pending.
+        assert [e["event_id"] for e in journal.replay_events("conv-1")] == [
+            "conv-1:1"
+        ]
+        journal.replay_events("conv-1")
+    incomplete = [
+        r for r in caplog.records
+        if "Incomplete trailing line" in r.getMessage()
+    ]
+    assert len(incomplete) == 1
+    assert journal.corrupt_line_count == 0
+
+    # The next append must not be concatenated onto the torn bytes.
+    handle = journal.append_event(
+        "turn-1", "turn.delta", {"text": "hello", "index": 1}
+    )
+    assert handle == "conv-1:2"
+    events = journal.replay_events("conv-1")
+    assert [e["event_type"] for e in events] == ["turn.start", "turn.delta"]
+    assert journal.corrupt_line_count == 1
+
+    # A fresh instance sees the same recovered stream.
+    fresh = TurnJournal("nala", jf)
+    assert [e["event_type"] for e in fresh.replay_events("conv-1")] == [
+        "turn.start", "turn.delta"
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # session_info
 # --------------------------------------------------------------------------- #

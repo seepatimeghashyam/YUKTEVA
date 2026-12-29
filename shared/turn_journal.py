@@ -70,13 +70,17 @@ Event types: ``turn.start``, ``turn.delta``, ``turn.status``,
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import logging
 import os
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+_LOGGER = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- #
 # Cross-process file locking
@@ -225,9 +229,18 @@ def _append_event_locked(fh, event: dict[str, Any]) -> None:
     compatibility with tests that supply their own handle.
     """
     line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
-    payload: Any = line.encode("utf-8") if "b" in getattr(fh, "mode", "b") else line
+    binary = "b" in getattr(fh, "mode", "b")
+    payload: Any = line.encode("utf-8") if binary else line
     try:
-        fh.write(payload)
+        # A crash can leave a torn trailing line without a newline. Start the
+        # next record on its own line so it is not swallowed by that fragment.
+        prefix: Any = b"" if binary else ""
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() > 0:
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != (b"\n" if binary else "\n"):
+                prefix = b"\n" if binary else "\n"
+        fh.write(prefix + payload)
         fh.flush()
         os.fsync(fh.fileno())
     except OSError as exc:
@@ -273,6 +286,14 @@ class TurnJournal:
         self._turn_conv: dict[str, str] = {}
         self._last_seq_by_conv: dict[str, int] = {}
         self._last_event_id_by_conv: dict[str, str] = {}
+        self._corrupt_lines = 0
+        self._incomplete_tail_marker: Optional[tuple[int, bytes]] = None
+
+    @property
+    def corrupt_line_count(self) -> int:
+        """Number of malformed journal lines skipped by this instance."""
+        with self._lock:
+            return self._corrupt_lines
 
     # -- cache ----------------------------------------------------------- #
 
@@ -286,17 +307,34 @@ class TurnJournal:
         self._turn_conv.clear()
         self._last_seq_by_conv.clear()
         self._last_event_id_by_conv.clear()
+        self._incomplete_tail_marker = None
 
-    def _ingest_line(self, raw_line: bytes) -> None:
-        line = raw_line.strip()
+    def _note_corrupt(self, offset: Optional[int], reason: str) -> None:
+        self._corrupt_lines += 1
+        where = f" at byte {offset}" if offset is not None else ""
+        _LOGGER.warning(
+            "Skipped corrupt line in turn journal %s%s: %s",
+            self._file, where, reason,
+        )
+
+    def _ingest_line(self, raw_line: Any, offset: Optional[int] = None) -> None:
+        binary = isinstance(raw_line, (bytes, bytearray))
+        line = bytes(raw_line).strip() if binary else str(raw_line).strip()
         if not line:
             return
         try:
-            event = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-            # Partial or corrupt line from a crash; skip and continue.
+            text = line.decode("utf-8") if binary else line
+        except UnicodeDecodeError:
+            self._note_corrupt(offset, "invalid UTF-8")
+            return
+        try:
+            event = json.loads(text)
+        except (json.JSONDecodeError, ValueError) as exc:
+            detail = getattr(exc, "msg", "invalid JSON")
+            self._note_corrupt(offset, f"invalid JSON: {detail}")
             return
         if not isinstance(event, dict):
+            self._note_corrupt(offset, "JSON value is not an object")
             return
         self._ingest_event(event)
 
@@ -354,8 +392,25 @@ class TurnJournal:
             newline = chunk.find(b"\n", consumed)
             if newline == -1:
                 break
-            self._ingest_line(chunk[consumed:newline])
+            self._ingest_line(
+                chunk[consumed:newline], offset=self._offset + consumed
+            )
             consumed = newline + 1
+        tail = chunk[consumed:]
+        if tail.strip():
+            marker = (
+                self._offset + consumed,
+                hashlib.sha256(tail).digest(),
+            )
+            if marker != self._incomplete_tail_marker:
+                self._incomplete_tail_marker = marker
+                _LOGGER.warning(
+                    "Incomplete trailing line in turn journal %s at byte %s "
+                    "(%s bytes); waiting for a newline",
+                    self._file, self._offset + consumed, len(tail),
+                )
+        else:
+            self._incomplete_tail_marker = None
         self._offset += consumed
 
     def _with_read(self, reader: Callable[[], Any]) -> Any:

@@ -59,7 +59,9 @@ denied / cancelled), ``result`` summary or ``detail`` and ``finished_at``.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import logging
 import os
 import sys
 import threading
@@ -67,6 +69,8 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+
+_LOGGER = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- #
 # Cross-process file locking
@@ -189,12 +193,56 @@ def _encode_record(record: dict[str, Any]) -> bytes:
     return line.encode("utf-8")
 
 
+def _parse_row_line(line: Any) -> tuple[Optional[dict[str, Any]], str]:
+    """Decode one journal line.
+
+    Returns ``(row, error)``. A blank line is not an error; corrupt UTF-8,
+    invalid JSON and non-object JSON are reported without echoing the line.
+    Older Windows builds wrote the active locale encoding (usually cp1252);
+    those rows are salvaged so compaction rewrites them as UTF-8.
+    """
+    binary = isinstance(line, (bytes, bytearray))
+    if binary:
+        raw = bytes(line)
+        if not raw.strip():
+            return None, ""
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                text = raw.decode("cp1252")
+            except UnicodeDecodeError:
+                return None, "undecodable bytes"
+    else:
+        text = str(line)
+        if not text.strip():
+            return None, ""
+    text = text.strip()
+    try:
+        row = json.loads(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        detail = getattr(exc, "msg", "invalid JSON")
+        return None, f"invalid JSON: {detail}"
+    if not isinstance(row, dict):
+        return None, "JSON value is not an object"
+    return row, ""
+
+
 def _append_record_locked(fh, record: dict[str, Any]) -> None:
     """Write one JSON line to an already-locked file handle, crash-safe."""
     encoded = _encode_record(record)
-    payload: Any = encoded if "b" in getattr(fh, "mode", "b") else encoded.decode("utf-8")
+    binary = "b" in getattr(fh, "mode", "b")
+    payload: Any = encoded if binary else encoded.decode("utf-8")
     try:
-        fh.write(payload)
+        # A crash can leave a torn trailing line without a newline. Start the
+        # next record on its own line so it is not swallowed by that fragment.
+        prefix: Any = b"" if binary else ""
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() > 0:
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != (b"\n" if binary else "\n"):
+                prefix = b"\n" if binary else "\n"
+        fh.write(prefix + payload)
         fh.flush()
         os.fsync(fh.fileno())
     except (OSError, UnicodeError) as exc:
@@ -250,6 +298,128 @@ class OperationJournal:
         self._lock = threading.Lock()
         self._last_compact_size: Optional[int] = None
 
+        # Incremental index over the journal file. Guarded by self._lock and
+        # only mutated while the cross-process file lock is held.
+        self._cache_ready = False
+        self._offset = 0
+        self._file_identity: Optional[tuple[int, int]] = None
+        self._tail_fingerprint = b""
+        self._seen_ids: set[Any] = set()
+        self._started: dict[tuple[Optional[str], Any], dict[str, Any]] = {}
+        self._terminated: set[tuple[Optional[str], Any]] = set()
+        self._corrupt_lines = 0
+        self._incomplete_tail_marker: Optional[tuple[int, bytes]] = None
+
+    # -- cache ----------------------------------------------------------- #
+
+    @property
+    def corrupt_line_count(self) -> int:
+        """Number of malformed journal lines skipped by this instance."""
+        with self._lock:
+            return self._corrupt_lines
+
+    def _reset_cache(self) -> None:
+        self._cache_ready = False
+        self._offset = 0
+        self._file_identity = None
+        self._tail_fingerprint = b""
+        self._seen_ids.clear()
+        self._started.clear()
+        self._terminated.clear()
+        self._incomplete_tail_marker = None
+
+    def _note_corrupt(self, offset: int, reason: str) -> None:
+        self._corrupt_lines += 1
+        _LOGGER.warning(
+            "Skipped corrupt line in operation journal %s at byte %s: %s",
+            self._file, offset, reason,
+        )
+
+    def _ingest_row(self, row: dict[str, Any]) -> None:
+        op_id = row.get("operation_id")
+        if not op_id:
+            return
+        try:
+            hash(op_id)
+        except TypeError:
+            return
+        agent = row.get("agent")
+        agent_key = agent if isinstance(agent, str) else None
+        key = (agent_key, op_id)
+        self._seen_ids.add(op_id)
+        status = str(row.get("status") or "").lower()
+        if status in _TERMINAL:
+            self._terminated.add(key)
+        elif status == "started":
+            self._started[key] = row
+
+    def _refresh_cache_locked(self, fh) -> None:
+        """Ingest bytes appended since the last look.
+
+        The caller must hold both ``self._lock`` and the cross-process lock.
+        Incomplete trailing lines stay unconsumed until a newline arrives. A
+        small tail fingerprint catches an external rewrite/compaction that
+        leaves the file the same size or larger.
+        """
+        st = os.fstat(fh.fileno())
+        identity = (int(st.st_dev), int(st.st_ino))
+        size = int(st.st_size)
+        if (
+            not self._cache_ready
+            or identity != self._file_identity
+            or size < self._offset
+        ):
+            self._reset_cache()
+            self._cache_ready = True
+            self._file_identity = identity
+        elif self._offset > 0 and self._tail_fingerprint:
+            fh.seek(self._offset - len(self._tail_fingerprint))
+            if fh.read(len(self._tail_fingerprint)) != self._tail_fingerprint:
+                self._reset_cache()
+                self._cache_ready = True
+                self._file_identity = identity
+        if size == self._offset:
+            return
+        fh.seek(self._offset)
+        chunk = fh.read()
+        if not chunk:
+            return
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        consumed = 0
+        while True:
+            newline = chunk.find(b"\n", consumed)
+            if newline == -1:
+                break
+            line = chunk[consumed:newline]
+            absolute = self._offset + consumed
+            row, error = _parse_row_line(line)
+            if error:
+                self._note_corrupt(absolute, error)
+            elif row is not None:
+                self._ingest_row(row)
+            consumed = newline + 1
+        tail = chunk[consumed:]
+        if tail.strip():
+            marker = (
+                self._offset + consumed,
+                hashlib.sha256(tail).digest(),
+            )
+            if marker != self._incomplete_tail_marker:
+                self._incomplete_tail_marker = marker
+                _LOGGER.warning(
+                    "Incomplete trailing line in operation journal %s at "
+                    "byte %s (%s bytes); waiting for a newline",
+                    self._file, self._offset + consumed, len(tail),
+                )
+        else:
+            self._incomplete_tail_marker = None
+        if consumed:
+            self._tail_fingerprint = (
+                self._tail_fingerprint + chunk[:consumed]
+            )[-64:]
+            self._offset += consumed
+
     # -- lifecycle -------------------------------------------------------- #
 
     def begin(self, record: dict[str, Any]) -> str:
@@ -286,12 +456,13 @@ class OperationJournal:
                 with _cross_process_file_lock(self._file) as fh:
                     self._maybe_auto_compact_locked(fh)
                     # Duplicate check under the same lock that guards writes.
-                    for existing in _read_locked(fh):
-                        if existing.get("operation_id") == operation_id:
-                            raise DuplicateOperationError(
-                                f"operation_id {operation_id!r} already exists "
-                                f"in the journal; refusing duplicate begin.")
+                    self._refresh_cache_locked(fh)
+                    if operation_id in self._seen_ids:
+                        raise DuplicateOperationError(
+                            f"operation_id {operation_id!r} already exists "
+                            f"in the journal; refusing duplicate begin.")
                     _append_record_locked(fh, record)
+                    self._refresh_cache_locked(fh)
             except JournalPersistenceError:
                 raise  # DuplicateOperationError / JournalPersistenceError pass through
             except OSError as exc:
@@ -331,6 +502,7 @@ class OperationJournal:
                 with _cross_process_file_lock(self._file) as fh:
                     self._maybe_auto_compact_locked(fh)
                     _append_record_locked(fh, record)
+                    self._refresh_cache_locked(fh)
             except JournalPersistenceError:
                 raise
             except OSError as exc:
@@ -346,22 +518,20 @@ class OperationJournal:
         record and no terminal record is returned (its latest started record).
         If ``agent`` is given, only that agent's operations are included.
         """
-        rows = self._read_all()
-        if agent is not None:
-            rows = [r for r in rows if r.get("agent") == agent]
-        started: dict[str, dict] = {}
-        terminated: set[str] = set()
-        for row in rows:
-            op_id = row.get("operation_id")
-            if not op_id:
-                continue
-            status = str(row.get("status") or "").lower()
-            if status in _TERMINAL:
-                terminated.add(op_id)
-            elif status == "started":
-                started[op_id] = row
-        return [started[op_id] for op_id in started
-                if op_id not in terminated]
+        with self._lock:
+            try:
+                with _cross_process_file_lock(self._file) as fh:
+                    self._refresh_cache_locked(fh)
+                    return [
+                        row for (row_agent, op_id), row in self._started.items()
+                        if (agent is None or row_agent == agent)
+                        and (row_agent, op_id) not in self._terminated
+                    ]
+            except JournalPersistenceError:
+                raise
+            except OSError as exc:
+                raise JournalPersistenceError(
+                    f"could not read journal {self._file}: {exc}") from exc
 
     # -- persistence ---------------------------------------------------- #
 
@@ -397,6 +567,9 @@ class OperationJournal:
                     f"could not compact journal {self._file}: {exc}") from exc
 
     def _compact_locked(self, fh) -> None:
+        # Refresh first so corrupt lines are counted/logged once before being
+        # dropped by the rewrite.
+        self._refresh_cache_locked(fh)
         rows = _read_locked(fh)
         latest: dict[str, dict] = {}
         for row in rows:
@@ -418,6 +591,8 @@ class OperationJournal:
         except OSError as exc:
             raise JournalPersistenceError(
                 f"could not rewrite journal: {exc}") from exc
+        finally:
+            self._reset_cache()
 
     def _journal_size_locked(self, fh) -> int:
         fh.seek(0, os.SEEK_END)
@@ -447,34 +622,14 @@ def _read_locked(fh) -> list[dict[str, Any]]:
     """Read all valid JSON lines from an already-locked file handle."""
     fh.seek(0)
     raw = fh.read()
-    binary = isinstance(raw, bytes)
     rows: list[dict[str, Any]] = []
     for line in raw.splitlines():
-        if binary:
-            if not line.strip():
-                continue
-            try:
-                text = line.decode("utf-8")
-            except UnicodeDecodeError:
-                # Older Windows builds wrote the active locale encoding
-                # (usually cp1252); salvage those records so compaction can
-                # rewrite them as UTF-8.
-                try:
-                    text = line.decode("cp1252")
-                except UnicodeDecodeError:
-                    continue
-        else:
-            text = line
-        text = text.strip()
-        if not text:
+        row, error = _parse_row_line(line)
+        if error or row is None:
+            # Partial line from a crash; skip and continue. Incremental reads
+            # count/log malformed lines through OperationJournal._note_corrupt.
             continue
-        try:
-            row = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            # Partial line from a crash; skip and continue.
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
+        rows.append(row)
     return rows
 
 
